@@ -390,7 +390,7 @@ function TopBarImpl({
             title="Porównaj dwie wersje dokumentu"
             className="inline-flex items-center gap-1.5 h-8 px-2 text-label font-medium action-ghost transition-colors whitespace-nowrap shrink-0"
           >
-            <GitCompareArrows className="w-3.5 h-3.5 shrink-0 lg:hidden" aria-hidden="true" />
+            <GitCompareArrows className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden lg:inline">{isComparing ? 'Porównywanie…' : 'Porównaj'}</span>
           </button>
         )}

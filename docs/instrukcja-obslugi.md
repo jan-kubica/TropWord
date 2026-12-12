@@ -4,7 +4,7 @@ Przewodnik po programie dla prawnika: jak uruchomić **TropWord** (dawna nazwa r
 
 > **Dokument żywy.** Opisuje funkcje programu w obecnym stanie. Każda zmiana w kodzie wpływająca na sposób obsługi (przycisk, zakładka, skrót, eksport, komunikat) wymaga aktualizacji tej instrukcji w tej samej gałęzi (zasada zapisana w `AGENTS.md`).
 >
-> Ostatnia aktualizacja: 2026-12-11 (TropWord Legal Design v0 + **Nowy dokument**: przycisk **„Nowy dokument”** w oknie wyboru plików i w palecie `⌘K` z 4 szablonami `.docx` — *Umowa B2B — Light Legal Design*, *Umowa B2B — Classic-Clean*, *Pismo / Wezwanie*, *Pusty dokument* — i 3 profilami czcionek w 100% zgodnymi z Wordem i PDF (`Calibri 11 pt`, `Cambria 11 pt`, `Times New Roman 12 pt`), otwierający nowy plik w trybie **Własny projekt**; pełne **Przyjmij / Odrzuć** w nagłówkach, stopkach i przypisach; responsywny start `< 1024 px`; wyrównane logo `tropWord` `4× Retina`; Etap 1–3).
+> Ostatnia aktualizacja: 2026-12-12 (poprawki po pełnym audycie QA: `--print-url` wyłącznie wypisuje jednorazowy adres bez automatycznego otwierania przeglądarki; automatyczne odzyskiwanie treści kartki A4 po zerwaniu WebSocketu i po restarcie Huba bez nadpisywania niezapisanych edycji z okna; uczciwe ostrzeżenie przed utratą niezapisanych poprawek prawnika w „Przeładuj z dysku”; pojedynczy czerwony baner bez dublowania między oknem a paskiem komunikatów; odróżnianie własnych zmian prawnika od „zmian innych autorów” w karcie przekazania; dokładniejszy audyt prawniczy — m.in. odmiana definicji typu „zwaną dalej «Wykonawcą»”, brak fałszywych błędów dla `art. 483 § 1 k.c.`, wykrywanie cytowań RODO i sygnatur NSA/WSA takich jak `I FPS 1/20` z flagą „do sprawdzenia” oraz spójny przełącznik „Sprawdzaj spójniki”; czystszy wynik zapisu PDF bez nieaktualnego zdania o potwierdzeniu; czytelniejsza nazwa pliku na wąskim ekranie `830 px` i odmieniony komunikat zbiorczego przyjęcia zmian).
 
 Jeśli szukasz procedury krok po kroku („co zrobić, gdy zaczynasz nowy dokument albo gdy klient przyśle plik czysty, z poprawkami lub zmieniony po cichu”), zobacz osobną ściągę: **[Procedura pracy z dokumentem od klienta](procedura-pracy.md)**. Zasady typografii i szablonów nowych dokumentów opisuje **[Standard Legal Design v0](legal-design.md)**. Ta instrukcja służy jako przewodnik „co gdzie jest i jak działa”.
 
@@ -41,17 +41,17 @@ Jak działa jednorazowy adres `#token=…`:
 - Zaraz po otwarciu strona wymienia token na lokalne **ciasteczko sesji** (ważne przez 12 godzin, czyli cały dzień roboczy) i usuwa `#token=…` z paska adresu.
 - Po wymianie możesz normalnie odświeżać kartę (`F5` / `Cmd+R`) — nowy token nie jest potrzebny.
 
-### Otwieranie kolejnego okna (`--print-url --no-open`)
+### Otwieranie kolejnego okna (`--print-url`)
 
 Gdy Hub już działa i chcesz uzyskać świeży jednorazowy adres dla nowej przeglądarki lub panelu, użyj polecenia:
 
 ```bash
-tropword --print-url --no-open
+tropword --print-url
 ```
 
-(Jeżeli nie uruchamiano `npm link`, wywołaj pełną ścieżką: `node <katalog-TropWord>/bin/lex-docx-mcp.mjs --print-url --no-open`; działa też zgodny wstecznie alias `lex-docx-mcp`.)
+(Jeżeli nie uruchamiano `npm link`, wywołaj pełną ścieżką: `node <katalog-TropWord>/bin/lex-docx-mcp.mjs --print-url`; działa też zgodny wstecznie alias `lex-docx-mcp`.)
 
-> **Uwaga na `--no-open`:** jeśli pominiesz przełącznik `--no-open`, polecenie `tropword --print-url` samo otworzy wygenerowany adres w domyślnej przeglądarce. To natychmiast zużyje jednorazowy token — zanim zdążysz wkleić adres w inne miejsce. Gdy chcesz adres skopiować i wkleić ręcznie, **zawsze** dodawaj `--no-open`.
+> **Ważne:** polecenie `tropword --print-url` **wyłącznie wypisuje** jednorazowy adres na wyjście i nigdy samo nie otwiera przeglądarki (dzięki czemu token nie zostaje przedwcześnie zużyty i nie otwierają się przypadkowe karty; opcjonalny przełącznik `--no-open` jest nadal akceptowany ze względu na zgodność wsteczną).
 
 ### Praca w panelu T3 Code, w Chrome i na dwóch monitorach
 
@@ -59,10 +59,10 @@ Wszystkie otwarte okna łączą się z **tym samym lokalnym Hubem** i synchroniz
 
 | Scenariusz | Jak otworzyć |
 |---|---|
-| **Panel boczny w T3 Code** | Uruchom Hub z `--no-open` (lub wywołaj `lex-docx-mcp --print-url --no-open`) i wklej wypisany adres `#token=…` w panelu podglądu T3 Code. |
-| **Przeglądarka Chrome obok T3 Code** | Każda osobna przeglądarka ma własne ciasteczka, więc potrzebuje **własnego** jednorazowego adresu z `lex-docx-mcp --print-url --no-open`. |
+| **Panel boczny w T3 Code** | Uruchom Hub z `--no-open` (lub wywołaj `lex-docx-mcp --print-url`) i wklej wypisany adres `#token=…` w panelu podglądu T3 Code. |
+| **Przeglądarka Chrome obok T3 Code** | Każda osobna przeglądarka ma własne ciasteczka, więc potrzebuje **własnego** jednorazowego adresu z `lex-docx-mcp --print-url`. |
 | **Dwa monitory w tej samej przeglądarce** | Jeśli jedno okno Chrome ma już aktywną sesję, drugie okno lub karta w tym samym Chrome korzysta z tego samego ciasteczka — wystarczy otworzyć `http://127.0.0.1:<port>/` (albo przeciągnąć kartę na drugi monitor). |
-| **Okno prywatne / inny profil przeglądarki** | Traktowane jak osobna przeglądarka — wymaga osobnego adresu z `lex-docx-mcp --print-url --no-open`. |
+| **Okno prywatne / inny profil przeglądarki** | Traktowane jak osobna przeglądarka — wymaga osobnego adresu z `lex-docx-mcp --print-url`. |
 
 ### Tryb próbny (`--demo`)
 
@@ -231,7 +231,7 @@ Jeśli w trakcie pracy plik `X.docx` albo `X.asystent.docx` zostanie zmieniony n
 - **Aktywnie przy operacjach:** przy próbie zapisu kopii, eksportu, przywrócenia oryginału, ponownego otwarcia lub odświeżenia karty program ponownie weryfikuje rozmiar, czas modyfikacji i sumę `sha256` i **odmawia nadpisania** zmienionego pliku.
 
 Na czerwonym banerze masz trzy akcje odzyskiwania:
-- **„Przeładuj z dysku”** — wczytuje aktualną wersję pliku z dysku bez restartowania Huba. Jeśli w pamięci programu są niezapisane lub rozbieżne zmiany Asystenta, najpierw wyświetli się okno potwierdzenia z pytaniem, czy je odrzucić.
+- **„Przeładuj z dysku”** — wczytuje aktualną wersję pliku z dysku bez restartowania Huba. Jeśli w oknie edytora są jeszcze niezapisane poprawki prawnika albo w pamięci programu czekają niezapisane/rozbieżne zmiany Asystenta, najpierw wyświetli się okno potwierdzenia z wyraźnym ostrzeżeniem o ich utracie (wraz ze wskazówką o pobraniu kopii przed przeładowaniem). Anulowanie zachowuje bieżący stan okna.
 - **„Porównaj z wersją na dysku (redline)”** — otwiera okno porównania dla bieżącej sesji w TropWord wraz z niezapisaną treścią okna edytora (Wersja A) oraz zmienionego pliku na dysku (Wersja B) i zapisuje `X.redline.docx` do pobrania, zachowując wszystkie blokady otwartych zmian i nadpisywania (przycisk nie pojawia się, jeśli plik został usunięty z dysku).
 - **„Zignoruj i zapisz jako kopię”** — zapisuje bieżący stan sesji wraz z niezapisaną treścią z okna edytora jako nowy, osobny plik `X.kopia-RRRRMMDD-GGMMSS.docx` (czas lokalny; przy kolizji w tej samej sekundzie z dopiskiem `-2`, `-3`, …) w katalogu sprawy, pozostawiając zmieniony plik na dysku nietknięty. Baner znika, ale dopóki plik na dysku różni się od sesji, dalsze zapisy i eksporty tego dokumentu pozostają zablokowane — żeby pracować dalej, przeładuj plik z dysku albo otwórz zapisaną kopię przez „Zmień dokument”.
 
@@ -264,9 +264,9 @@ Zakładka **Audyt prawniczy** w prawym panelu uruchamia deterministyczne, lokaln
 ![Zakładka „Audyt prawniczy” z filtrami kategorii i listą wykrytych uwag](instrukcja/04-audyt-prawniczy.png)
 
 Co sprawdza audyt:
-- **Definicje:** terminy pisane Wielką Literą użyte bez definicji w tekście oraz niekonsekwencje w nazewnictwie.
-- **Odesłania:** odwołania wewnętrzne do paragrafów (`§`) i załączników (`Załącznik nr …`), z rozpoznawaniem automatycznej numeracji Worda zarówno przypisanej bezpośrednio do akapitu, jak i dziedziczonej ze stylu akapitu (`styles.xml` i łańcuch `basedOn`). Nad listą uwag wyświetla się zwięzłe podsumowanie (ile wystąpień sprawdzono, ile ma niezgodności i ile pominięto z powodu numeracji automatycznej Worda).
-- **Cytowania:** wykryte w tekście akty prawne, sygnatury orzeczeń, akty prawa UE i interpretacje wraz ze statusem ich weryfikacji (brak sprawdzenia jest wyraźnie oznaczony jako `do sprawdzenia: nic nie sprawdzono`).
+- **Definicje:** terminy pisane Wielką Literą użyte bez definicji w tekście oraz niekonsekwencje w nazewnictwie (z rozpoznawaniem odmiany polskich definicji typu „zwaną dalej «Wykonawcą»” i bez sklejania osobnych wyrazów ze zdefiniowanym terminem).
+- **Odesłania:** odwołania wewnętrzne do paragrafów (`§`) i załączników (`Załącznik nr …`), z rozpoznawaniem automatycznej numeracji Worda zarówno przypisanej bezpośrednio do akapitu, jak i dziedziczonej ze stylu akapitu (`styles.xml` i łańcuch `basedOn`), bez zgłaszania fałszywych błędów dla paragrafów w przepisach ustawowych (np. `art. 483 § 1 k.c.`). Nad listą uwag wyświetla się zwięzłe podsumowanie (ile wystąpień sprawdzono, ile ma niezgodności i ile pominięto z powodu numeracji automatycznej Worda).
+- **Cytowania:** wykryte w tekście akty prawne (w tym przepisy i motywy `RODO`), sygnatury orzeczeń (w tym SN, TK, sądów powszechnych oraz NSA/WSA, np. `I FPS 1/20`, `II FSK …`, `III SA/Wa …`), akty prawa UE i interpretacje wraz ze statusem ich weryfikacji (brak sprawdzenia jest wyraźnie oznaczony jako `do sprawdzenia: nic nie sprawdzono`).
 - **Przed wysłaniem (`pre_send`):** deterministyczne polskie kontrole higieny umowy i pisma przed wysyłką do klienta lub złożeniem do sądu — każda uwaga ma krótkie uzasadnienie **Dlaczego:** oraz klikalną kotwicę akapitu:
   - **Pozostałe puste pola szablonu** *(ostrzeżenie)*: m.in. `[…]`, `[...]`, `___`, `….`, `XX`, `[data]`, `[imię i nazwisko]`, `{{…}}`, `dd.mm.rrrr` (z ochroną przed fałszywymi alarmami dla liczb rzymskich takich jak `XX wieku` czy `Rozdział XX` oraz cytowań `[w:]`).
   - **Znaki emoji w treści dokumentu** *(ostrzeżenie)*: wykrywa przypadkowe ikony emoji (np. `✅`, `⚠️`, `🚀`) wklejone do treści umowy lub pisma, bez fałszywych alarmów dla legalnych symboli typu `§`, `©`, `®`, `™`.
@@ -274,7 +274,7 @@ Co sprawdza audyt:
   - **Podstawy polskiej typografii** *(informacja / niska waga)*: cudzysłowy proste `"..."` zamiast `„...”`, łącznik `-` zamiast półpauzy `–` między spacjami lub w zakresach liczbowych/czasowych (z pominięciem kodów pocztowych, NIP-ów i dat ISO), podwójne spacje oraz — po zaznaczeniu opcji **„Sprawdzaj spójniki (twarde spacje)”** — zgrupowana per akapit kontrola brakujących twardych spacji po jednoliterowych spójnikach i przyimkach (`a, i, o, u, w, z`).
   - **Hiperłącza i adresy URL** *(informacja / niska waga)*: uszkodzone hiperłącza (brak relacji, brak zakładki, link do pliku lokalnego na dysku, nieprawidłowy adres), nieaktywne hiperłącza bez adresu docelowego oraz adresy URL wpisane jako zwykły tekst.
 
-Przyciski kategorii (**Wszystkie**, **Definicje**, **Odesłania**, **Cytowania**, **Przed wysłaniem**), pole **„Tylko do sprawdzenia”** oraz opcjonalny przełącznik **„Sprawdzaj spójniki (twarde spacje)”** (domyślnie wyłączony, aby nie tworzyć szumu) zawężają i dopasowują listę uwag. Kliknięcie dowolnej uwagi przewija dokument do odpowiedniego akapitu. Przycisk **„Uruchom audyt”** odświeża wynik dla bieżącego stanu dokumentu.
+Przyciski kategorii (**Wszystkie**, **Definicje**, **Odesłania**, **Cytowania**, **Przed wysłaniem**), pole **„Tylko do sprawdzenia”** oraz opcjonalny przełącznik **„Sprawdzaj spójniki (twarde spacje)”** (domyślnie wyłączony, aby nie tworzyć szumu; stan przełącznika jest zawsze zsynchronizowany z wynikiem audytu — po odznaczeniu ukrywa uwagi spójnikowe i odświeża liczniki) zawężają i dopasowują listę uwag. Kliknięcie dowolnej uwagi przewija dokument do odpowiedniego akapitu. Przycisk **„Uruchom audyt”** odświeża wynik dla bieżącego stanu dokumentu.
 
 ### Ograniczenia edycji w oknie
 
@@ -339,9 +339,9 @@ Jeżeli podczas wywołania narzędzia MCP połączenie z Hubem zostanie przerwan
 
 | Komunikat na ekranie lub w terminalu | Co oznacza i jak go rozwiązać |
 |---|---|
-| **„Nie można uruchomić sesji”** → *„Brak sesji z lokalnym Hubem MCP. Otwórz adres wypisany przez Hub przy starcie (z fragmentem #token=…) albo wypisz nowy poleceniem „lex-docx-mcp --print-url”.”* | Otwarto sam adres `http://127.0.0.1:<port>/` bez ważnego ciasteczka sesji albo użyto wygasłego (starszego niż 10 min) lub już zużytego tokena. Wygeneruj świeży adres poleceniem `lex-docx-mcp --print-url --no-open` i wklej go do przeglądarki. |
-| *„Hub został uruchomiony ponownie i nie rozpoznaje tej karty (sesja przeglądarki wygasła). Otwórz nowy adres z #token=… wypisany przez Hub albo poleceniem „lex-docx-mcp --print-url”.”* | Sesja wygasła (po 12 godzinach) albo Hub został uruchomiony na innym katalogu spraw. Pobierz nowy jednorazowy adres poleceniem `lex-docx-mcp --print-url --no-open`. |
-| *„Brak połączenia z Hubem TropWord; ponawiam połączenie i uwierzytelnienie. Zmiany z okna zapiszą się po odzyskaniu połączenia.”* | Hub został zamknięty lub chwilowo nie odpowiada. Uruchom Hub ponownie na tym samym porcie i katalogu spraw — karta sama odzyska połączenie. |
+| **„Nie można uruchomić sesji”** → *„Brak sesji z lokalnym Hubem MCP. Otwórz adres wypisany przez Hub przy starcie (z fragmentem #token=…) albo wypisz nowy poleceniem „lex-docx-mcp --print-url”.”* | Otwarto sam adres `http://127.0.0.1:<port>/` bez ważnego ciasteczka sesji albo użyto wygasłego (starszego niż 10 min) lub już zużytego tokena. Wygeneruj świeży adres poleceniem `lex-docx-mcp --print-url` i wklej go do przeglądarki. |
+| *„Hub został uruchomiony ponownie i nie rozpoznaje tej karty (sesja przeglądarki wygasła). Otwórz nowy adres z #token=… wypisany przez Hub albo poleceniem „lex-docx-mcp --print-url”.”* | Sesja wygasła (po 12 godzinach) albo Hub został uruchomiony na innym katalogu spraw. Pobierz nowy jednorazowy adres poleceniem `lex-docx-mcp --print-url`. |
+| *„Brak połączenia z Hubem TropWord; ponawiam połączenie i uwierzytelnienie. Zmiany z okna zapiszą się po odzyskaniu połączenia.”* | Hub został zamknięty lub chwilowo nie odpowiada. Po ponownym uruchomieniu Huba na tym samym porcie i katalogu spraw karta sama odzyskuje połączenie, dociąga brakującą rewizję kartki A4, a gdy nie ma niezapisanych edycji w oknie — automatycznie przywraca sesję dokumentu z checkpointu `.asystent.docx`. Jeśli w oknie zostały niezapisane poprawki prawnika, pojawia się pojedynczy czerwony baner z przyciskami **„Pobierz moją wersję z okna (.docx)”** i **„Otwórz dokument ponownie”**. |
 | *„Wykryto zewnętrzną zmianę / Nie zapisano: plik „…” zmienił się na dysku poza TropWord od ostatniego odczytu lub zapisu przez TropWord (sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku)…”* | Plik zmodyfikował inny program (np. Word lub WordCraft). TropWord celowo nic nie nadpisał. Na czerwonym banerze wybierz **„Przeładuj z dysku”**, **„Porównaj z wersją na dysku (redline)”** albo **„Zignoruj i zapisz jako kopię”**. |
 | *„Eksport czysty (.final.docx) jest zablokowany: pozostały otwarte zmiany innych autorów…”* | W dokumencie zostały nierozstrzygnięte poprawki strony przeciwnej albo zmiany zapisane pod innym wariantem Twojego nazwiska / domyślną nazwą z innego edytora (np. `WordCraft User`). Dla cudzych zmian przyjmij lub odrzuć każdą zmianę (pojedynczo lub przyciskiem dla autora). Jeśli komunikat wskazuje wykryty alias Twojego nazwiska, kliknij **„Traktuj „…” jako własnego autora”** w banerze lub w oknie eksportu. |
 | *„Wykryto autora „…” … Bez Twojego potwierdzenia TropWord traktuje te wpisy jak zmiany innego autora…”* | W dokumencie są otwarte zmiany lub komentarze podpisane domyślną nazwą innego edytora (np. `WordCraft User`, `Author`) albo wariantem Twojego nazwiska (np. bez tytułu `r.pr.`). Jeśli to Twoje poprawki, kliknij **„Traktuj „…” jako własnego autora”**, aby odblokować eksport czysty i przepisać je na Twoje nazwisko w `X.klient.docx`. Jeśli to wpisy innej osoby, zostaw je niepotwierdzone. |
