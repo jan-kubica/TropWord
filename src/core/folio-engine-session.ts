@@ -49,6 +49,7 @@ import type {
   EngineSession,
   ResolveByAuthorOutcome,
   SessionMetadata,
+  SnapshotOptions,
   VerifiedBytes,
 } from './engine-session';
 import { equalBytes } from './bytes';
@@ -564,8 +565,8 @@ export class FolioEngineSession implements EngineSession {
     }
   }
 
-  async snapshot(lawyerAuthor: string): Promise<DocumentSnapshot> {
-    const snap = await editorAdapter.getStructuredSnapshot(this.projection, lawyerAuthor);
+  async snapshot(lawyerAuthor: string, options?: SnapshotOptions): Promise<DocumentSnapshot> {
+    const snap = await editorAdapter.getStructuredSnapshot(this.projection, lawyerAuthor, options);
     // Propagate needsVerification to companion paragraph-mark revisions (e.g. part:word/document.xml:w:ins:16)
     // owned by a flagged insert_paragraph proposal so bulk accept never resolves a flagged paragraph's mark alone,
     // and attach exact companionChangeIds onto each insert_paragraph summary so the UI never displays an extra empty card.

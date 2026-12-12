@@ -419,6 +419,12 @@ export interface DocumentSnapshot {
    * Present when non-empty so both the export modal and MCP agents can warn the lawyer before PDF export.
    */
   missingFonts?: PdfMissingFont[];
+  /**
+   * P3000 (additive): set only on a copy sent to a Folio window that asked for a slim snapshot (`X-Trop-Snapshot: slim`
+   * or `slimSnapshot: true` in the WebSocket subscription); `anchors` is then empty there and `storyAnchors` absent
+   * (the hub's snapshot and every MCP answer are unchanged). Never set on the hub's own snapshot.
+   */
+  anchorsOmitted?: boolean;
   comments: CommentThread[];
 }
 

@@ -192,3 +192,34 @@ test('QA P1-1: a reconnect never overwrites unsaved typing: the newer hub revisi
   assert.ok(h.view().conflict, 'the conflict is visible');
   assert.equal(h.sync.hasUnsaved(), true);
 });
+
+test('P3000: typing hands the view to the window once, not once per key (an unchanged view is not published again)', async () => {
+  const views: SyncView[] = [];
+  const hub: HubPort = {
+    async getWorkingCopy() { return { bytes: buf('v1'), docRevision: 1 }; },
+    async editorSave() { return { status: 'applied', docRevision: 2 } as EditorSaveOutcome; },
+    ack() {},
+  };
+  let content = 'v1';
+  const editor: EditorPort = {
+    async save() { return buf(content); },
+    async load(bytes: ArrayBuffer) { content = str(bytes); return content; },
+    snapshot() { return content; },
+    same(a: unknown, b: unknown) { return a === b; },
+  };
+  const sync = new FolioSync(hub, { set: () => 0, clear: () => undefined }, (v) => views.push(v), () => false, async () => [], async () => []);
+  await sync.initialLoad();
+  sync.attach(editor);
+  const before = views.length;
+  for (const ch of 'abcdefghij') {
+    content += ch;
+    sync.onEdit();
+  }
+  const typed = views.slice(before);
+  assert.equal(typed.length, 1, 'one view for ten keys');
+  assert.equal(typed[0]!.status, 'dirty');
+  await sync.save();
+  const after = views.slice(before + 1).map((view) => view.status);
+  assert.deepEqual(after, ['saving', 'saved'], 'every change of the view is still published');
+  assert.equal(views.at(-1)!.revision, 2);
+});

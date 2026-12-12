@@ -29,7 +29,7 @@ import { registerMcpRoutes } from './src/server/routes/mcp';
 
 // Public surface of the server module (tests and launchers import these from here).
 export { BROWSER_SESSION_TTL_MS, uiFromEnvironment, slimModelForFolio };
-export { slimResponseBody } from './src/server/http-guards';
+export { slimResponseBody, slimSnapshotForFolio } from './src/server/http-guards';
 export type { UiKind };
 
 /**

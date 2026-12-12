@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import JSZip from 'jszip';
 import { SaxesParser } from 'saxes';
 import { paragraphContainerViolations } from '../core/ooxml-structure';
@@ -73,6 +74,18 @@ export async function assertSafeDocxZipSize(buffer: Uint8Array): Promise<void> {
   }
 }
 
+/**
+ * P3000: SHA-256 of XML part bytes that already parsed as well-formed. The parse depends on the bytes only, so a part
+ * seen before (an unchanged part of the next save, the same window bytes checked again before the rename) is not parsed
+ * again. Bounded (oldest dropped first); a hit never skips anything but the syntax parse.
+ */
+const WELL_FORMED_CACHE_LIMIT = 256;
+const wellFormedParts = new Set<string>();
+function rememberWellFormed(key: string): void {
+  wellFormedParts.add(key);
+  if (wellFormedParts.size > WELL_FORMED_CACHE_LIMIT) wellFormedParts.delete(wellFormedParts.values().next().value!);
+}
+
 export async function assertWellFormedDocxXml(buffer: Uint8Array, baseline?: Uint8Array): Promise<void> {
   const zip = await JSZip.loadAsync(buffer);
   const base = baseline ? await JSZip.loadAsync(baseline).catch(() => undefined) : undefined;
@@ -80,8 +93,13 @@ export async function assertWellFormedDocxXml(buffer: Uint8Array, baseline?: Uin
     if (entry.dir || !/\.(xml|rels)$/i.test(entry.name)) continue;
     let xml: string;
     try {
-      xml = decodeXmlBytes(await entry.async('uint8array'));
-      new SaxesParser({ xmlns: true }).write(xml).close();
+      const raw = await entry.async('uint8array');
+      xml = decodeXmlBytes(raw);
+      const key = crypto.createHash('sha256').update(raw).digest('base64');
+      if (!wellFormedParts.has(key)) {
+        new SaxesParser({ xmlns: true }).write(xml).close();
+        rememberWellFormed(key);
+      }
     } catch (error) {
       throw new Error(`Część ${entry.name} zawiera niepoprawny składniowo XML.`, { cause: error });
     }

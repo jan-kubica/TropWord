@@ -28,6 +28,7 @@ import type {
   EngineSession,
   ResolveByAuthorOutcome,
   SessionMetadata,
+  SnapshotOptions,
   VerifiedBytes,
 } from './engine-session';
 
@@ -224,8 +225,8 @@ export class OoxmlEngineSession implements EngineSession {
     restoreStoryParts(model, capture.story);
   }
 
-  snapshot(lawyerAuthor: string): Promise<DocumentSnapshot> {
-    return editorAdapter.getStructuredSnapshot(this.projection, lawyerAuthor);
+  snapshot(lawyerAuthor: string, options?: SnapshotOptions): Promise<DocumentSnapshot> {
+    return editorAdapter.getStructuredSnapshot(this.projection, lawyerAuthor, options);
   }
 
   foreignChangeKeys(changeIds: readonly string[]): ForeignChangeKey[] {

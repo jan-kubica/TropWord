@@ -377,7 +377,7 @@ export class LexDocxHubService {
       for (const docId of affected) {
         const session = this.sessions.get(docId);
         if (!session) continue;
-        const raw = await session.snapshot(trimmed);
+        const raw = await session.snapshot(trimmed, { exportBlockers: false });
         const hasPlaceholder =
           raw.trackedChanges.some((c) => c.author === placeholder) ||
           raw.comments.some((c) => c.author === placeholder || c.replies.some((r) => r.author === placeholder));
@@ -1236,7 +1236,9 @@ export class LexDocxHubService {
     const docId = session.projection.docId;
     const own = this.ownAuthors(docId);
     const confirmedAliases = this.confirmedAliasesOf(docId);
-    const raw = await session.snapshot(this.defaultAuthor);
+    // P3000: the raw export blockers are read only by the 'full' lists (as the known refusals of exportInfo); the
+    // 'cached' lists replace or drop them and the 'none' callers read only changes and comments.
+    const raw = await session.snapshot(this.defaultAuthor, { exportBlockers: lists === 'full' });
     // R4c: every change leaves the hub with the fingerprint of its content; the export confirmation is bound to it.
     const trackedChanges = raw.trackedChanges
       .filter((change) => !(own.has(change.author) && change.author !== 'Asystent' && change.canAcceptOnCleanExport && change.resolutionMessage !== FOLIO_STORY_RESOLUTION_MESSAGE && /^(?:pkg|part):/.test(change.changeId)))
@@ -4135,11 +4137,17 @@ export class LexDocxHubService {
       if (identity) return refuse(identity);
       // R3k D2 / R3l: every part of a change split by the lawyer's typing keeps that change's reason and verification
       // flag ("do sprawdzenia"); the parts are found by position (analyzeIdentity), mapped to changeIds by w:id.
+      // P3000: the raw snapshots (changes and comments only, no export-blocker scan) are read at most once each:
+      // the one before the save, and the one after it until the split metadata below changes it.
+      let beforeSnapshot: Promise<DocumentSnapshot> | undefined;
+      let afterSnapshot: Promise<DocumentSnapshot> | undefined;
+      const snapshotBefore = () => (beforeSnapshot ??= session.snapshot(this.defaultAuthor, { exportBlockers: false }));
+      const snapshotAfter = () => (afterSnapshot ??= next.snapshot(this.defaultAuthor, { exportBlockers: false }));
       if (splits.length) {
         const carried = carrySplitMetadata(
           splits,
-          (await session.snapshot(this.defaultAuthor)).trackedChanges,
-          (await next.snapshot(this.defaultAuthor)).trackedChanges,
+          (await snapshotBefore()).trackedChanges,
+          (await snapshotAfter()).trackedChanges,
           session.exportMetadata().changeReasons,
         );
         if (carried === null) return refuse(ambiguousSplitMessage(splits.length, [...new Set(splits.map((split) => split.author))].sort().join(', ')));
@@ -4148,16 +4156,17 @@ export class LexDocxHubService {
           docRevision: model.docRevision + 1, mode: model.mode,
           metadata: { ...metadata, changeReasons: { ...metadata.changeReasons, ...carried } },
         });
+        afterSnapshot = undefined; // the carried metadata changes what the snapshot after the save reads
       }
       // R3c: review mode compares the text before changes in R paragraphs (a tracked Enter is not a paragraph break).
       const untracked = model.mode === 'review' ? firstUntrackedDifference(beforeChanges, afterChanges) : null;
       if (untracked !== null) {
-        const [anchor] = await anchorsForParaIds(await withParaIds(before), [untracked]);
+        const [anchor] = await anchorsForParaIds(beforeWithIds, [untracked]);
         return refuse(untrackedEditMessage(anchor ?? untracked));
       }
       const refusal = describeEditorSaveRefusal(
-        { model, snapshot: await session.snapshot(this.defaultAuthor) },
-        { model: next.projection, snapshot: await next.snapshot(this.defaultAuthor) },
+        { model, snapshot: await snapshotBefore() },
+        { model: next.projection, snapshot: await snapshotAfter() },
         this.defaultAuthor,
         splits.map((split) => ({ author: split.author, texts: split.partTexts })),
         addedForeign,
@@ -4165,7 +4174,8 @@ export class LexDocxHubService {
       if (refusal) return refuse(refusal);
       // R3o B5: the assistant counts as an own author in the XML comparison below, so its comments (and the metadata,
       // anchors and threads of every other author's) are protected here by identity.
-      const commentRefusal = await protectedCommentsRefusal(await withParaIds(before), bytes, this.defaultAuthor);
+      // P3000: withParaIds depends on its input only (R3g), so the copy made above is the same bytes.
+      const commentRefusal = await protectedCommentsRefusal(beforeWithIds, bytes, this.defaultAuthor);
       if (commentRefusal) return refuse(commentRefusal);
       const [left, right] = await Promise.all([readForeignPackageParts(before), readForeignPackageParts(bytes)]);
       const own = this.ownAuthors(docId);

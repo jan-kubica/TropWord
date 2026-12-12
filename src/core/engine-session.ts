@@ -29,9 +29,16 @@ import type { ForeignChangeKey } from './ooxml-structure';
  *   and the session is again exactly what it was at the last markSaved (or at open);
  * - the bytes of the last good state never change except through markSaved.
  */
+
 export type EngineKind = 'ooxml' | 'folio';
 
 export const ENGINE_KINDS: readonly EngineKind[] = ['ooxml', 'folio'];
+
+/** P3000: what a raw snapshot may leave out because its caller does not read it. */
+export interface SnapshotOptions {
+  /** false: no `clientExportBlockers`/`cleanExportBlockers` (the hub's export lists replace or drop them). Default true. */
+  exportBlockers?: boolean;
+}
 
 export interface EngineOpenMeta {
   docId: string;
@@ -109,8 +116,11 @@ export interface EngineSession {
   /** The bytes of the last state that was written and verified, or the bytes the session was opened from. */
   readonly lastGoodBytes: Uint8Array;
 
-  /** Anchors, tracked changes, comments and export blockers, in the shape the MCP answers use. */
-  snapshot(lawyerAuthor: string): Promise<DocumentSnapshot>;
+  /**
+   * Anchors, tracked changes, comments and export blockers, in the shape the MCP answers use. P3000:
+   * `exportBlockers: false` skips the scan for the (raw) export blockers when the caller discards them.
+   */
+  snapshot(lawyerAuthor: string, options?: SnapshotOptions): Promise<DocumentSnapshot>;
   /** Identity of the foreign (other authors') elements behind these changes, for the guard. */
   foreignChangeKeys(changeIds: readonly string[]): ForeignChangeKey[];
 

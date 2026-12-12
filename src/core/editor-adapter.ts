@@ -201,7 +201,7 @@ export class OoxmlEditorAdapter implements EditorAdapter {
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   }
 
-  async getStructuredSnapshot(model: DocumentModel, lawyerAuthor?: string): Promise<DocumentSnapshot> {
+  async getStructuredSnapshot(model: DocumentModel, lawyerAuthor?: string, options: { exportBlockers?: boolean } = {}): Promise<DocumentSnapshot> {
     const anchors: SnapshotAnchor[] = [];
     const changesMap = new Map<string, TrackedChangeSummary>();
     const packageOccurrences = new Map<string, number>();
@@ -249,7 +249,8 @@ export class OoxmlEditorAdapter implements EditorAdapter {
       }
     }
 
-    const exportBlockers = getClientExportBlockerLists(model, lawyerAuthor);
+    // P3000: the scan for export blockers is skipped when the caller discards them (options.exportBlockers === false).
+    const exportBlockers = options.exportBlockers === false ? undefined : getClientExportBlockerLists(model, lawyerAuthor);
     return {
       docId: model.docId,
       fileName: model.fileName,
@@ -257,8 +258,7 @@ export class OoxmlEditorAdapter implements EditorAdapter {
       mode: model.mode,
       anchors,
       trackedChanges: [...changesMap.values(), ...storyChanges.filter((change) => !changesMap.has(change.changeId))],
-      clientExportBlockers: exportBlockers.redline,
-      cleanExportBlockers: exportBlockers.clean,
+      ...(exportBlockers ? { clientExportBlockers: exportBlockers.redline, cleanExportBlockers: exportBlockers.clean } : {}),
       comments: model.comments,
     };
   }

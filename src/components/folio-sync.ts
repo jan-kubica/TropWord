@@ -202,8 +202,15 @@ export class FolioSync {
     this.lawyer = author;
   }
 
+  /** P3000: the last view handed to `onView`; an identical view is not handed again (no re-render per keystroke). */
+  private lastView: SyncView | null = null;
+
   private publish(): void {
-    this.onView({ status: this.status, conflict: this.conflict ?? this.refusal, revision: this.revision, holding: this.holding });
+    const view: SyncView = { status: this.status, conflict: this.conflict ?? this.refusal, revision: this.revision, holding: this.holding };
+    const last = this.lastView;
+    if (last && last.status === view.status && last.conflict === view.conflict && last.revision === view.revision && last.holding === view.holding) return;
+    this.lastView = view;
+    this.onView(view);
   }
 
   /** R3n D3a: called when a hold ends; the component types the input it held. */

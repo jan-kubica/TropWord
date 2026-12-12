@@ -3,8 +3,8 @@ import type http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { LexDocxHubService } from '../hub/hub-service';
 import type { EditorFlushAck } from '../hub/editor-sync';
-import type { DocumentModel } from '../core/types';
-import { isDocumentModel, slimModelForFolio } from './http-guards';
+import type { DocumentModel, DocumentSnapshot } from '../core/types';
+import { isDocumentModel, isDocumentSnapshot, slimModelForFolio, slimSnapshotForFolio } from './http-guards';
 import { hashSession, type createBrowserSessions } from './browser-sessions';
 
 type BrowserSessions = ReturnType<typeof createBrowserSessions>;
@@ -34,7 +34,7 @@ export interface LiveSync {
 
 /**
  * Live sync of the editing windows: the `/ws` WebSocket (Origin + HttpOnly session-cookie upgrade auth, PRD §5),
- * per-document subscriptions with PR5 slim `doc:state` transfer, the R3 flush/caret gate and the R3o S5 session expiry.
+ * per-document subscriptions with PR5/P3000 slim `doc:state` transfer, the R3 flush/caret gate and the R3o S5 session expiry.
  */
 export function attachLiveSync({
   server, hub, sessions, isAllowedHost, isAllowedOrigin, editorFlushTimeoutMs, viteWsPath,
@@ -45,28 +45,39 @@ export function attachLiveSync({
   const wss = new WebSocketServer({ noServer: true });
   const connectedBrowsers = new Set<WebSocket>();
   /** R3 / BEZ-09: the document each window watches; events of a document go only to its windows (audit A7). */
-  const subscriptions = new Map<WebSocket, { docId: string; flush: boolean; slimModel: boolean }>();
+  const subscriptions = new Map<WebSocket, { docId: string; flush: boolean; slimModel: boolean; slimSnapshot: boolean }>();
 
   const send = (ws: WebSocket, data: unknown) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(typeof data === 'string' ? data : JSON.stringify(data));
   };
   const broadcast = (data: { docId?: string; type?: string; payload?: unknown }) => {
-    // PR5: a `doc:state` is serialized at most twice, full (sheet windows, default) and slim (Folio windows),
-    // each only when a window that needs it is subscribed.
-    const statePayload = data.type === 'doc:state' ? (data.payload as { model?: unknown } | undefined) : undefined;
-    const canSlim = isDocumentModel(statePayload?.model);
-    let full: string | undefined;
-    let slim: string | undefined;
+    // PR5: a `doc:state` is serialized at most once per kind of subscriber (full: sheet windows, default; slim model;
+    // P3000: slim model + slim snapshot, the Folio window), each only when a window that needs it is subscribed.
+    const statePayload = data.type === 'doc:state' ? (data.payload as { model?: unknown; snapshot?: unknown } | undefined) : undefined;
+    const canSlimModel = isDocumentModel(statePayload?.model);
+    const canSlimSnapshot = isDocumentSnapshot(statePayload?.snapshot);
+    const encoded = new Map<string, string>();
     for (const ws of connectedBrowsers) {
       const sub = subscriptions.get(ws);
       if (data.docId !== undefined && sub?.docId !== data.docId) continue;
-      if (canSlim && sub?.slimModel) {
-        slim ??= JSON.stringify({ ...data, payload: { ...statePayload, model: slimModelForFolio(statePayload!.model as DocumentModel) } });
-        send(ws, slim);
-      } else {
-        full ??= JSON.stringify(data);
-        send(ws, full);
+      const slimModel = canSlimModel && sub?.slimModel === true;
+      const slimSnapshot = canSlimSnapshot && sub?.slimSnapshot === true;
+      const kind = `${slimModel ? 'm' : ''}${slimSnapshot ? 's' : ''}`;
+      let text = encoded.get(kind);
+      if (text === undefined) {
+        text = kind === ''
+          ? JSON.stringify(data)
+          : JSON.stringify({
+            ...data,
+            payload: {
+              ...statePayload,
+              ...(slimModel ? { model: slimModelForFolio(statePayload!.model as DocumentModel) } : {}),
+              ...(slimSnapshot ? { snapshot: slimSnapshotForFolio(statePayload!.snapshot as DocumentSnapshot) } : {}),
+            },
+          });
+        encoded.set(kind, text);
       }
+      send(ws, text);
     }
   };
 
@@ -171,7 +182,7 @@ export function attachLiveSync({
     broadcast({ type: 'clients:count', payload: { count: connectedBrowsers.size } } as { docId?: string });
 
     ws.on('message', (raw) => {
-      let message: { type?: unknown; docId?: unknown; flush?: unknown; slimModel?: unknown; flushId?: unknown; pendingParaIds?: unknown; pendingUnknown?: unknown; caretParaId?: unknown };
+      let message: { type?: unknown; docId?: unknown; flush?: unknown; slimModel?: unknown; slimSnapshot?: unknown; flushId?: unknown; pendingParaIds?: unknown; pendingUnknown?: unknown; caretParaId?: unknown };
       try {
         message = JSON.parse(String(raw));
       } catch {
@@ -179,9 +190,13 @@ export function attachLiveSync({
       }
       if (message.type === 'subscribe') {
         if (typeof message.docId === 'string' && message.docId) {
-          subscriptions.set(ws, { docId: message.docId, flush: message.flush === true, slimModel: message.slimModel === true });
+          subscriptions.set(ws, { docId: message.docId, flush: message.flush === true, slimModel: message.slimModel === true, slimSnapshot: message.slimSnapshot === true });
           // R3d: the window (and the tests) can wait for this instead of a wall-clock delay.
-          send(ws, { type: 'subscribed', docId: message.docId, payload: { flush: message.flush === true, ...(message.slimModel === true ? { slimModel: true } : {}) } });
+          send(ws, { type: 'subscribed', docId: message.docId, payload: {
+            flush: message.flush === true,
+            ...(message.slimModel === true ? { slimModel: true } : {}),
+            ...(message.slimSnapshot === true ? { slimSnapshot: true } : {}),
+          } });
         } else {
           dropWindow(ws);
         }

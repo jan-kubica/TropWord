@@ -206,7 +206,8 @@ class HubApiClient {
             Authorization: `Bearer ${this.token}`,
           }
         : {}),
-      ...(this.slimModel ? { 'X-Trop-Model': 'slim' } : {}),
+      // P3000 (additive): a Folio window also asks for a snapshot without `anchors`/`storyAnchors` (it never reads them).
+      ...(this.slimModel ? { 'X-Trop-Model': 'slim', 'X-Trop-Snapshot': 'slim' } : {}),
       ...extra,
     };
   }
@@ -214,6 +215,7 @@ class HubApiClient {
   /**
    * PR5: only the Folio window may enable this (the `sheet` view reads `model.blocks`/`model.comments`). Enable it
    * before the first request that returns a model; toggling re-sends the WebSocket subscription.
+   * P3000: the same switch asks for slim snapshots (no `anchors`/`storyAnchors`, `anchorsOmitted: true`).
    */
   setSlimModel(enabled: boolean): void {
     if (this.slimModel === enabled) return;
@@ -335,7 +337,7 @@ class HubApiClient {
   private sendSubscription(): void {
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify(this.watchedDocId
-      ? { type: 'subscribe', docId: this.watchedDocId, flush: this.watchFlush, ...(this.slimModel ? { slimModel: true } : {}) }
+      ? { type: 'subscribe', docId: this.watchedDocId, flush: this.watchFlush, ...(this.slimModel ? { slimModel: true, slimSnapshot: true } : {}) }
       : { type: 'subscribe', docId: null }));
   }
 

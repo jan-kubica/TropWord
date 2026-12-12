@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { isIPv4 } from 'node:net';
 import path from 'node:path';
 import type express from 'express';
-import type { DocumentModel } from '../core/types';
+import type { DocumentModel, DocumentSnapshot } from '../core/types';
 
 export type UiKind = 'sheet' | 'folio';
 
@@ -96,16 +96,48 @@ export function slimModelForFolio(model: DocumentModel): DocumentModel {
 export const isDocumentModel = (value: unknown): value is DocumentModel =>
   !!value && typeof value === 'object' && Array.isArray((value as { blocks?: unknown }).blocks) && typeof (value as { docId?: unknown }).docId === 'string';
 
-/** PR5: copy of an HTTP answer with its `model` (top-level or `active.model`) slimmed; anything else is returned as is. */
-export function slimResponseBody(body: unknown): unknown {
+/**
+ * P3000: the Folio window never reads `snapshot.anchors` (one entry per paragraph, ~90% of a large snapshot) nor
+ * `storyAnchors`; those serve agents (inspect_document) and the `sheet` view. A window that asks for a slim snapshot
+ * gets a shallow copy with `anchors: []`, no `storyAnchors` and `anchorsOmitted: true`; everything else (tracked
+ * changes, comments, export lists, warnings, docRevision) is kept as is. The hub's snapshot is never mutated.
+ */
+export function slimSnapshotForFolio<T extends Pick<DocumentSnapshot, 'anchors'>>(snapshot: T): T {
+  const { storyAnchors: _storyAnchors, ...rest } = snapshot as T & { storyAnchors?: unknown };
+  return { ...rest, anchors: [], anchorsOmitted: true } as unknown as T;
+}
+
+export const isDocumentSnapshot = (value: unknown): value is DocumentSnapshot =>
+  !!value && typeof value === 'object' && Array.isArray((value as { anchors?: unknown }).anchors)
+  && Array.isArray((value as { trackedChanges?: unknown }).trackedChanges) && typeof (value as { docId?: unknown }).docId === 'string';
+
+export interface SlimOptions {
+  /** PR5: `model` without blocks/comments. */
+  model: boolean;
+  /** P3000: `snapshot` without anchors/storyAnchors. */
+  snapshot: boolean;
+}
+
+const slimHolder = (holder: Record<string, unknown>, options: SlimOptions): Record<string, unknown> => {
+  let out = holder;
+  if (options.model && isDocumentModel(holder.model)) out = { ...out, model: slimModelForFolio(holder.model) };
+  if (options.snapshot && isDocumentSnapshot(holder.snapshot)) out = { ...out, snapshot: slimSnapshotForFolio(holder.snapshot) };
+  return out;
+};
+
+/**
+ * PR5: copy of an HTTP answer with its `model` (top-level or `active.model`) slimmed; P3000: with `snapshot`
+ * (top-level or `active.snapshot`) slimmed as well when asked. Anything else is returned as is.
+ */
+export function slimResponseBody(body: unknown, options: SlimOptions = { model: true, snapshot: false }): unknown {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
-  const out = body as { model?: unknown; active?: unknown };
-  if (isDocumentModel(out.model)) return { ...out, model: slimModelForFolio(out.model) };
-  const active = out.active as { model?: unknown } | null | undefined;
-  if (active && typeof active === 'object' && isDocumentModel(active.model)) {
-    return { ...out, active: { ...active, model: slimModelForFolio(active.model) } };
+  let out = slimHolder(body as Record<string, unknown>, options);
+  const active = out.active as Record<string, unknown> | null | undefined;
+  if (active && typeof active === 'object' && !Array.isArray(active)) {
+    const slimActive = slimHolder(active, options);
+    if (slimActive !== active) out = { ...out, active: slimActive };
   }
-  return body;
+  return out;
 }
 
 export interface HostOriginGuards {
@@ -137,10 +169,12 @@ export function installApiGuards(app: express.Express, guards: HostOriginGuards)
       res.status(403).json({ error: 'Nagłówek Origin nie wskazuje lokalnego Huba.' });
       return;
     }
-    // PR5: a Folio window asks (`X-Trop-Model: slim`) for answers whose `model` carries no blocks/comments.
-    if (req.headers['x-trop-model'] === 'slim') {
+    // PR5: a Folio window asks (`X-Trop-Model: slim`) for answers whose `model` carries no blocks/comments;
+    // P3000: and (`X-Trop-Snapshot: slim`) whose `snapshot` carries no anchors.
+    const options: SlimOptions = { model: req.headers['x-trop-model'] === 'slim', snapshot: req.headers['x-trop-snapshot'] === 'slim' };
+    if (options.model || options.snapshot) {
       const json = res.json.bind(res);
-      res.json = (body?: unknown) => json(slimResponseBody(body));
+      res.json = (body?: unknown) => json(slimResponseBody(body, options));
     }
     next();
   });
