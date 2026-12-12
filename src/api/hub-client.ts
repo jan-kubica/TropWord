@@ -90,6 +90,8 @@ export interface BootstrapInfo {
   ok: boolean;
   token: string;
   author: string;
+  /** QA R2 P1-6 (variant A, additive): false when the hub started without --author / LEX_AUTHOR / saved author. */
+  authorConfigured?: boolean;
   workspaceDir: string;
   hubPort?: number;
   /** R3: which window to show (`LEXDOCX_UI`); absent from older hubs = sheet. */

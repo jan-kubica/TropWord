@@ -24,7 +24,8 @@ export async function startHub(files: string[], options: { port?: number; worksp
   }
   const port = options.port ?? 4300 + Math.floor(Math.random() * 500);
   const args = ['--import', 'tsx', path.join(root, 'server.ts'), '--workspace', workspace, '--port', String(port), '--no-open'];
-  if (options.author) args.push('--author', options.author);
+  const effectiveAuthor = options.author === undefined ? 'r.pr. Jan Kowalski' : options.author;
+  if (effectiveAuthor) args.push('--author', effectiveAuthor);
   const proc = spawn(process.execPath, args, {
     cwd: root,
     env: {

@@ -4,12 +4,14 @@ import { PDF_WORKER_ERROR_MESSAGE } from '../../hub/pdf-runner';
 import { EXPORT_OPTION_KEYS } from '../../core/types';
 import type { ServerRouteContext } from './route-context';
 
-export function registerExportRoutes({ app, hub, requireAuth, defaultAuthor }: ServerRouteContext): void {
+export function registerExportRoutes({ app, hub, requireAuth }: ServerRouteContext): void {
+  const configuredAuthor = () => (hub.isAuthorConfigured() ? hub.defaultAuthor : '');
+
   app.post('/api/documents/:docId/export', requireAuth, async (req, res) => {
     try {
       const mode: unknown = req.body?.mode;
       const lawyerAuthor =
-        typeof req.body?.lawyerAuthor === 'string' ? req.body.lawyerAuthor : defaultAuthor;
+        typeof req.body?.lawyerAuthor === 'string' ? req.body.lawyerAuthor : configuredAuthor();
       // The hub validates the choices of the export screen (comments of the assistant, confirmation of flags).
       const options = Object.fromEntries(
         EXPORT_OPTION_KEYS.filter((key) => req.body?.[key] !== undefined).map((key) => [key, req.body[key]])
@@ -63,7 +65,7 @@ export function registerExportRoutes({ app, hub, requireAuth, defaultAuthor }: S
     try {
       const docId = typeof req.body?.docId === 'string' ? req.body.docId : '';
       const lawyerAuthor =
-        typeof req.body?.lawyerAuthor === 'string' ? req.body.lawyerAuthor : defaultAuthor;
+        typeof req.body?.lawyerAuthor === 'string' ? req.body.lawyerAuthor : configuredAuthor();
       const cleanOptions = Object.fromEntries(
         EXPORT_OPTION_KEYS.filter((key) => req.body?.[key] !== undefined).map((key) => [key, req.body[key]])
       );

@@ -15,7 +15,7 @@ import type { EngineKind } from '../core/engine-session';
 async function startHub(t: TestContext, engine?: EngineKind) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'lexdocx-server-'));
   const token = 'a'.repeat(64);
-  const { server, close, issueLaunchToken } = await createServer({ workspace, token, port: 0, serveUi: false, demo: true, engine });
+  const { server, close, issueLaunchToken } = await createServer({ workspace, token, port: 0, serveUi: false, demo: true, engine, author: 'r.pr. Jan Kowalski' });
   t.after(async () => {
     await close();
     await fs.rm(workspace, { recursive: true, force: true });

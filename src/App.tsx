@@ -143,7 +143,8 @@ export default function App() {
   const shownDocId = useRef<string | null>(null);
 
   const { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, refreshWorkspaceList } = useWorkspaceFiles();
-  const [defaultAuthor, setDefaultAuthor] = useState('r.pr. Jan Kowalski');
+  const [defaultAuthor, setDefaultAuthor] = useState('');
+  const [authorConfigured, setAuthorConfigured] = useState(false);
 
   const [model, setModel] = useState<DocumentModel | null>(null);
   const [snapshot, setSnapshot] = useState<DocumentSnapshot | null>(null);
@@ -463,7 +464,8 @@ export default function App() {
       try {
         const boot = await hubClient.initSession();
         if (!active) return;
-        setDefaultAuthor(boot.author);
+        setDefaultAuthor(boot.author || '');
+        setAuthorConfigured(boot.authorConfigured ?? Boolean(boot.author?.trim()));
         const nextUi = boot.ui === 'folio' ? 'folio' : 'sheet';
         // PR5: the Folio window never reads model.blocks/comments, so it asks for slim models before the first one.
         hubClient.setSlimModel(nextUi === 'folio');
@@ -1202,13 +1204,25 @@ export default function App() {
   const handleExportForClient = async (mode: ExportMode, lawyerAuthor: string, options?: ExportOptions) => {
     if (!model) throw new Error('Brak aktywnego dokumentu.');
     if (!(await flushWindow())) throw new Error(FLUSH_REFUSED_MESSAGE('Nie wyeksportowano dokumentu'));
-    return hubClient.exportForClient(model.docId, mode, lawyerAuthor, options);
+    const out = await hubClient.exportForClient(model.docId, mode, lawyerAuthor, options);
+    const trimmed = lawyerAuthor.trim();
+    if (!authorConfigured && trimmed) {
+      setDefaultAuthor(trimmed);
+      setAuthorConfigured(true);
+    }
+    return out;
   };
 
   const handleExportPdf = async (lawyerAuthor: string, options?: ExportPdfOptions) => {
     if (!model) throw new Error('Brak aktywnego dokumentu.');
     if (!(await flushWindow())) throw new Error(FLUSH_REFUSED_MESSAGE('Nie zapisano pliku PDF'));
-    return hubClient.exportPdf(model.docId, lawyerAuthor, options);
+    const out = await hubClient.exportPdf(model.docId, lawyerAuthor, options);
+    const trimmed = lawyerAuthor.trim();
+    if (out.ok && !authorConfigured && trimmed) {
+      setDefaultAuthor(trimmed);
+      setAuthorConfigured(true);
+    }
+    return out;
   };
 
   const captureWindowBytes = async (): Promise<Uint8Array | undefined> => {
@@ -1744,7 +1758,7 @@ export default function App() {
                 ref={folioRef}
                 docId={model.docId}
                 mode={model.mode}
-                lawyerAuthor={defaultAuthor}
+                lawyerAuthor={defaultAuthor || 'Prawnik'}
                 outlineOpen={outlineOpen}
                 formattingOpen={formattingOpen}
                 commentCount={snapshot.comments.length}
@@ -1763,7 +1777,7 @@ export default function App() {
             <Suspense fallback={<div className="flex-1 p-6 text-label">Wczytywanie…</div>}>
             <DocumentSheet
               model={model}
-              lawyerAuthor={defaultAuthor}
+              lawyerAuthor={defaultAuthor || 'Prawnik'}
               highlightedAnchorId={highlightedAnchorId}
               activeChangeId={activeChangeId}
               onSelectChange={setActiveChangeId}
@@ -1853,7 +1867,7 @@ export default function App() {
                 onDeleteAssistantThread={handleDeleteAssistantThread}
                 onSetCommentInternal={handleSetCommentInternal}
                 lostInternalMarks={snapshot?.lostInternalMarks}
-                lawyerAuthor={defaultAuthor}
+                lawyerAuthor={defaultAuthor || 'Prawnik'}
                 confirmedAuthorAliases={snapshot?.confirmedAuthorAliases}
                 filterFocusNonce={filterFocusNonce}
                 width={inspectorWidth}
@@ -1873,6 +1887,7 @@ export default function App() {
         <ExportClientModal
           fileName={model.fileName}
           defaultAuthor={defaultAuthor}
+          authorConfigured={authorConfigured}
           openVerificationFlags={audit?.summary.openVerificationFlags ?? 0}
           trackedChanges={snapshot.trackedChanges}
           comments={snapshot.comments}

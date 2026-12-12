@@ -69,6 +69,39 @@ export function removeHubDescriptor(port: number, pid: number, dir = hubStateDir
   }
 }
 
+function savedAuthorPath(dir: string): string {
+  return path.join(dir, 'author.json');
+}
+
+/**
+ * QA R2 P1-6 (variant A): reads the lawyer name remembered from the first export when neither `--author` nor
+ * `LEX_AUTHOR` was provided. Stored in the per-user state directory (0600), never inside the workspace.
+ */
+export function readSavedAuthor(dir = hubStateDir()): string | undefined {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(savedAuthorPath(dir), 'utf8')) as { author?: unknown };
+    if (typeof parsed?.author === 'string' && parsed.author.trim().length > 0) {
+      return parsed.author.trim();
+    }
+  } catch {
+    // Missing or unreadable: caller prompts on first export.
+  }
+  return undefined;
+}
+
+/** Atomically saves the lawyer name in `author.json` (mode 0600) in the per-user state directory. */
+export function writeSavedAuthor(author: string, dir = hubStateDir()): string {
+  const trimmed = author.trim();
+  if (!trimmed) throw new Error('Nazwisko autora nie może być puste.');
+  ensureStateDir(dir);
+  const target = savedAuthorPath(dir);
+  const tmp = `${target}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify({ author: trimmed }), { mode: 0o600 });
+  if (isPosix) fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, target);
+  return target;
+}
+
 function isDescriptor(value: unknown): value is HubDescriptor {
   const d = value as Partial<HubDescriptor> | null;
   return !!d && typeof d === 'object' && Number.isInteger(d.port) && (d.port as number) > 0 &&

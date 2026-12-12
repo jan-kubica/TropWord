@@ -4,7 +4,7 @@
 
 > **Dokument żywy.** Opisuje to, co program robi naprawdę dziś. Każda zmiana w projekcie, która zmienia sposób pracy (nowy przycisk, nowy plik wynikowy, nowa blokada, nowa runda z listy „Czego jeszcze nie ma”), musi w tym samym commicie poprawić tę ściągę. Zasada jest zapisana w `AGENTS.md`.
 >
-> Ostatnia aktualizacja: 2026-12-12 (poprawki po pełnym audycie QA: bezpieczniejsze **„Przeładuj z dysku”** ostrzegające również o niezapisanych poprawkach prawnika w oknie edytora; automatyczne odzyskiwanie kartki A4 po zerwaniu WebSocketu i po restarcie Huba; dokładniejszy audyt prawniczy dla definicji, odesłań ustawowych `art. 483 § 1 k.c.`, cytowań `RODO` i sygnatur `NSA`/`WSA` z flagą „do sprawdzenia” oraz spójny przełącznik spójników; uczciwe odróżnianie zmian własnych prawnika od „zmian innych autorów” w karcie zakończenia recenzji; `--print-url` wyłącznie wypisuje jednorazowy adres).
+> Ostatnia aktualizacja: 2026-12-12 (poprawki po 1. i 2. rundzie audytu QA: brak fikcyjnego domyślnego autora — bez `--author`/`LEX_AUTHOR` program pyta o imię i nazwisko przy pierwszym eksporcie i zapamiętuje je lokalnie; blokada ukrytych znaków kierunkowych bidi/Trojan-Source w MCP i ostrzeżenie w audycie `pre_send`; bezpieczniejsze **„Przeładuj z dysku”** ostrzegające również o niezapisanych poprawkach prawnika w oknie; automatyczne odzyskiwanie kartki A4 po zerwaniu WebSocketu i po restarcie Huba ze statusem „Brak sesji w Hubie”; dokładniejszy audyt prawniczy dla definicji, odesłań ustawowych `art. 483 § 1 k.c.` i cytowań `RODO`/`NSA`; uczciwe odróżnianie zmian własnych prawnika od „zmian innych autorów” oraz `--print-url` bez otwierania przeglądarki).
 
 ## Zanim zaczniesz: jedna sprawa, jeden folder, numerowane wersje
 

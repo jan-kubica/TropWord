@@ -4,7 +4,7 @@ Przewodnik po programie dla prawnika: jak uruchomić **TropWord** (dawna nazwa r
 
 > **Dokument żywy.** Opisuje funkcje programu w obecnym stanie. Każda zmiana w kodzie wpływająca na sposób obsługi (przycisk, zakładka, skrót, eksport, komunikat) wymaga aktualizacji tej instrukcji w tej samej gałęzi (zasada zapisana w `AGENTS.md`).
 >
-> Ostatnia aktualizacja: 2026-12-12 (poprawki po pełnym audycie QA: `--print-url` wyłącznie wypisuje jednorazowy adres bez automatycznego otwierania przeglądarki; automatyczne odzyskiwanie treści kartki A4 po zerwaniu WebSocketu i po restarcie Huba bez nadpisywania niezapisanych edycji z okna; uczciwe ostrzeżenie przed utratą niezapisanych poprawek prawnika w „Przeładuj z dysku”; pojedynczy czerwony baner bez dublowania między oknem a paskiem komunikatów; odróżnianie własnych zmian prawnika od „zmian innych autorów” w karcie przekazania; dokładniejszy audyt prawniczy — m.in. odmiana definicji typu „zwaną dalej «Wykonawcą»”, brak fałszywych błędów dla `art. 483 § 1 k.c.`, wykrywanie cytowań RODO i sygnatur NSA/WSA takich jak `I FPS 1/20` z flagą „do sprawdzenia” oraz spójny przełącznik „Sprawdzaj spójniki”; czystszy wynik zapisu PDF bez nieaktualnego zdania o potwierdzeniu; czytelniejsza nazwa pliku na wąskim ekranie `830 px` i odmieniony komunikat zbiorczego przyjęcia zmian).
+> Ostatnia aktualizacja: 2026-12-12 (poprawki po 1. i 2. rundzie audytu QA: brak fikcyjnego domyślnego autora „Jan Kowalski” — bez `--author`/`LEX_AUTHOR` program pyta o imię i nazwisko przy pierwszym eksporcie i zapamiętuje je lokalnie; obsługa `ListParagraph` na plikach LibreOffice, edycja widocznego tekstu obok `<w:vanish/>`, blokada znaków kierunkowych bidi/Trojan-Source w MCP i audycie `pre_send`; czysta obsługa restartu Huba ze statusem „Brak sesji w Hubie” i bez dublowania paska konfliktu; walidacja nazw plików w „Nowy dokument” i blokada przycisku „Porównaj wersje” dla A = B; `--print-url` wyłącznie wypisuje jednorazowy adres; ulepszony audyt definicji, odesłań ustawowych i cytowań RODO/NSA oraz czytelniejsza nazwa pliku na `830 px`).
 
 Jeśli szukasz procedury krok po kroku („co zrobić, gdy zaczynasz nowy dokument albo gdy klient przyśle plik czysty, z poprawkami lub zmieniony po cichu”), zobacz osobną ściągę: **[Procedura pracy z dokumentem od klienta](procedura-pracy.md)**. Zasady typografii i szablonów nowych dokumentów opisuje **[Standard Legal Design v0](legal-design.md)**. Ta instrukcja służy jako przewodnik „co gdzie jest i jak działa”.
 
@@ -18,11 +18,13 @@ TropWord działa wyłącznie lokalnie na Twoim komputerze (bez internetu, bez wy
 
 ### Pierwsze uruchomienie i jednorazowy adres
 
-W terminalu w katalogu programu wpisz (podstawiając ścieżkę do folderu spraw zamiast `<katalog-spraw>`):
+W terminalu w katalogu programu wpisz (podstawiając ścieżkę do folderu spraw zamiast `<katalog-spraw>` oraz swoje imię i nazwisko):
 
 ```bash
 npm start -- --workspace "<katalog-spraw>" --author "r.pr. Jan Kowalski"
 ```
+
+Jeśli uruchomisz program bez `--author` i bez zmiennej `LEX_AUTHOR`, TropWord nie wstawi żadnego fikcyjnego nazwiska — przy pierwszym eksporcie poprosi o wpisanie Twojego imienia i nazwiska i zapamięta je lokalnie (w pliku `author.json` w katalogu stanu użytkownika, z prawami `0600`) do kolejnych eksportów i uruchomień.
 
 Po uruchomieniu Hub wypisze jednorazowy adres startowy:
 
@@ -211,7 +213,7 @@ Kliknięcie **„Eksportuj dla klienta”** otwiera okno generowania plików wyj
 ![Okno „Eksportuj dla klienta” z bramką weryfikacji cytowań i wyborem trybu pliku wyjściowego](instrukcja/06-eksport-dla-klienta.png)
 
 1. **Bramka „do sprawdzenia”:** jeśli w dokumencie pozostały niezweryfikowane cytowania, na górze okna pojawia się ostrzeżenie z ich liczbą i rodzajami (*przepisy prawa*, *orzeczenia*, *prawo UE*, *interpretacje*). Przyciski eksportu odblokują się dopiero po zaznaczeniu pola **„Potwierdzam sprawdzenie oznaczonych miejsc.”** (jeśli po zaznaczeniu coś zmienisz w dokumencie, potwierdzenie wygasa i trzeba zaznaczyć je ponownie).
-2. **Imię i nazwisko prawnika:** nazwa, która zastąpi autora „Asystent” w pliku wynikowym. Program blokuje wpisanie nazwy Asystenta w tym polu.
+2. **Imię i nazwisko prawnika:** nazwa, która zastąpi autora „Asystent” w pliku wynikowym. Jeśli uruchomiono program bez `--author` ani `LEX_AUTHOR`, pole startuje puste (program nigdy nie wpisuje fikcyjnego „Jana Kowalskiego”), a podane przy pierwszym eksporcie nazwisko zostaje zapamiętane lokalnie (`author.json` w katalogu stanu użytkownika, prawa `0600`) do kolejnych eksportów i uruchomień. Program blokuje pozostawienie pola pustego oraz wpisanie nazwy Asystenta.
 3. **Tekst ukryty:** jeśli plik zawiera tekst sformatowany jako ukryty, okno wypisze te miejsca i poprosi o wybór: **„Usuń ukryty tekst z pliku dla drugiej strony”** albo **„Zachowaj ukryty tekst w pliku”**.
 4. **Dwa tryby pliku `.docx`:**
    - **Wersja ze śledzonymi zmianami (`X.klient.docx`):** zachowuje otwarte zmiany, zamienia autora *Asystent* (oraz aliasy własnego autora, które jawnie potwierdzisz dla tego dokumentu) na Twoje nazwisko w całym pliku (w treści, komentarzach, wykazie osób i właściwościach pliku), ustawia czas zmian Asystenta na czas eksportu z dokładnością do pełnej minuty, usuwa techniczne znaczniki edycji Worda (`rsid`) oraz czyści z właściwości dokumentu nazwę aplikacji `WordCraft` i domyślne `WordCraft User`. Zmiany drugiej strony zostają pod jej nazwiskiem. Komentarze Asystenta są domyślnie **pomijane**, a lista **„Wybierz konkretne wątki”** startuje zwinięta (`0 z N — pozostają wewnętrzne`), aby okno eksportu mieściło się na ekranie bez przewijania. Zaznaczenie opcji dołączenia komentarzy Asystenta albo rozwinięcie i zaznaczenie wybranego wątku automatycznie rozwija listę z wyraźnym licznikiem (`Wysyłasz X z Y komentarzy`; wątek idzie w całości, razem z odpowiedziami). Własne komentarze prawnika oznaczone jako *wewnętrzny* nigdy nie trafiają do tego pliku.

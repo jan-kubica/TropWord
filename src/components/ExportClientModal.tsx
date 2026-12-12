@@ -62,6 +62,8 @@ function describeOpenCitationTypes(changes: TrackedChangeSummary[], comments: re
 interface ExportClientModalProps {
   fileName: string;
   defaultAuthor: string;
+  /** QA R2 P1-6 (variant A): false when no --author / LEX_AUTHOR / saved author is configured yet. */
+  authorConfigured?: boolean;
   openVerificationFlags: number;
   trackedChanges: TrackedChangeSummary[];
   comments?: readonly CommentThread[];
@@ -119,6 +121,7 @@ export function stripStalePdfConfirmationPrompt(message: string): string {
 export function ExportClientModal({
   fileName,
   defaultAuthor,
+  authorConfigured,
   openVerificationFlags,
   trackedChanges,
   comments = [],
@@ -152,9 +155,10 @@ export function ExportClientModal({
   initialDocxExistsRevision,
 }: ExportClientModalProps) {
   const [mode, setMode] = useState<ExportMode>(initialMode);
-  const [lawyerAuthor, setLawyerAuthor] = useState(defaultAuthor);
+  const effectiveAuthorConfigured = authorConfigured ?? defaultAuthor.trim().length > 0;
+  const [lawyerAuthor, setLawyerAuthor] = useState(effectiveAuthorConfigured ? defaultAuthor : '');
   const ownAuthors = useMemo(
-    () => new Set(['Asystent', defaultAuthor, ...(confirmedAuthorAliases ?? [])]),
+    () => new Set(['Asystent', defaultAuthor || 'Prawnik', ...(confirmedAuthorAliases ?? [])]),
     [defaultAuthor, confirmedAuthorAliases],
   );
   // EKS-12 / DEC-04: the confirmation remembers which flagged changes and which revision it was given for; any other
@@ -242,7 +246,7 @@ export function ExportClientModal({
   const cleanExportChanges = useMemo(() => {
     const seen = new Set<string>();
     return trackedChanges.filter((change) => {
-      if (!isCleanExportBlockedByChange(change, defaultAuthor, ownAuthors) || seen.has(change.changeId)) return false;
+      if (!isCleanExportBlockedByChange(change, defaultAuthor || 'Prawnik', ownAuthors) || seen.has(change.changeId)) return false;
       seen.add(change.changeId);
       return true;
     });
@@ -484,10 +488,15 @@ export function ExportClientModal({
                 type="text"
                 value={lawyerAuthor}
                 onChange={(e) => setLawyerAuthor(e.target.value)}
-                placeholder="np. r.pr. Jan Kowalski"
+                placeholder="Wpisz swoje imię i nazwisko (np. adw. Anna Nowak)"
                 required
                 className="w-full px-3 py-1.5 field text-ui"
               />
+              {!effectiveAuthorConfigured && trimmedAuthor.length === 0 ? (
+                <p data-testid="export-author-required-hint" className="text-label text-check">
+                  Nie ustawiono nazwiska prawnika (--author). Wpisz swoje imię i nazwisko — TropWord zapamięta je do kolejnych eksportów.
+                </p>
+              ) : null}
               {assistantName ? <p className="text-label text-danger">{assistantExportNameMessage}</p> : null}
             </div>
 

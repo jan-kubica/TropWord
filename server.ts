@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
-import { removeHubDescriptor, writeHubDescriptor, hubStateDir } from './src/hub/discovery';
+import { readSavedAuthor, removeHubDescriptor, writeHubDescriptor, writeSavedAuthor, hubStateDir } from './src/hub/discovery';
 import { openInBrowser } from './src/hub/open-browser';
 import { findPackageRoot, isServerBundleFile } from './src/hub/prebuilt.mjs';
 import { LexDocxHubService } from './src/hub/hub-service';
@@ -75,7 +75,7 @@ export async function createServer({
   port = 3000,
   host = '127.0.0.1',
   workspace = path.resolve(process.cwd(), 'workspace-samples'),
-  author = 'r.pr. Jan Kowalski',
+  author = '',
   token: sessionToken = crypto.randomBytes(32).toString('hex'),
   serveUi = true,
   dev = false,
@@ -100,8 +100,12 @@ export async function createServer({
 
   assertUiDirectoriesSafe({ serveUi, dev, packageRoot, workspaceDir: WORKSPACE_DIR, uiDir, stateDir });
 
-  const hub = new LexDocxHubService(WORKSPACE_DIR, author, engine);
-  const DEFAULT_AUTHOR = hub.defaultAuthor;
+  const hub = new LexDocxHubService(WORKSPACE_DIR, author, engine, {
+    onRememberAuthor: (remembered) => {
+      writeSavedAuthor(remembered, stateDir);
+    },
+  });
+  const DEFAULT_AUTHOR = hub.isAuthorConfigured() ? hub.defaultAuthor : '';
   /**
    * PR4: stamps an HTTP answer carrying `{ model, snapshot, audit }` with the `stateSeq`/`hubEpoch` of the `doc:state`
    * the hub emitted for that same snapshot, so the window drops the WebSocket copy of it (or this copy) as a duplicate.
@@ -270,14 +274,16 @@ async function startServer() {
   const workspace = cli.workspace || process.env.LEX_WORKSPACE || path.resolve('workspace-samples');
   const token = process.env.LEX_HUB_TOKEN || crypto.randomBytes(32).toString('hex');
   const dev = cli.dev === true || process.env.LEX_DEV === '1';
+  const stateDir = hubStateDir();
+  const explicitAuthor = cli.author || process.env.LEX_AUTHOR || '';
+  const resolvedAuthor = explicitAuthor.trim() || readSavedAuthor(stateDir) || '';
   const { server, close, workspaceDir, author, launchUrl } = await createServer({
-    port, host, workspace, author: cli.author || process.env.LEX_AUTHOR, token, dev,
+    port, host, workspace, author: resolvedAuthor, token, dev, stateDir,
     demo: cli.demo === true || process.env.LEX_DEMO === '1',
     persistBrowserSessions: true,
   });
   const address = server.address();
   const boundPort = address && typeof address !== 'string' ? address.port : port;
-  const stateDir = hubStateDir();
   let descriptorWritten = false;
   try {
     writeHubDescriptor({

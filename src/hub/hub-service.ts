@@ -246,8 +246,9 @@ export function carrySplitMetadata<M>(
 export class LexDocxHubService {
   readonly workspaceDir: string;
   readonly realWorkspaceDir: string;
-  readonly defaultAuthor: string;
-  private readonly authorConfigured: boolean;
+  defaultAuthor: string;
+  private authorConfigured: boolean;
+  private readonly onRememberAuthor?: (author: string) => void;
   readonly engine: EngineKind;
   private sessions = new Map<string, EngineSession>();
   /** EKS-08: the trial export behind the lists of blockers, kept for the revision it was made for. */
@@ -324,11 +325,12 @@ export class LexDocxHubService {
 
   constructor(
     workspaceDir: string,
-    defaultAuthor = 'r.pr. Jan Kowalski',
+    defaultAuthor = '',
     engine: EngineKind = engineFromEnvironment(),
-    options: { watchDebounceMs?: number; enableDiskWatch?: boolean } = {},
+    options: { watchDebounceMs?: number; enableDiskWatch?: boolean; onRememberAuthor?: (author: string) => void } = {},
   ) {
     this.engine = engine;
+    this.onRememberAuthor = options.onRememberAuthor;
     const host = this.createHost();
     this.externalWatch = new ExternalWatch(host, options);
     this.compare = new CompareService(host);
@@ -336,9 +338,34 @@ export class LexDocxHubService {
     fs.mkdirSync(this.workspaceDir, { recursive: true });
     this.realWorkspaceDir = fs.realpathSync(this.workspaceDir);
     this.authorConfigured = defaultAuthor.trim().length > 0;
-    this.defaultAuthor = defaultAuthor.trim() || 'Radca Prawny';
+    // QA R2 P1-6 (variant A): never default to a fictitious person name ("Jan Kowalski"). When no --author /
+    // LEX_AUTHOR / saved author was configured, internal pre-export edits use generic "Prawnik" and the first
+    // export prompts for the lawyer's real name and remembers it.
+    this.defaultAuthor = defaultAuthor.trim() || 'Prawnik';
     const illegal = findXmlIllegalCharacter(this.defaultAuthor);
     if (illegal) throw new Error(authorIllegalCharacterMessage(illegal));
+  }
+
+  isAuthorConfigured(): boolean {
+    return this.authorConfigured;
+  }
+
+  /**
+   * QA R2 P1-6 (variant A): remembers the lawyer name entered on the first export when the hub started without
+   * `--author`, `LEX_AUTHOR`, or a saved preference. Never overwrites an already-configured author (G7 invariant).
+   */
+  private rememberAuthorIfUnconfigured(author: string): boolean {
+    if (this.authorConfigured) return false;
+    const trimmed = author.trim();
+    if (!trimmed || isAssistantName(trimmed) || findXmlIllegalCharacter(trimmed)) return false;
+    this.defaultAuthor = trimmed;
+    this.authorConfigured = true;
+    try {
+      this.onRememberAuthor?.(trimmed);
+    } catch {
+      // Non-fatal: the in-memory session still remembers the author.
+    }
+    return true;
   }
 
   /** R6b-B / R6c / R-WC3: marks the hub closed so no in-flight compare/PDF/watch runs after shutdown, closes watchers and terminates workers. */
@@ -2209,7 +2236,11 @@ export class LexDocxHubService {
     const model = session.projection;
     const docId = model.docId;
     this.readSidecar(model.sessionPath);
-    const targetAuthor = (lawyerAuthor || this.defaultAuthor).trim() || 'Radca Prawny';
+    const explicitAuthor = (lawyerAuthor ?? '').trim();
+    if (!trial && !this.authorConfigured && !explicitAuthor) {
+      throw new Error('Podaj swoje imię i nazwisko prawnika przed eksportem (nie ustawiono --author ani LEX_AUTHOR).');
+    }
+    const targetAuthor = explicitAuthor || this.defaultAuthor;
 
     // TC-12b: reuse a verified trial export prepared for the exact same revision, bytes, author, options and minute
     // so openDocument + exportForClient does not run a redundant full export pass when nothing changed.
@@ -2409,13 +2440,16 @@ export class LexDocxHubService {
         otherCommentsExcluded = left.removed - left.removedAssistant;
       }
     }
+    const remapAliases = !this.authorConfigured && targetAuthor !== this.defaultAuthor
+      ? [...new Set([...this.confirmedAliasesOf(docId), this.defaultAuthor])]
+      : this.confirmedAliasesOf(docId);
     const exported = await exportBytesForClient(serialized, {
       mode,
       lawyerAuthor: targetAuthor,
       forbiddenLeakTokens,
       originalZipBytes: this.originalBytes.get(docId),
       cleanRevisionAuthors: this.ownAuthors(docId),
-      remapAliases: this.confirmedAliasesOf(docId),
+      remapAliases,
       assistantCommentsLeftOut: mode === 'redline' && options.assistantComments !== 'include' && (assistantCommentsIncluded ?? 0) === 0,
     });
     const { buffer, leakAudit } = exported;
@@ -2590,6 +2624,7 @@ export class LexDocxHubService {
       writeFileAtomicSync(outputPath, buffer);
       const exportStamp = stampFile(outputPath);
       if (exportStamp) this.exportStamps.set(outputPath, exportStamp);
+      this.rememberAuthorIfUnconfigured(targetAuthor);
 
       const currentOriginalSha = this.sha256File(model.originalPath);
       const originalIntact = currentOriginalSha === model.originalSha256;
@@ -2918,6 +2953,7 @@ export class LexDocxHubService {
       }
 
       writeFileAtomicSync(outputPath, coreResult.bytes);
+      this.rememberAuthorIfUnconfigured(prepared.targetAuthor);
 
       const currentOriginalSha = this.sha256File(model.originalPath);
       const originalIntact = currentOriginalSha === model.originalSha256;

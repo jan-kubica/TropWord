@@ -105,6 +105,7 @@ export function McpConnectModal({
 
   const binPath = '<ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs';
 
+  const authorPlaceholder = defaultAuthor.trim() || 'Twoje imię i nazwisko';
   const claudeConfig = JSON.stringify(
     {
       mcpServers: {
@@ -117,7 +118,7 @@ export function McpConnectModal({
             '--port',
             '43123',
             '--author',
-            defaultAuthor,
+            authorPlaceholder,
           ],
         },
       },
@@ -133,10 +134,10 @@ args = [
   "--workspace", "${workspaceDir || '/sciezka/do/akt-sprawy'}",
   "--port", "43123",
   "--no-open",
-  "--author", "${defaultAuthor}"
+  "--author", "${authorPlaceholder}"
 ]`;
 
-  const t3CodeCmd = `node ${binPath} --workspace "${workspaceDir || '/sciezka/do/akt-sprawy'}" --port 43123 --no-open --author "${defaultAuthor}"`;
+  const t3CodeCmd = `node ${binPath} --workspace "${workspaceDir || '/sciezka/do/akt-sprawy'}" --port 43123 --no-open --author "${authorPlaceholder}"`;
 
   const copyText = async (id: string, text: string) => {
     try {

@@ -1,7 +1,9 @@
 import type express from 'express';
 import type { ServerRouteContext } from './route-context';
 
-export function registerAuthRoutes({ app, hub, requireAuth, sessionToken, defaultAuthor, ui, getPort, launchUrl, sessions, isAllowedOrigin }: ServerRouteContext): void {
+export function registerAuthRoutes({ app, hub, requireAuth, sessionToken, ui, getPort, launchUrl, sessions, isAllowedOrigin }: ServerRouteContext): void {
+  const currentAuthor = () => (hub.isAuthorConfigured() ? hub.defaultAuthor : '');
+
   app.post('/api/auth/exchange', (req, res) => {
     const supplied = typeof req.body?.token === 'string' ? req.body.token : '';
     if (!supplied || !sessions.consumeLaunchToken(supplied)) {
@@ -11,7 +13,16 @@ export function registerAuthRoutes({ app, hub, requireAuth, sessionToken, defaul
       return;
     }
     sessions.setSessionCookie(res, sessions.newBrowserSession());
-    res.json({ ok: true, token: sessionToken, author: defaultAuthor, workspaceDir: hub.realWorkspaceDir, hubPort: getPort(), ui, engine: hub.engine });
+    res.json({
+      ok: true,
+      token: sessionToken,
+      author: currentAuthor(),
+      authorConfigured: hub.isAuthorConfigured(),
+      workspaceDir: hub.realWorkspaceDir,
+      hubPort: getPort(),
+      ui,
+      engine: hub.engine,
+    });
   });
 
   // Page reload / second tab: only a caller that already holds the session cookie gets the token back.
@@ -31,7 +42,8 @@ export function registerAuthRoutes({ app, hub, requireAuth, sessionToken, defaul
     res.json({
       ok: true,
       token: sessionToken,
-      author: defaultAuthor,
+      author: currentAuthor(),
+      authorConfigured: hub.isAuthorConfigured(),
       workspaceDir: hub.realWorkspaceDir,
       hubPort: getPort(),
       ui,
