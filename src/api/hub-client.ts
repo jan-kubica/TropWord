@@ -39,6 +39,53 @@ export interface ActiveSessionPayload extends StateStamp {
   externalChange?: ExternalChangeNotice;
 }
 
+/**
+ * QA P1-2: the hub no longer has the window's document open (typically: it restarted on the same port and started
+ * with no sessions). Shown instead of the hub's raw "Nie znaleziono otwartego dokumentu o ID …".
+ */
+export const HUB_SESSION_LOST_MESSAGE =
+  'Hub TropWord nie ma już otwartej sesji tego dokumentu (najczęściej po restarcie Huba), więc poprawki z okna nie '
+  + 'zostały zapisane. Pobierz swoją wersję z okna (.docx), a potem otwórz dokument ponownie.';
+
+/** QA P1-2: the window recovered the document's session (checkpoint .asystent.docx) after the hub restarted. */
+export const HUB_SESSION_RESTORED_MESSAGE = 'Połączono ponownie po restarcie Huba i przywrócono sesję dokumentu.';
+
+/** QA P1-2: a hub error text for the lawyer: the raw "document not open" refusal becomes HUB_SESSION_LOST_MESSAGE. */
+export function hubErrorText(error: unknown): string {
+  if (typeof error !== 'string') return '';
+  return /^Nie znaleziono (?:otwartego )?dokumentu\b/.test(error.trim()) ? HUB_SESSION_LOST_MESSAGE : error;
+}
+
+/**
+ * QA P1-2: what the window does after a reconnect, given what the hub answered for the document it shows.
+ * - `none`: the hub has the document open (or the window shows none);
+ * - `reopen`: the hub lost the session and the window holds nothing the hub lacks: open the same file again
+ *   (the hub restores its checkpoint) and reload the window from it;
+ * - `blocked`: the hub lost the session while the window holds unsaved edits (or the file cannot be reopened):
+ *   never overwrite them silently, tell the lawyer and offer a download of the window's version and a reopen.
+ */
+export type SessionRecovery = 'none' | 'reopen' | 'blocked';
+
+export function planSessionRecovery(input: {
+  shownDocId: string | null;
+  active: { docId: string } | null;
+  hasWindowEdits: boolean;
+  canReopen: boolean;
+}): SessionRecovery {
+  if (!input.shownDocId) return 'none';
+  if (input.active && input.active.docId === input.shownDocId) return 'none';
+  return input.hasWindowEdits || !input.canReopen ? 'blocked' : 'reopen';
+}
+
+/** QA P1-2: the path to reopen a document with: relative to the workspace when inside it, else the absolute path. */
+export function reopenPathFor(originalPath: string, workspaceDir: string | null | undefined): string {
+  if (!workspaceDir) return originalPath;
+  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '');
+  const dir = norm(workspaceDir);
+  const file = norm(originalPath);
+  return file.startsWith(`${dir}/`) ? file.slice(dir.length + 1) : originalPath;
+}
+
 export interface BootstrapInfo {
   ok: boolean;
   token: string;
@@ -303,7 +350,7 @@ class HubApiClient {
     const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/working-copy`);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || 'Nie udało się pobrać kopii roboczej z Hubu.');
+      throw new Error(hubErrorText(data.error) || 'Nie udało się pobrać kopii roboczej z Hubu.');
     }
     const savedFrom = res.headers.get('X-LexDocx-Saved-From') ?? undefined;
     return { bytes: await res.arrayBuffer(), docRevision: Number(res.headers.get('X-LexDocx-Doc-Revision')), savedFrom };
@@ -312,7 +359,7 @@ class HubApiClient {
   async paraIdMap(docId: string): Promise<{ docRevision: number; paraIds: Record<string, string> }> {
     const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/para-ids`);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się odczytać akapitów dokumentu.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się odczytać akapitów dokumentu.');
     return data;
   }
 
@@ -323,15 +370,15 @@ class HubApiClient {
       body: bytes,
     });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 409) return { status: 'stale', docRevision: Number(data.docRevision), reason: String(data.error) };
+    if (res.status === 409) return { status: 'stale', docRevision: Number(data.docRevision), reason: hubErrorText(data.error) || String(data.error) };
     if (res.status === 400 || res.status === 422) {
       return {
         status: 'rejected',
         docRevision: Number.isFinite(Number(data.docRevision)) ? Number(data.docRevision) : baseRevision,
-        reason: String(data.error || 'Nie udało się zapisać poprawek z okna.'),
+        reason: String(hubErrorText(data.error) || 'Nie udało się zapisać poprawek z okna.'),
       };
     }
-    if (!res.ok) throw new Error(data.error || 'Nie udało się zapisać poprawek z okna.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się zapisać poprawek z okna.');
     return data as EditorSaveOutcome;
   }
 
@@ -350,13 +397,22 @@ class HubApiClient {
 
   /** R3h: `docId` (the document the window last showed) becomes the active one when it is open in the hub. */
   async getActiveSession(docId?: string | null): Promise<ActiveSessionPayload | null> {
+    return (await this.getActiveSessionInfo(docId)).active;
+  }
+
+  /**
+   * QA P1-2: the active session together with the hub process epoch (`hubEpoch`, also when no document is open, so
+   * the window can tell a restarted hub from the one it knew). `hubEpoch` is undefined for older hubs.
+   */
+  async getActiveSessionInfo(docId?: string | null): Promise<{ active: ActiveSessionPayload | null; hubEpoch?: string }> {
     const res = await fetch(docId ? `/api/documents/active?docId=${encodeURIComponent(docId)}` : '/api/documents/active', {
       headers: this.headers(),
       credentials: 'same-origin',
     });
     if (!res.ok) throw new Error('Nie udało się pobrać aktywnego dokumentu.');
-    const data = (await res.json()) as { active: ActiveSessionPayload | null };
-    return data.active;
+    const data = (await res.json()) as { active: ActiveSessionPayload | null; hubEpoch?: string };
+    const hubEpoch = typeof data.hubEpoch === 'string' ? data.hubEpoch : data.active?.hubEpoch;
+    return { active: data.active ?? null, ...(hubEpoch ? { hubEpoch } : {}) };
   }
 
   async listWorkspaceFiles(): Promise<{
@@ -381,7 +437,7 @@ class HubApiClient {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || 'Nie udało się otworzyć podglądu porównania.');
+      throw new Error(hubErrorText(data.error) || 'Nie udało się otworzyć podglądu porównania.');
     }
     return data as RedlinePreviewData;
   }
@@ -394,7 +450,7 @@ class HubApiClient {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || 'Nie udało się wczytać pliku porównania.');
+      throw new Error(hubErrorText(data.error) || 'Nie udało się wczytać pliku porównania.');
     }
     return res.arrayBuffer();
   }
@@ -407,7 +463,7 @@ class HubApiClient {
       body: JSON.stringify({ filePath, mode }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Błąd otwierania dokumentu.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Błąd otwierania dokumentu.');
     return data;
   }
 
@@ -422,7 +478,7 @@ class HubApiClient {
       body: JSON.stringify(input),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Nie udało się utworzyć nowego dokumentu.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się utworzyć nowego dokumentu.');
     return data as ActiveSessionPayload;
   }
 
@@ -438,7 +494,7 @@ class HubApiClient {
       body: buf,
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się wgrać pliku .docx.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się wgrać pliku .docx.');
     return data;
   }
 
@@ -451,7 +507,7 @@ class HubApiClient {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || 'Błąd zmiany trybu pracy.');
+      throw new Error(hubErrorText(data.error) || 'Błąd zmiany trybu pracy.');
     }
   }
 
@@ -467,7 +523,7 @@ class HubApiClient {
       body: JSON.stringify({ anchorId, newText }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się zapisać edycji ręcznej.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się zapisać edycji ręcznej.');
     return data;
   }
 
@@ -485,7 +541,7 @@ class HubApiClient {
       }
     );
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się przetworzyć zmiany.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się przetworzyć zmiany.');
     return data;
   }
 
@@ -500,7 +556,7 @@ class HubApiClient {
       body: JSON.stringify({ onlyAuthor }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się przyjąć wszystkich zmian.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się przyjąć wszystkich zmian.');
     return data;
   }
 
@@ -515,7 +571,7 @@ class HubApiClient {
       body: JSON.stringify({ onlyAuthor }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Błąd obsługi zmiany.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Błąd obsługi zmiany.');
     return data;
   }
 
@@ -530,7 +586,7 @@ class HubApiClient {
       { method: 'POST', headers: this.headers({ 'Content-Type': 'application/json' }), credentials: 'same-origin', body: JSON.stringify({ confirm }) }
     );
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się usunąć wątku komentarzy.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się usunąć wątku komentarzy.');
     return data;
   }
 
@@ -545,7 +601,7 @@ class HubApiClient {
       { method: 'POST', headers: this.headers({ 'Content-Type': 'application/json' }), credentials: 'same-origin', body: JSON.stringify({ internal }) }
     );
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się oznaczyć komentarza.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się oznaczyć komentarza.');
     return data;
   }
 
@@ -571,7 +627,7 @@ class HubApiClient {
       body: JSON.stringify({ alias, treatAsOwn }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Nie udało się zapisać decyzji o aliasie autora.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się zapisać decyzji o aliasie autora.');
     return data;
   }
 
@@ -590,7 +646,7 @@ class HubApiClient {
       }
     );
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się zaktualizować wątku.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się zaktualizować wątku.');
     return data;
   }
 
@@ -601,7 +657,7 @@ class HubApiClient {
       credentials: 'same-origin',
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się przywrócić oryginału.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się przywrócić oryginału.');
     return data;
   }
 
@@ -614,7 +670,7 @@ class HubApiClient {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = new Error(data.error || 'Nie udało się przeładować dokumentu z dysku.') as Error & { code?: string };
+      const err = new Error(hubErrorText(data.error) || 'Nie udało się przeładować dokumentu z dysku.') as Error & { code?: string };
       if (typeof data.code === 'string') err.code = data.code;
       throw err;
     }
@@ -633,7 +689,7 @@ class HubApiClient {
       body: JSON.stringify(args),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Błąd ręcznej edycji.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Błąd ręcznej edycji.');
     return data;
   }
 
@@ -648,7 +704,7 @@ class HubApiClient {
       body: JSON.stringify({ tool, args }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Błąd wywołania narzędzia MCP.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Błąd wywołania narzędzia MCP.');
     return data;
   }
 
@@ -666,7 +722,7 @@ class HubApiClient {
     });
     const data = await res.json();
     if (!res.ok) {
-      const err = new Error(data.error || 'Błąd eksportu dokumentu.') as Error & {
+      const err = new Error(hubErrorText(data.error) || 'Błąd eksportu dokumentu.') as Error & {
         code?: string;
         outputFileName?: string;
       };
@@ -686,7 +742,7 @@ class HubApiClient {
       credentials: 'same-origin',
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Nie udało się sprawdzić, czy eksport jest możliwy.');
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się sprawdzić, czy eksport jest możliwy.');
     return data;
   }
 
@@ -705,7 +761,7 @@ class HubApiClient {
     if (data && typeof data.ok === 'boolean') {
       return data as ExportPdfResult;
     }
-    throw new Error(data?.error || 'Nie udało się zapisać pliku PDF.');
+    throw new Error(hubErrorText(data?.error) || 'Nie udało się zapisać pliku PDF.');
   }
 
   /** R6b: compares two original workspace .docx files and saves `<stem of right>.redline.docx`. */
@@ -719,7 +775,7 @@ class HubApiClient {
     if (data && typeof data.ok === 'boolean') {
       return data as CompareWorkspaceResult;
     }
-    throw new Error(data?.error || 'Nie udało się porównać wersji dokumentów.');
+    throw new Error(hubErrorText(data?.error) || 'Nie udało się porównać wersji dokumentów.');
   }
 
   /** R-WC3 (G2): compares the live session (or live window bytes) against the externally modified file on disk (redline). */
@@ -750,7 +806,7 @@ class HubApiClient {
     if (data && typeof data.ok === 'boolean') {
       return data as CompareWorkspaceResult;
     }
-    throw new Error(data?.error || 'Nie udało się porównać sesji z wersją na dysku.');
+    throw new Error(hubErrorText(data?.error) || 'Nie udało się porównać sesji z wersją na dysku.');
   }
 
   /** R-WC3 (G1 / G2): saves the live session (or live window bytes) as a new standalone `.docx` copy without modifying disk files. */
@@ -765,7 +821,7 @@ class HubApiClient {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || 'Nie udało się zapisać kopii sesji.');
+      throw new Error(hubErrorText(data.error) || 'Nie udało się zapisać kopii sesji.');
     }
     return data as SaveCopyResult & { logs?: SessionLogEntry[] };
   }

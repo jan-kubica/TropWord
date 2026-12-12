@@ -73,6 +73,16 @@ export interface FolioDocumentViewHandle {
   freeze(): void;
   /** R3g: the switch ended. Returns the inputs refused meanwhile; `report`: show them in this window (it stays). */
   unfreeze(report: boolean): number;
+  /**
+   * QA P1-3: the window holds something the hub does not: typed content not saved yet, a save in flight, a failed or
+   * refused save, a conflict, edits folio has not serialized yet, or held input not typed yet.
+   */
+  hasUnsavedWindowEdits(): boolean;
+  /**
+   * QA P1-1: the hub's revision read after a WebSocket reconnect; a newer one is loaded into the page exactly like a
+   * `doc:revision` (never over unsaved edits). Resolves true when a load started, false when the page was current.
+   */
+  syncToRevision(docRevision: number): Promise<boolean>;
 }
 
 
@@ -94,6 +104,13 @@ interface Props {
   onCommentsSidebarSurfaceChange?(surface: 'drawer' | 'column' | null): void;
   /** Lifts live sync status up to the unified TopBar status slot. */
   onSyncStatusChange?(state: FolioSyncBannerState | null): void;
+  /**
+   * QA P1-4: the message of the app's red banner above the editor (external change on disk, hub restart) while it is
+   * shown. The window's conflict strip then stays (with its buttons) but is not a second red banner with that reason.
+   */
+  outerAlertMessage?: string | null;
+  /** QA P1-4: the reason the window's conflict strip shows (null: none), so the app's notice never repeats it. */
+  onConflictChange?(reason: string | null): void;
 }
 
 /** The part of folio's ProseMirror view the window uses (the document is immutable: a new object on every change). */
@@ -155,6 +172,10 @@ const replayIo = (current: PmView): ReplayIo => ({
 
 /** R3o S2: keys that move the caret; among held input they cannot be replayed in order, so they are reported. */
 const NAVIGATION_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+
+/** QA P1-4: the window's conflict strip under the app's red banner (external change, hub restart) that gives the reason. */
+export const WINDOW_EDITS_HELD_MESSAGE =
+  'Poprawki wpisane w tym oknie nie zostały zapisane w Hubie (powód podaje czerwony komunikat wyżej). Zanim przeładujesz albo ponownie otworzysz dokument, pobierz swoją wersję (.docx), żeby ich nie stracić.';
 
 export const UNPLACED_INPUT_MESSAGE =
   'Tekstu wpisanego podczas wczytywania zmian Asystenta nie wpisano, bo miejsce, w którym był pisany, zmieniło się albo zniknęło (okno nie wpisuje go nigdzie indziej). Skopiuj go i wpisz ręcznie:';
@@ -335,6 +356,8 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
     onInputGuard,
     onCommentsSidebarSurfaceChange,
     onSyncStatusChange,
+    outerAlertMessage = null,
+    onConflictChange,
   },
   handle,
 ) {
@@ -372,6 +395,8 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
   onSelectRevisionFromPageRef.current = onSelectRevisionFromPage;
   const noticeRef = useRef(onNotice);
   noticeRef.current = onNotice;
+  const onConflictChangeRef = useRef(onConflictChange);
+  onConflictChangeRef.current = onConflictChange;
   const activeRevisionCss = useMemo(() => buildActiveRevisionStyleCss(activeRevisionIds), [activeRevisionIds]);
 
   // Stage 3 #1b: capture-phase click on any body [data-revision-id] selects the matching card in InspectorPanel
@@ -410,6 +435,15 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
 
   useEffect(() => () => {
     onSyncStatusChangeRef.current?.(null);
+  }, []);
+
+  // QA P1-4: the app needs the reason shown in the conflict strip, so its notice banner never repeats it.
+  const shownConflictReason = view.conflict?.reason ?? null;
+  useEffect(() => {
+    onConflictChangeRef.current?.(shownConflictReason);
+  }, [shownConflictReason]);
+  useEffect(() => () => {
+    onConflictChangeRef.current?.(null);
   }, []);
 
   // Keep collapsed Folio toolbar non-focusable (`inert` + `aria-hidden`) while preserving DOM mount for comments proxy.
@@ -591,12 +625,9 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
       ack: (flushId, pending) => hubClient.acknowledgeFlush(docId, flushId, pending, caretRef.current()),
     },
     { set: (fn, ms) => window.setTimeout(fn, ms), clear: (h) => window.clearTimeout(h as number) },
-    (next) => {
-      setView((prev) => {
-        if (next.conflict && next.conflict.reason !== prev.conflict?.reason) noticeRef.current(next.conflict.reason, 'error');
-        return next;
-      });
-    },
+    // QA P1-4: the conflict is shown once, in the window's own conflict strip (with its buttons);
+    // it is no longer pushed to the app's notice banner as well (that was a second red banner with the same text).
+    (next) => setView(next),
     (message) => window.confirm(message),
     undefined,
     undefined,
@@ -680,6 +711,12 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
         if (report && refused > 0) setDropped((count) => count + refused);
         return refused;
       },
+      hasUnsavedWindowEdits: () =>
+        syncRef.current.hasUnsaved()
+        || Boolean(editorRef.current?.hasPendingChanges())
+        || held.current.length > 0
+        || unplacedRef.current.length > 0,
+      syncToRevision: (docRevision: number) => syncRef.current.catchUp(docRevision),
     };
   }, []);
 
@@ -1042,7 +1079,19 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden" data-testid="folio-view" data-doc-id={docId} data-work-mode={mode} data-save-status={status} data-doc-revision={view.revision}>
-      {conflict && (
+      {conflict && (outerAlertMessage ? (
+        // QA P1-4: the app's red banner (external change, hub restart) already explains the situation: the strip keeps its
+        // actions (download, reload from the hub) but is a calm note, not a second red banner with the same reason.
+        <div role="status" data-testid="folio-conflict" data-variant="secondary" className="shrink-0 px-4 py-2 border-b border-rule bg-surface text-ink text-label flex flex-wrap items-center gap-2.5">
+          <span className="min-w-0 flex-1">
+            {conflict.reason.trim() === outerAlertMessage.trim() ? WINDOW_EDITS_HELD_MESSAGE : conflict.reason}
+          </span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium action-secondary transition-colors" onClick={() => void downloadMine()}>Pobierz moją wersję (.docx)</button>
+            <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium action-secondary transition-colors" onClick={() => void sync.reloadFromHub()}>Wczytaj wersję z Hubu</button>
+          </div>
+        </div>
+      ) : (
         <div role="alert" data-testid="folio-conflict" className="shrink-0 px-4 py-2 border-b border-danger-strong bg-danger-soft text-danger text-label flex flex-wrap items-center gap-2.5">
           <span className="min-w-0 flex-1">{conflict.reason}</span>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1050,7 +1099,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
             <button type="button" className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong transition-colors" onClick={() => void sync.reloadFromHub()}>Wczytaj wersję z Hubu</button>
           </div>
         </div>
-      )}
+      ))}
       {edits && edits.list.length > 0 && (
         <div data-testid="folio-conflict-edits" className="shrink-0 max-h-64 overflow-auto px-4 py-2 border-b border-rule bg-surface text-ink text-label flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-3">

@@ -7,9 +7,20 @@ interface NoticeHostProps {
   variant: 'banner' | 'toast';
   /** Banner only: hide an error that duplicates the external-change banner. */
   suppressExternalChangeDuplicate?: boolean;
+  /**
+   * Banner only (QA P1-4): messages another red banner already shows (the editor window's conflict strip, the
+   * external-change banner, the hub-restart banner); an error notice with the same text is not shown a second time.
+   */
+  suppressMessages?: readonly string[];
 }
 
-export function NoticeHost({ variant, suppressExternalChangeDuplicate = false }: NoticeHostProps) {
+/** QA P1-4: the error notice repeats a message already shown by another red banner (compared without outer spaces). */
+export function isDuplicateNotice(message: string, shown: readonly string[] = []): boolean {
+  const text = message.trim();
+  return text.length > 0 && shown.some((other) => other.trim() === text);
+}
+
+export function NoticeHost({ variant, suppressExternalChangeDuplicate = false, suppressMessages = [] }: NoticeHostProps) {
   const notice = useSyncExternalStore(subscribeNotice, getNoticeSnapshot, getNoticeSnapshot);
   if (!notice) return null;
 
@@ -18,6 +29,7 @@ export function NoticeHost({ variant, suppressExternalChangeDuplicate = false }:
     if (suppressExternalChangeDuplicate && /zmienił się na dysku poza TropWord|usunięty z dysku/i.test(notice.message)) {
       return null;
     }
+    if (isDuplicateNotice(notice.message, suppressMessages)) return null;
     return (
       <div
         role="status"

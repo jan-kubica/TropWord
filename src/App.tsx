@@ -14,7 +14,17 @@ import type {
   SessionLogEntry,
   WorkMode,
 } from './core/types';
-import { hubClient, SESSION_LOST_MESSAGE, type HubConnectionState, type StateStamp } from './api/hub-client';
+import {
+  HUB_SESSION_LOST_MESSAGE,
+  HUB_SESSION_RESTORED_MESSAGE,
+  hubClient,
+  hubErrorText,
+  planSessionRecovery,
+  reopenPathFor,
+  SESSION_LOST_MESSAGE,
+  type HubConnectionState,
+  type StateStamp,
+} from './api/hub-client';
 import { createDocStateGate, type DocStateGate } from './api/doc-state-gate';
 import type { FolioDocumentViewHandle } from './components/FolioDocumentView';
 import type { RedlinePreviewHandle } from './components/RedlinePreviewView';
@@ -31,6 +41,29 @@ export const FLUSH_REFUSED_MESSAGE = (action: string) =>
 /** R3h item 5: input on the connecting screen (before the window listens). */
 export const CONNECTING_DROPPED_MESSAGE = (count: number) =>
   `Nie przyjęto znaków wpisanych podczas łączenia z Hubem (liczba odrzuconych naciśnięć klawiszy, wpisanych tekstów, wklejeń lub upuszczeń: ${count}). Wpisz je ponownie w dokumencie.`;
+
+/** QA P1-3: "Przeładuj z dysku" while the editor window holds the lawyer's unsaved edits. */
+export const RELOAD_WINDOW_EDITS_WARNING =
+  'Uwaga: w oknie edytora są niezapisane poprawki prawnika (wpisane w tym oknie, jeszcze nieprzyjęte przez Hub). '
+  + 'Przeładowanie z dysku je usunie i nie da się ich potem odzyskać. Jeśli chcesz je zachować, anuluj i najpierw '
+  + 'pobierz swoją wersję z okna (przycisk „Pobierz moją wersję (.docx)”) albo zapisz sesję jako kopię.';
+
+/**
+ * QA P1-3: the confirmation text for "Przeładuj z dysku". `hubMessage`: the hub's 409 about Assistant changes (null
+ * before the hub was asked); `windowEdits`: the editor window holds the lawyer's unsaved edits.
+ */
+export function reloadFromDiskQuestion(windowEdits: boolean, hubMessage: string | null): string {
+  if (hubMessage === null) {
+    return `${RELOAD_WINDOW_EDITS_WARNING}\n\nPrzeładować dokument z dysku i odrzucić niezapisane poprawki z okna?`;
+  }
+  return windowEdits
+    ? `${hubMessage}\n\n${RELOAD_WINDOW_EDITS_WARNING}\n\nPrzeładować z dysku i odrzucić te zmiany oraz niezapisane poprawki z okna?`
+    : `${hubMessage}\n\nPrzeładować z dysku i odrzucić te zmiany?`;
+}
+
+/** QA P2: one notice after accepting several Assistant changes at once (the single-change notice stays unchanged). */
+export const ACCEPTED_MANY_MESSAGE = (count: number) =>
+  `Przyjęto ${polishCount(count, 'zmianę', 'zmiany', 'zmian')}. ${count === 1 ? 'Decyzja została zapisana' : 'Decyzje zostały zapisane'} w historii dokumentu.`;
 
 /** R3h item 4: the document the window last showed (this tab only); a reload reopens it. */
 const WINDOW_DOC_KEY = 'lexdocx.window.docId';
@@ -63,6 +96,7 @@ const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal'
 import { isEditableTarget } from './components/review-flow';
 import { useReviewFlow } from './components/useReviewFlow';
 import { useStableHandler } from './components/useStableHandler';
+import { polishCount } from './core/polish';
 import { isDarkThemeActive, toggleThemePreference } from './theme';
 import { NoticeHost } from './components/NoticeHost';
 import { dismissNotice, dismissNoticeIf, pushNotice } from './app/notice-store';
@@ -252,6 +286,121 @@ export default function App() {
   }, []);
 
 
+  /**
+   * QA P1-2: the hub (restarted, new hubEpoch) has no session of the document the window shows and the window holds
+   * edits the hub lacks (or reopening failed): a red banner with a download of the window's version and a reopen.
+   */
+  const [hubSessionLost, setHubSessionLost] = useState<{ docId: string; reopenPath: string; mode: WorkMode; fileName: string; reason: string } | null>(null);
+  const [isReopeningSession, setIsReopeningSession] = useState(false);
+  /** QA P1-4: the reason the editor window's conflict strip shows; the notice banner never repeats it. */
+  const [folioConflictReason, setFolioConflictReason] = useState<string | null>(null);
+
+  /** QA P1-2: opens the shown file again in the hub (it restores the .asystent.docx checkpoint) and reloads the page. */
+  const reopenLostSession = async (lost: { docId: string; reopenPath: string; mode: WorkMode; fileName: string }): Promise<boolean> => {
+    setIsReopeningSession(true);
+    try {
+      const opened = await hubClient.openDocument(lost.reopenPath, lost.mode);
+      if (shownDocId.current !== lost.docId) return false; // the lawyer switched documents meanwhile
+      docStateGateRef.current?.reset();
+      applyDocState(opened);
+      setLogs(opened.logs ?? []);
+      setExternalChange(opened.externalChange ?? null);
+      setActiveChangeId(null);
+      setHubSessionLost(null);
+      setReloadNonce((n) => n + 1); // the page is installed again from the restored session
+      notify(HUB_SESSION_RESTORED_MESSAGE);
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? hubErrorText(err.message) || err.message : '';
+      setHubSessionLost({
+        ...lost,
+        reason: `Hub TropWord został zrestartowany i nie udało się ponownie otworzyć dokumentu „${lost.fileName}”${message ? ` (${message})` : ''}. `
+          + 'Twoje poprawki z okna nie zostały zapisane: pobierz swoją wersję z okna (.docx) i otwórz dokument ponownie z listy.',
+      });
+      return false;
+    } finally {
+      setIsReopeningSession(false);
+    }
+  };
+
+  /**
+   * PR5 + QA P1-1/P1-2: after the WebSocket reconnects the window re-reads the shown document (a doc:state or
+   * doc:revision emitted while it was down is lost). The page is brought to the hub's revision when it is behind. When
+   * the hub no longer has the document open (it restarted on the same port), the window reopens it when it holds
+   * nothing the hub lacks; otherwise it never overwrites the lawyer's work and shows what to do instead.
+   */
+  const handleHubReconnect = useStableHandler(async () => {
+    const docId = shownDocId.current;
+    if (!docId) return;
+    let info: Awaited<ReturnType<typeof hubClient.getActiveSessionInfo>>;
+    try {
+      info = await hubClient.getActiveSessionInfo(docId);
+    } catch {
+      return;
+    }
+    if (shownDocId.current !== docId) return;
+    const session = info.active;
+    const knownEpoch = docStateGateRef.current?.peek()?.hubEpoch;
+    const restarted = Boolean(info.hubEpoch && knownEpoch && info.hubEpoch !== knownEpoch);
+    const view = ui === 'folio' ? folioRef.current : null;
+    const hasWindowEdits = view?.hasUnsavedWindowEdits() ?? false;
+    const shown = model && model.docId === docId ? model : null;
+    const plan = planSessionRecovery({
+      shownDocId: docId,
+      active: session ? { docId: session.model.docId } : null,
+      hasWindowEdits,
+      canReopen: Boolean(shown?.originalPath),
+    });
+    if (plan === 'none' && session) {
+      setHubSessionLost(null);
+      if (applyDocState(session, { transition: true })) setLogs(session.logs ?? []);
+      if (session.externalChange) setExternalChange(session.externalChange);
+      if (restarted && !hasWindowEdits) {
+        setReloadNonce((n) => n + 1); // another hub process: install its copy afresh
+      } else if (view) {
+        void view.syncToRevision(session.model.docRevision).catch((error: unknown) =>
+          notify(error instanceof Error ? error.message : 'Nie udało się wczytać wersji z Hubu.', 'error'));
+      }
+      return;
+    }
+    if (plan === 'none') return;
+    const lost = {
+      docId,
+      reopenPath: shown ? reopenPathFor(shown.originalPath, workspaceDir) : '',
+      mode: shown?.mode ?? 'review',
+      fileName: shown?.fileName ?? docId,
+    };
+    if (plan === 'reopen') {
+      await reopenLostSession(lost);
+      return;
+    }
+    setHubSessionLost({ ...lost, reason: HUB_SESSION_LOST_MESSAGE });
+  });
+
+  const handleReopenLostSession = async () => {
+    if (!hubSessionLost || isReopeningSession) return;
+    const hasWindowEdits = (ui === 'folio' && folioRef.current?.hasUnsavedWindowEdits()) || false;
+    if (hasWindowEdits && !window.confirm(
+      'Ponowne otwarcie wczyta dokument z sesji zapisanej przez Hub. Niezapisane poprawki z tego okna zostaną utracone. '
+      + 'Jeśli chcesz je zachować, anuluj i najpierw pobierz swoją wersję z okna (.docx). Otworzyć dokument ponownie?',
+    )) return;
+    await reopenLostSession(hubSessionLost);
+  };
+
+  const handleDownloadWindowVersion = async () => {
+    const bytes = ui === 'folio' ? await folioRef.current?.exportCurrentBytes() : null;
+    if (!bytes) {
+      notify('Okno nie ma wersji do pobrania (dokument nie jest otwarty w edytorze).', 'error');
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'moja-wersja-z-okna.docx';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   // Bootstrap secure Hub session + WebSocket live sync
   useEffect(() => {
     let active = true;
@@ -294,14 +443,10 @@ export default function App() {
 
     // PR5: a doc:state emitted while the WebSocket was down is lost; after a reconnect the window re-reads the active
     // document (the stateSeq gate drops it when nothing changed meanwhile).
+    // QA P1-1/P1-2: the page is brought to the hub's revision too, and a hub that restarted without the session of
+    // the shown document is recovered (or the lawyer is told plainly), see handleHubReconnect.
     const unsubscribeReconnect = hubClient.subscribeReconnect(() => {
-      const docId = shownDocId.current;
-      if (!docId) return;
-      void hubClient.getActiveSession(docId).then((session) => {
-        if (!active || !session || session.model.docId !== shownDocId.current) return;
-        if (applyDocState(session, { transition: true })) setLogs(session.logs ?? []);
-        if (session.externalChange) setExternalChange(session.externalChange);
-      }).catch(() => undefined);
+      if (active) void handleHubReconnect();
     });
 
     (async () => {
@@ -567,6 +712,7 @@ export default function App() {
   const currentDocId = model?.docId ?? null;
   useEffect(() => {
     shownDocId.current = currentDocId;
+    setHubSessionLost((lost) => (lost && lost.docId !== currentDocId ? null : lost));
     if (!currentDocId) return;
     try {
       window.sessionStorage.setItem(WINDOW_DOC_KEY, currentDocId);
@@ -785,23 +931,34 @@ export default function App() {
     }
   });
 
-  const handleAcceptChange = useStableHandler(async (changeId: string, options?: { skipAutoAdvance?: boolean }): Promise<void> => {
-    if (!model) return;
+  /**
+   * `silent` (QA P2): the caller (the bulk "accept all Assistant changes") shows one notice for the whole batch, so the
+   * single-change notice is not shown for every item. Returns whether the change was applied and the hub's message.
+   */
+  const acceptChange = useStableHandler(async (changeId: string, options?: { skipAutoAdvance?: boolean; silent?: boolean }): Promise<{ applied: boolean; message: string }> => {
+    if (!model) return { applied: false, message: 'Brak aktywnego dokumentu.' };
     const beforeVisible = reviewFlow.beginChangeDecision(changeId);
     try {
       const out = await hubClient.resolveChange(model.docId, changeId, 'accept');
       applyDocState(out);
       reviewFlow.afterChangeDecision(changeId, out.result.status, beforeVisible, out.snapshot.trackedChanges, options);
+      const applied = out.result.status === 'applied';
+      if (options?.silent) return { applied, message: out.decisionMessage };
       notify(
         out.result.status === 'applied'
           ? 'Przyjęto zmianę. Decyzja została zapisana w historii dokumentu.'
           : out.decisionMessage,
         out.result.status === 'applied' ? 'info' : 'error',
       );
+      return { applied, message: out.decisionMessage };
     } catch (err) {
       reviewFlow.cancelPendingDecision();
       throw err;
     }
+  });
+
+  const handleAcceptChange = useStableHandler(async (changeId: string, options?: { skipAutoAdvance?: boolean }): Promise<void> => {
+    await acceptChange(changeId, options);
   });
 
   const handleRejectChange = useStableHandler(async (changeId: string, options?: { skipAutoAdvance?: boolean }): Promise<void> => {
@@ -921,12 +1078,26 @@ export default function App() {
   const handleAcceptAllAi = useStableHandler(async (changeIds: string[]) => {
     if (isAcceptingAllAi) return;
     setIsAcceptingAllAi(true);
+    // QA P2: one correctly inflected notice for the batch; a change that was not applied stops the batch and its own
+    // error notice (the hub's reason) stays visible, together with how many were accepted before it.
+    const batch = changeIds.length > 1;
+    let accepted = 0;
     try {
       for (const changeId of changeIds) {
-        await handleAcceptChange(changeId, { skipAutoAdvance: true });
+        const { applied, message } = await acceptChange(changeId, { skipAutoAdvance: true, silent: batch });
+        if (!applied) {
+          if (batch) {
+            const done = accepted > 0 ? `Przyjęto ${polishCount(accepted, 'zmianę', 'zmiany', 'zmian')} z ${changeIds.length}. ` : '';
+            notify(`${done}Nie przyjęto kolejnej zmiany, więc pozostałe czekają na decyzję: ${message}`, 'error');
+          }
+          return;
+        }
+        accepted += 1;
       }
+      if (batch) notify(ACCEPTED_MANY_MESSAGE(accepted));
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Nie udało się przyjąć zmian Asystenta.', 'error');
+      const reason = err instanceof Error ? err.message : 'Nie udało się przyjąć zmian Asystenta.';
+      notify(batch && accepted > 0 ? `Przyjęto ${polishCount(accepted, 'zmianę', 'zmiany', 'zmian')} z ${changeIds.length}, potem wystąpił błąd: ${reason}` : reason, 'error');
     } finally {
       setIsAcceptingAllAi(false);
     }
@@ -979,8 +1150,18 @@ export default function App() {
     return result;
   };
 
-  const handleReloadFromDisk = async (confirm = false) => {
+  /**
+   * QA P1-3: the hub cannot know what the lawyer typed in the editor window and has not been saved yet (e.g. a save
+   * blocked by the external change), so the window asks about it itself, before the hub is called: reloading drops it,
+   * whether or not the hub also asks about Assistant changes (409).
+   */
+  const handleReloadFromDisk = async (confirm = false, windowEditsConfirmed = false) => {
     if (!model || isReloading) return;
+    const windowEdits = ui === 'folio' && !redlinePreview && (folioRef.current?.hasUnsavedWindowEdits() ?? false);
+    if (windowEdits && !windowEditsConfirmed) {
+      if (!window.confirm(reloadFromDiskQuestion(true, null))) return;
+      windowEditsConfirmed = true;
+    }
     setIsReloading(true);
     try {
       const reloaded = await hubClient.reloadDocument(model.docId, confirm);
@@ -995,9 +1176,9 @@ export default function App() {
       const code = (err as { code?: string })?.code;
       if (!confirm && code === 'reload_confirmation_required') {
         const msg = err instanceof Error ? err.message : 'Sesja ma niezapisane zmiany Asystenta.';
-        if (window.confirm(`${msg}\n\nPrzeładować z dysku i odrzucić te zmiany?`)) {
+        if (window.confirm(reloadFromDiskQuestion(windowEdits, msg))) {
           setIsReloading(false);
-          await handleReloadFromDisk(true);
+          await handleReloadFromDisk(true, windowEditsConfirmed);
           return;
         }
         return;
@@ -1494,8 +1675,43 @@ export default function App() {
         </div>
       )}
 
-      {/* High-contrast top banner ONLY for error notices (suppressed when duplicate of external-change-banner); info notices float inside canvas */}
-      <NoticeHost variant="banner" suppressExternalChangeDuplicate={!redlinePreview && Boolean(externalChange)} />
+      {/* QA P1-2: the restarted hub has no session of this document and the window holds unsaved edits (or reopening failed) */}
+      {!redlinePreview && hubSessionLost && (
+        <div role="alert" data-testid="hub-session-lost-banner" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-2.5 border-b bg-danger-soft text-danger border-danger-strong">
+          <span className="min-w-0 flex-1">{hubSessionLost.reason}</span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {ui === 'folio' && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadWindowVersion()}
+                className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong shrink-0 transition-colors"
+              >
+                Pobierz moją wersję z okna (.docx)
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isReopeningSession || !hubSessionLost.reopenPath}
+              onClick={() => void handleReopenLostSession()}
+              className="px-2.5 py-1 rounded-full text-meta font-medium bg-paper/90 hover:bg-paper border border-danger-strong shrink-0 disabled:opacity-50 transition-colors"
+            >
+              {isReopeningSession ? 'Otwieranie…' : 'Otwórz dokument ponownie'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* High-contrast top banner ONLY for error notices; QA P1-4: never a second red banner repeating the external-change
+          banner, the hub-restart banner or the editor window's own conflict strip. Info notices float inside canvas */}
+      <NoticeHost
+        variant="banner"
+        suppressExternalChangeDuplicate={!redlinePreview && Boolean(externalChange)}
+        suppressMessages={[
+          ...(folioConflictReason ? [folioConflictReason] : []),
+          ...(!redlinePreview && externalChange?.message ? [externalChange.message] : []),
+          ...(!redlinePreview && hubSessionLost ? [hubSessionLost.reason, HUB_SESSION_LOST_MESSAGE] : []),
+        ]}
+      />
 
       {/* Main Split Workbench: A4 Document Canvas + Collapsible Right Inspector (isolated at z-10 so TopBar z-40 menus always paint above Folio's internal z-50 toolbar, while modals stay z-50 above TopBar) */}
       <div className="relative z-10 isolate flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
@@ -1527,6 +1743,8 @@ export default function App() {
                 onInputGuard={handleInputGuard}
                 onCommentsSidebarSurfaceChange={handleCommentsSidebarSurfaceChange}
                 onSyncStatusChange={setFolioSync}
+                onConflictChange={setFolioConflictReason}
+                outerAlertMessage={hubSessionLost ? hubSessionLost.reason : (externalChange?.message ?? null)}
               />
             </Suspense>
           ) : (

@@ -265,6 +265,17 @@ export class FolioSync {
     return this.revision;
   }
 
+  /**
+   * QA P1-1: after the WebSocket comes back, the hub's revision is read over HTTP (the `doc:revision` sent while it
+   * was down is lost). A newer revision is loaded exactly as a `doc:revision` would be (unsaved edits are never
+   * overwritten: they become a visible conflict); the same or an older one changes nothing. True when a load started.
+   */
+  async catchUp(hubRevision: number): Promise<boolean> {
+    if (!Number.isFinite(hubRevision) || hubRevision <= Math.max(this.revision, this.wanted, this.heldRevision)) return false;
+    await this.onRevision(hubRevision);
+    return true;
+  }
+
   /** R3o B4: the live content (to compare with it later, e.g. when the comparison of a conflict was made). */
   liveSnapshot(): unknown {
     return this.live();

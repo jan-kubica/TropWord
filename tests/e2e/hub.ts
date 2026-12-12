@@ -16,7 +16,7 @@ export interface RunningHub {
   stop(): Promise<void>;
 }
 
-export async function startHub(files: string[], options: { port?: number; workspace?: string; engine?: string; author?: string } = {}): Promise<RunningHub> {
+export async function startHub(files: string[], options: { port?: number; workspace?: string; engine?: string; author?: string; stateDir?: string } = {}): Promise<RunningHub> {
   const workspace = options.workspace ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-e2e-'));
   for (const name of files) {
     const target = path.join(workspace, `${name}.docx`);
@@ -32,7 +32,8 @@ export async function startHub(files: string[], options: { port?: number; worksp
       LEXDOCX_UI: 'folio',
       LEXDOCX_ENGINE: options.engine ?? 'folio',
       LEX_HUB_TOKEN: TOKEN,
-      LEX_HUB_STATE_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-e2e-state-')),
+      // QA P1-2: a restart of the same hub keeps its state directory (browser sessions survive, as in real use).
+      LEX_HUB_STATE_DIR: options.stateDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-e2e-state-')),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

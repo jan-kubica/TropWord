@@ -157,3 +157,38 @@ test('R3b item 6: the window\'s own doc:revision arriving before its save answer
   h.saves.shift()!.answer.resolve({ status: 'applied', docRevision: 3 });
   await next;
 });
+
+test('QA P1-1: after a WebSocket reconnect a newer hub revision is loaded into the page (the doc:revision was lost)', async () => {
+  const h = harness();
+  await h.start();
+  // While the WebSocket was down the hub moved to revision 3; the window still edits revision 1.
+  const caught = h.sync.catchUp(3);
+  await tick();
+  h.fetches.shift()!.resolve({ bytes: buf('v3'), docRevision: 3 });
+  assert.equal(await caught, true, 'a load started');
+  assert.equal(h.editor.content, 'v3', 'the page shows the hub version');
+  assert.equal(h.view().revision, 3);
+  assert.equal(h.view().status, 'saved');
+  assert.equal(h.sync.currentRevision(), 3, 'the next save is based on the hub revision (no 409)');
+});
+
+test('QA P1-1: a reconnect with the same (or an older) hub revision reloads nothing', async () => {
+  const h = harness(4);
+  await h.start();
+  assert.equal(await h.sync.catchUp(4), false);
+  assert.equal(await h.sync.catchUp(2), false);
+  assert.equal(await h.sync.catchUp(Number.NaN), false);
+  assert.equal(h.fetches.length, 0, 'no working copy was fetched');
+  assert.deepEqual(h.loaded, []);
+});
+
+test('QA P1-1: a reconnect never overwrites unsaved typing: the newer hub revision becomes a visible conflict', async () => {
+  const h = harness();
+  await h.start();
+  h.type(' prawnik');
+  assert.equal(await h.sync.catchUp(2), true);
+  assert.deepEqual(h.loaded, [], 'nothing installed over the lawyer\'s text');
+  assert.equal(h.editor.content, 'v1 prawnik');
+  assert.ok(h.view().conflict, 'the conflict is visible');
+  assert.equal(h.sync.hasUnsaved(), true);
+});

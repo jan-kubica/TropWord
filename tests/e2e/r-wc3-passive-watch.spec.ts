@@ -102,8 +102,13 @@ test('R-WC3 passive watch banner appears without clicks and supports compare-dis
     const addedClauseV2 = 'Druga zmiana zewnętrzna wczytana po przeładowaniu R-WC3.';
     fs.writeFileSync(docPath, await withAppendedParagraph(v1Bytes, addedClauseV2));
     await expect(banner).toBeVisible({ timeout: 10_000 });
+    // QA P1-3: the lawyer's typing from step 2 is still not in the hub (its save was blocked by the external change),
+    // so the reload warns about it first; the lawyer accepts (the copy was saved above).
+    const questions: string[] = [];
+    page.on('dialog', (dialog) => { questions.push(dialog.message()); void dialog.accept(); });
     await banner.getByRole('button', { name: 'Przeładuj z dysku' }).click();
     await expect(banner).toBeHidden({ timeout: 15_000 });
+    expect(questions[0]).toContain('niezapisane poprawki prawnika');
     await expect(page.getByTestId('folio-view')).toContainText(addedClauseV2, { timeout: 30_000 });
   } finally {
     await hub.stop();

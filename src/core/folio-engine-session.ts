@@ -980,12 +980,52 @@ export class FolioEngineSession implements EngineSession {
     };
   }
 
-  /** Style given by name (`Heading1`) mapped to the template's style id (A14); null when the template has none. */
-  private styleIdFor(style: ValidatedInsertParagraphCommand['style']): string | null | undefined {
-    if (style === 'Normal') return undefined;
-    const names: Record<string, string> = { Heading1: 'heading1', Heading2: 'heading2', ListParagraph: 'listparagraph' };
+  /** The word/styles.xml text of the open package (exported or passive part), when the template has one. */
+  private stylesXml(): string | undefined {
     const parts = packageExportParts.get(this.projection) ?? [];
-    const stylesXml = [...parts, ...(passiveWordParts.get(this.projection) ?? [])].find((part) => part.file === 'word/styles.xml')?.xml;
+    return [...parts, ...(passiveWordParts.get(this.projection) ?? [])].find((part) => part.file === 'word/styles.xml')?.xml;
+  }
+
+  /**
+   * QA P0-2: the template's default paragraph style id (`w:default="1"` paragraph style, else a paragraph style with
+   * id or name `Normal`), falling back to `Normal`.
+   */
+  private defaultParagraphStyleId(): string {
+    const stylesXml = this.stylesXml();
+    let named: string | undefined;
+    for (const match of stylesXml?.matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g) ?? []) {
+      const open = /^<w:style\b[^>]*>/.exec(match[0])?.[0] ?? '';
+      if (!/w:type="paragraph"/.test(open)) continue;
+      if (/w:default="(?:1|true|on)"/.test(open)) return match[1];
+      const name = /<w:name\s+w:val="([^"]+)"/.exec(match[2])?.[1]?.toLowerCase();
+      if (!named && (match[1] === 'Normal' || name === 'normal')) named = match[1];
+    }
+    return named ?? 'Normal';
+  }
+
+  /** The `w:pStyle` of the body paragraph that folio knows as `blockId` (undefined: no explicit style, i.e. default). */
+  private paragraphStyleOf(blockId: string): string | undefined {
+    const xml = this.documentXml;
+    const prefixes = w14Prefixes(xml);
+    const place = documentParagraphPlaces(xml).find((p) => paraIdAt(xml, p.start, prefixes) === blockId.toUpperCase());
+    if (!place) return undefined;
+    return /^<w:p\b[^>]*>\s*<w:pPr\b[^>]*>\s*<w:pStyle\s+w:val="([^"]+)"/.exec(xml.slice(place.start, place.end))?.[1];
+  }
+
+  /**
+   * Style given by name (`Heading1`) mapped to the template's style id (A14); null when the template has none.
+   * `Normal` (also the default when no style was given) keeps folio's inherited formatting only when the neighbour
+   * paragraph already has the default paragraph style; after a heading or any other styled paragraph it names the
+   * template's default paragraph style, so the new paragraph never silently inherits `Heading1`/`Heading2` (QA P0-2).
+   */
+  private styleIdFor(style: ValidatedInsertParagraphCommand['style'], neighbourBlockId?: string): string | null | undefined {
+    if (style === 'Normal') {
+      const normal = this.defaultParagraphStyleId();
+      const neighbour = neighbourBlockId ? this.paragraphStyleOf(neighbourBlockId) : undefined;
+      return neighbour === undefined || neighbour === normal ? undefined : normal;
+    }
+    const names: Record<string, string> = { Heading1: 'heading1', Heading2: 'heading2', ListParagraph: 'listparagraph' };
+    const stylesXml = this.stylesXml();
     if (stylesXml) {
       for (const match of stylesXml.matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)) {
         if (/w:type="(?!paragraph")[^"]+"/.test(match[0])) continue;
@@ -1025,7 +1065,7 @@ export class FolioEngineSession implements EngineSession {
     }
     const before = this.revisionSnapshot();
     const blocksBefore = new Set(this.folioBlocks().map((b) => b.id));
-    const styleId = this.styleIdFor(command.style);
+    const styleId = this.styleIdFor(command.style, block.id);
     let refused = await this.commit(command.author, (reviewer) => FolioEngineSession.skipped(reviewer.applyDocumentOperations(
       this.batch([{
         id: 'insert',
@@ -1176,9 +1216,13 @@ export class FolioEngineSession implements EngineSession {
     const newTailParaId = paraIdAt(savedXml, newTailP.start);
     if (!newTailParaId || blocksBefore.has(newTailParaId)) return 'skip';
 
-    const defaultStyleId = this.styleIdFor('Normal') ?? 'Normal';
+    const defaultStyleId = this.defaultParagraphStyleId();
     const normalizePPr = (pPrXml: string): string => {
-      const compact = pPrXml.replace(/>\s+</g, '><').trim();
+      // QA P0-2: `w:bidi w:val="0"` and an empty mark `w:rPr` are the defaults; they are not a paragraph property change.
+      const compact = pPrXml.replace(/>\s+</g, '><').trim()
+        .replace(/<w:bidi\s+w:val="(?:0|false|off)"\s*\/>/g, '')
+        .replace(/<w:rPr\s*\/>|<w:rPr><\/w:rPr>/g, '')
+        .replace(/^<w:pPr><\/w:pPr>$/, '<w:pPr/>');
       if (
         compact === '<w:pPr/>' ||
         compact === '<w:pPr></w:pPr>' ||
@@ -1192,11 +1236,14 @@ export class FolioEngineSession implements EngineSession {
 
     const newPPr = newTailP.children.find((c) => c.name === 'w:pPr');
     const newGeneratedChange = newPPr?.children.find((c) => c.name === 'w:pPrChange');
-    const strippedNewPPr = newPPr
+    const strippedNewPPr = (newPPr
       ? (newGeneratedChange
         ? savedXml.slice(newPPr.start, newGeneratedChange.start) + savedXml.slice(newGeneratedChange.end, newPPr.end)
         : savedXml.slice(newPPr.start, newPPr.end))
-      : '<w:pPr/>';
+      : '<w:pPr/>')
+      // QA P0-2: folio may record a no-op mark run property change (empty before, empty after) on the new tail; it
+      // changes nothing visible and would block the next insert after this paragraph, so it is not carried over.
+      .replace(/<w:rPr>\s*<w:rPrChange\b[^>]*>\s*(?:<w:rPr\s*\/>|<w:rPr>\s*<\/w:rPr>)\s*<\/w:rPrChange>\s*<\/w:rPr>/g, '<w:rPr/>');
 
     const needsCarriedChange = normalizePPr(strippedNewPPr) !== normalizePPr(savedOriginalPPr);
     const maxUsedId = Math.max(

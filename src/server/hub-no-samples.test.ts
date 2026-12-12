@@ -26,7 +26,9 @@ test('RH4 an empty workspace stays empty: the hub does not write sample contract
   const files = await (await fetch(origin + '/api/workspace/files', { headers })).json();
   assert.deepEqual(files.files, []);
   const active = await (await fetch(origin + '/api/documents/active', { headers })).json();
-  assert.deepEqual(active, { active: null });
+  // QA P1-2 (additive): the answer also carries the hub process epoch when nothing is open.
+  assert.deepEqual({ ...active, hubEpoch: undefined }, { active: null, hubEpoch: undefined });
+  assert.equal(typeof active.hubEpoch, 'string');
 });
 
 test('RH4 the started hub (server.ts) leaves an empty workspace empty', async (t: TestContext) => {

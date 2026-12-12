@@ -71,13 +71,15 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
     const wanted = typeof req.query.docId === 'string' ? req.query.docId : '';
     if (wanted) hub.activateDocument(wanted);
     const activeId = hub.getActiveDocId();
+    // QA P1-2 (additive): `hubEpoch` also when nothing is open, so a window can tell that the hub restarted and lost
+    // the session of the document it shows (instead of looking connected and failing on the next edit).
     if (!activeId) {
-      res.json({ active: null });
+      res.json({ active: null, hubEpoch: hub.hubEpoch });
       return;
     }
     const model = hub.getDocument(activeId);
     if (!model) {
-      res.json({ active: null });
+      res.json({ active: null, hubEpoch: hub.hubEpoch });
       return;
     }
     // PR4: read the stamp before building the snapshot, so a state emitted meanwhile is never shadowed by this one.
@@ -96,6 +98,7 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
         hubEpoch: hub.hubEpoch,
         ...(externalChange ? { externalChange } : {}),
       },
+      hubEpoch: hub.hubEpoch,
     });
   });
 
