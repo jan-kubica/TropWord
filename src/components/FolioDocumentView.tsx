@@ -109,6 +109,12 @@ interface Props {
    * shown. The window's conflict strip then stays (with its buttons) but is not a second red banner with that reason.
    */
   outerAlertMessage?: string | null;
+  /**
+   * QA R2 NEW-1: true while the hub-session-lost banner is shown (the restarted hub has no open session for this docId).
+   * Suppresses the editor's conflict strip so the user never sees a duplicate download button or a dead "Wczytaj wersję
+   * z Hubu" button that would 404.
+   */
+  sessionLost?: boolean;
   /** QA P1-4: the reason the window's conflict strip shows (null: none), so the app's notice never repeats it. */
   onConflictChange?(reason: string | null): void;
 }
@@ -357,6 +363,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
     onCommentsSidebarSurfaceChange,
     onSyncStatusChange,
     outerAlertMessage = null,
+    sessionLost = false,
     onConflictChange,
   },
   handle,
@@ -1079,7 +1086,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden" data-testid="folio-view" data-doc-id={docId} data-work-mode={mode} data-save-status={status} data-doc-revision={view.revision}>
-      {conflict && (outerAlertMessage ? (
+      {conflict && !sessionLost && (outerAlertMessage ? (
         // QA P1-4: the app's red banner (external change, hub restart) already explains the situation: the strip keeps its
         // actions (download, reload from the hub) but is a calm note, not a second red banner with the same reason.
         <div role="status" data-testid="folio-conflict" data-variant="secondary" className="shrink-0 px-4 py-2 border-b border-rule bg-surface text-ink text-label flex flex-wrap items-center gap-2.5">

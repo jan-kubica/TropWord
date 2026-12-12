@@ -33,6 +33,8 @@ interface TopBarProps {
   mode: WorkMode;
   wsConnected: boolean;
   folioSync?: FolioSyncBannerState | null;
+  /** QA R2 NEW-3: true when the restarted hub has no active session for the shown document (never show green "Zapisano"). */
+  hubSessionLost?: boolean;
   isSaving: boolean;
   isComparing?: boolean;
   isRedlinePreview?: boolean;
@@ -114,6 +116,7 @@ function TopBarImpl({
   mode,
   wsConnected,
   folioSync = null,
+  hubSessionLost = false,
   isSaving,
   isComparing = false,
   isRedlinePreview = false,
@@ -178,12 +181,22 @@ function TopBarImpl({
     };
   }, [modeMenuOpen, moreMenuOpen]);
 
-  const syncInfo = !isRedlinePreview && folioSync ? describeSyncState(folioSync) : null;
-  const syncTooltip = syncInfo
-    ? `${wsConnected ? 'Połączenie lokalne aktywne' : 'Łączenie z lokalnym Hubem…'} · ${syncInfo.label}`
-    : wsConnected
-      ? 'Połączenie lokalne aktywne'
-      : 'Łączenie z lokalnym Hubem…';
+  const syncInfo = !isRedlinePreview && hubSessionLost
+    ? {
+        calmSaved: false,
+        dotClass: 'bg-danger-dot',
+        label: 'Brak sesji w Hubie',
+      }
+    : !isRedlinePreview && folioSync
+      ? describeSyncState(folioSync)
+      : null;
+  const syncTooltip = !isRedlinePreview && hubSessionLost
+    ? 'Hub TropWord został zrestartowany i nie ma otwartej sesji tego dokumentu.'
+    : syncInfo
+      ? `${wsConnected ? 'Połączenie lokalne aktywne' : 'Łączenie z lokalnym Hubem…'} · ${syncInfo.label}`
+      : wsConnected
+        ? 'Połączenie lokalne aktywne'
+        : 'Łączenie z lokalnym Hubem…';
 
   return (
     <header className="relative h-12 shrink-0 bg-bar border-b border-rule px-3 lg:px-4 flex flex-nowrap items-center justify-between gap-2 z-40">
@@ -239,7 +252,7 @@ function TopBarImpl({
             ) : (
               <span
                 className={`truncate max-w-[170px] xl:max-w-[260px] ${
-                  folioSync?.status === 'failed' ? 'text-danger font-medium' : 'text-ink'
+                  hubSessionLost || folioSync?.status === 'failed' ? 'text-danger font-medium' : 'text-ink'
                 }`}
               >
                 {syncInfo.label}

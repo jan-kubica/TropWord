@@ -48,8 +48,7 @@ export const RELOAD_WINDOW_EDITS_WARNING =
   + 'Przeładowanie z dysku je usunie i nie da się ich potem odzyskać. Jeśli chcesz je zachować, anuluj i najpierw '
   + 'pobierz swoją wersję z okna (przycisk „Pobierz moją wersję (.docx)”) albo zapisz sesję jako kopię.';
 
-/**
- * QA P1-3: the confirmation text for "Przeładuj z dysku". `hubMessage`: the hub's 409 about Assistant changes (null
+/** QA P1-3: the confirmation text for "Przeładuj z dysku". `hubMessage`: the hub's 409 about Assistant changes (null
  * before the hub was asked); `windowEdits`: the editor window holds the lawyer's unsaved edits.
  */
 export function reloadFromDiskQuestion(windowEdits: boolean, hubMessage: string | null): string {
@@ -59,6 +58,17 @@ export function reloadFromDiskQuestion(windowEdits: boolean, hubMessage: string 
   return windowEdits
     ? `${hubMessage}\n\n${RELOAD_WINDOW_EDITS_WARNING}\n\nPrzeładować z dysku i odrzucić te zmiany oraz niezapisane poprawki z okna?`
     : `${hubMessage}\n\nPrzeładować z dysku i odrzucić te zmiany?`;
+}
+
+/**
+ * QA R2 NEW-3: honest banner text when the hub restarted and reopening the shown file failed (e.g. file removed on
+ * disk). Never claims unsaved window edits exist when the window holds none.
+ */
+export function hubSessionReopenFailedMessage(fileName: string, detail: string, hasWindowEdits: boolean): string {
+  const head = `Hub TropWord został zrestartowany i nie udało się ponownie otworzyć dokumentu „${fileName}”${detail ? ` (${detail})` : ''}.`;
+  return hasWindowEdits
+    ? `${head} Twoje poprawki z okna nie zostały zapisane: pobierz swoją wersję z okna (.docx) i otwórz dokument ponownie z listy.`
+    : `${head} W tym oknie nie ma niezapisanych poprawek, ale sesja w Hubie nie jest otwarta — możesz pobrać kopię z okna (.docx) albo otworzyć inny dokument z listy.`;
 }
 
 /** QA P2: one notice after accepting several Assistant changes at once (the single-change notice stays unchanged). */
@@ -312,10 +322,10 @@ export default function App() {
       return true;
     } catch (err) {
       const message = err instanceof Error ? hubErrorText(err.message) || err.message : '';
+      const hasWindowEdits = ui === 'folio' && (folioRef.current?.hasUnsavedWindowEdits() ?? false);
       setHubSessionLost({
         ...lost,
-        reason: `Hub TropWord został zrestartowany i nie udało się ponownie otworzyć dokumentu „${lost.fileName}”${message ? ` (${message})` : ''}. `
-          + 'Twoje poprawki z okna nie zostały zapisane: pobierz swoją wersję z okna (.docx) i otwórz dokument ponownie z listy.',
+        reason: hubSessionReopenFailedMessage(lost.fileName, message, hasWindowEdits),
       });
       return false;
     } finally {
@@ -1176,7 +1186,7 @@ export default function App() {
       const code = (err as { code?: string })?.code;
       if (!confirm && code === 'reload_confirmation_required') {
         const msg = err instanceof Error ? err.message : 'Sesja ma niezapisane zmiany Asystenta.';
-        if (window.confirm(reloadFromDiskQuestion(windowEdits, msg))) {
+        if (window.confirm(reloadFromDiskQuestion(windowEdits && !windowEditsConfirmed, msg))) {
           setIsReloading(false);
           await handleReloadFromDisk(true, windowEditsConfirmed);
           return;
@@ -1507,6 +1517,7 @@ export default function App() {
         mode={model.mode}
         wsConnected={wsConnected}
         folioSync={redlinePreview || ui !== 'folio' ? null : folioSync}
+        hubSessionLost={!redlinePreview && Boolean(hubSessionLost)}
         isSaving={isSaving}
         isComparing={isComparing}
         isRedlinePreview={isRedlinePreview}
@@ -1745,6 +1756,7 @@ export default function App() {
                 onSyncStatusChange={setFolioSync}
                 onConflictChange={setFolioConflictReason}
                 outerAlertMessage={hubSessionLost ? hubSessionLost.reason : (externalChange?.message ?? null)}
+                sessionLost={Boolean(hubSessionLost)}
               />
             </Suspense>
           ) : (

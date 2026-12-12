@@ -14,7 +14,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { isDuplicateNotice, NoticeHost } from './NoticeHost';
 import { pushNotice, resetNoticeStoreForTests } from '../app/notice-store';
-import { ACCEPTED_MANY_MESSAGE, RELOAD_WINDOW_EDITS_WARNING, reloadFromDiskQuestion } from '../App';
+import { ACCEPTED_MANY_MESSAGE, hubSessionReopenFailedMessage, RELOAD_WINDOW_EDITS_WARNING, reloadFromDiskQuestion } from '../App';
+import { TopBar } from './TopBar';
 
 const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
 
@@ -43,7 +44,7 @@ test('QA P1-3: App asks about window edits before calling the hub, and a refusal
   const call = handler.indexOf('hubClient.reloadDocument(');
   assert.ok(ask >= 0 && confirm > ask && call > confirm, 'the window edits are checked and confirmed before the hub reloads');
   assert.match(handler, /if \(!window\.confirm\(reloadFromDiskQuestion\(true, null\)\)\) return;/);
-  assert.match(handler, /reloadFromDiskQuestion\(windowEdits, msg\)/);
+  assert.match(handler, /reloadFromDiskQuestion\(windowEdits && !windowEditsConfirmed, msg\)/);
   // The editor window reports everything the hub does not hold.
   const view = source('./FolioDocumentView.tsx');
   assert.match(view, /hasUnsavedWindowEdits: \(\) =>\s*syncRef\.current\.hasUnsaved\(\)/);
@@ -96,4 +97,38 @@ test('QA P2: bulk acceptance notice is inflected; the single-change notice stays
   assert.match(bulk, /acceptChange\(changeId, \{ skipAutoAdvance: true, silent: batch \}\)/, 'per-item notices are silenced in a batch');
   assert.match(bulk, /if \(batch\) notify\(ACCEPTED_MANY_MESSAGE\(accepted\)\)/, 'one notice after the batch');
   assert.match(bulk, /Nie przyjęto kolejnej zmiany/, 'an honest error when a change was not applied');
+});
+
+test('QA R2 NEW-1 / NEW-3: hubSessionLost suppresses duplicate folio-conflict, shows honest reopen text and TopBar status', () => {
+  const view = source('./FolioDocumentView.tsx');
+  assert.match(view, /\{conflict && !sessionLost && \(outerAlertMessage \?/);
+  const app = source('../App.tsx');
+  assert.match(app, /sessionLost=\{Boolean\(hubSessionLost\)\}/);
+  assert.match(app, /hubSessionLost=\{!redlinePreview && Boolean\(hubSessionLost\)\}/);
+
+  const cleanErr = hubSessionReopenFailedMessage('umowa.docx', 'Plik nie istnieje', false);
+  assert.match(cleanErr, /nie ma niezapisanych poprawek/);
+  assert.doesNotMatch(cleanErr, /Twoje poprawki z okna nie zostały zapisane/);
+
+  const dirtyErr = hubSessionReopenFailedMessage('umowa.docx', 'Plik nie istnieje', true);
+  assert.match(dirtyErr, /Twoje poprawki z okna nie zostały zapisane/);
+
+  const noop = () => undefined;
+  const topBarLostHtml = renderToStaticMarkup(createElement(TopBar, {
+    fileName: 'umowa.docx',
+    mode: 'review',
+    wsConnected: true,
+    folioSync: { status: 'saved', holding: false, installing: false, switching: false },
+    hubSessionLost: true,
+    isSaving: false,
+    sidebarOpen: false,
+    onOpenDocPicker: noop,
+    onChangeMode: noop,
+    onOpenMcpModal: noop,
+    onSaveWorkingCopy: noop,
+    onOpenExportModal: noop,
+    onToggleSidebar: noop,
+  }));
+  assert.ok(topBarLostHtml.includes('Brak sesji w Hubie'), topBarLostHtml);
+  assert.ok(!topBarLostHtml.includes('Poprawki zapisane w Hubie'), 'must never show green Zapisano when hub session is lost');
 });

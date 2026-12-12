@@ -105,6 +105,10 @@ test('QA P1-2: text typed while the hub was down is never overwritten after the 
     await expect(page.getByText(/Nie znaleziono (otwartego )?dokumentu/)).toHaveCount(0);
     await expect(page.getByTestId('folio-view')).toContainText('wpisanepodczasprzerwy');
     await expect(banner.getByRole('button', { name: 'Pobierz moją wersję z okna (.docx)' })).toBeVisible();
+    // QA R2 NEW-1 / NEW-3: no duplicate download button or dead "Wczytaj wersję z Hubu" under hub-session-lost-banner,
+    // and TopBar shows "Brak sesji w Hubie" instead of green "Zapisano".
+    await expect(page.getByTestId('folio-conflict')).toHaveCount(0);
+    await expect(page.getByTestId('folio-save-status')).toContainText('Brak sesji w Hubie');
 
     // An explicit reopen asks first (the window's text would be lost) and then restores the session.
     let asked = '';
@@ -114,6 +118,35 @@ test('QA P1-2: text typed while the hub was down is never overwritten after the 
     expect(asked).toContain('Niezapisane poprawki z tego okna zostaną utracone');
     await expect(banner).toHaveCount(0);
     await expect(page.getByTestId('folio-view')).toHaveAttribute('data-doc-id', opened.docId);
+  } finally {
+    await hub?.stop();
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('QA R2 NEW-3: file removed on disk before hub restart shows honest banner and "Brak sesji w Hubie" (never green Zapisano)', async ({ page }) => {
+  const { workspace, stateDir } = setup();
+  let hub: RunningHub | null = await startHub([], { workspace, stateDir });
+  try {
+    const opened = await api<{ docId: string }>(hub, 'POST', '/api/documents/open', { filePath: 'umowa-lo.docx', mode: 'review' });
+    await page.goto(hub.launchUrl);
+    await expect(page.getByTestId('folio-view')).toHaveAttribute('data-doc-id', opened.docId, { timeout: 30_000 });
+    await expect(savedStatus(page)).toBeVisible({ timeout: 30_000 });
+
+    const port = hub.port;
+    await hub.stop();
+    hub = null;
+    fs.rmSync(path.join(workspace, 'umowa-lo.docx'));
+    hub = await startHub([], { workspace, port, stateDir });
+
+    const banner = page.getByTestId('hub-session-lost-banner');
+    await expect(banner).toBeVisible({ timeout: 60_000 });
+    await expect(banner).toContainText('W tym oknie nie ma niezapisanych poprawek');
+    await expect(banner).not.toContainText('Twoje poprawki z okna nie zostały zapisane');
+    await expect(page.getByTestId('folio-save-status')).toContainText('Brak sesji w Hubie');
+    await expect(savedStatus(page)).toHaveCount(0);
+    await expect(page.getByTestId('folio-conflict')).toHaveCount(0);
   } finally {
     await hub?.stop();
     fs.rmSync(workspace, { recursive: true, force: true });
