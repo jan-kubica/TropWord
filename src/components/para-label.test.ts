@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { humanAnchorLabel, humanLocationLabel } from './para-label';
+import { humanAnchorLabel, humanLocationLabel, makeAnchorLabeler } from './para-label';
 import { flashParagraph, PARA_JUMP_CLASS, PARA_JUMP_MS } from './para-jump-highlight';
 
 test('humanLocationLabel hides internal paragraph ids but keeps the legal number', () => {
@@ -10,8 +10,23 @@ test('humanLocationLabel hides internal paragraph ids but keeps the legal number
   assert.equal(humanLocationLabel('p_014', 'p_014'), 'akapit 14');
   assert.equal(humanLocationLabel('', 'p_009'), 'akapit 9');
   assert.equal(humanLocationLabel('Tabela 1, w.2 kol.1', 'p_020'), 'Tabela 1, w.2 kol.1');
-  assert.equal(humanAnchorLabel('footnotes_n3_p_001'), 'akapit 1');
+  assert.equal(humanAnchorLabel('footnotes_n3_p_001'), 'Przypis 3');
+  assert.equal(humanAnchorLabel('endnotes_n2_p_001'), 'Przypis końcowy 2');
+  assert.equal(humanAnchorLabel('header1_p_001'), 'Nagłówek 1');
+  assert.equal(humanAnchorLabel('footer2_p_003'), 'Stopka 2');
+  assert.equal(humanAnchorLabel('p_004.r_0.c_1'), 'tabela, wiersz 1, kolumna 2');
   assert.doesNotMatch(humanLocationLabel('§ 3 (p_007) p_007', 'p_007'), /p_\d/);
+});
+
+test('the number is the real place in the body, not the digits of the id (inserted paragraphs, table cells skipped)', () => {
+  // The assistant inserted p_041 as the 3rd paragraph; a table sits between p_002 and p_003.
+  const label = makeAnchorLabeler(['p_001', 'p_002', 'p_041', 'p_004', 'p_004.r_0.c_0', 'p_004.r_0.c_1', 'p_005']);
+  assert.equal(label('p_041'), 'akapit 3');
+  assert.equal(label('p_005'), 'akapit 5');
+  assert.equal(humanLocationLabel('§ 2 (p_041)', 'p_041', label), '§ 2 (akapit 3)');
+  assert.equal(humanAnchorLabel('footnotes_n3_p_001', label), 'Przypis 3');
+  // An id the order does not know (stale card) gets no invented number.
+  assert.equal(label('p_099'), 'akapit');
 });
 
 type Cls = Set<string>;
@@ -49,11 +64,12 @@ test('flashParagraph retries while the page mounts, then gives up quietly', () =
   assert.equal(calls, 3);
 });
 
-test('cards use humanised labels and keep data-para-id; highlight is wired into the jump helper', () => {
+test('cards use humanised labels and keep the id in data-anchor-id; highlight is wired into the jump helper', () => {
   const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
   for (const f of ['./inspector/ChangeCard.tsx', './inspector/AuditTab.tsx', './inspector/CommentsSummary.tsx', './ExportClientModal.tsx']) {
     assert.match(read(f), /human(Location|Anchor)Label/, f);
-    assert.match(read(f), /data-para-id/, f);
+    assert.match(read(f), /data-anchor-id/, f);
+    assert.match(read(f), /useAnchorLabeler\(\)/, f);
   }
   assert.doesNotMatch(read('./ExportClientModal.tsx'), /\{ch\.anchorId && <span/);
   assert.match(read('./FolioDocumentView.tsx'), /flashParagraph\(/);

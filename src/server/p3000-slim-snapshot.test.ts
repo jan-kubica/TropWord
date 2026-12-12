@@ -83,7 +83,7 @@ async function startHub(t: TestContext) {
 
 /** The snapshot without the fields a slim copy leaves out. */
 const withoutAnchors = (snapshot: Record<string, unknown>) => {
-  const { anchors: _anchors, storyAnchors: _story, anchorsOmitted: _omitted, ...rest } = snapshot;
+  const { anchors: _anchors, storyAnchors: _story, anchorsOmitted: _omitted, anchorOrder: _order, ...rest } = snapshot;
   return rest;
 };
 
@@ -93,6 +93,9 @@ function assertSlimSnapshotOf(slim: Record<string, unknown>, full: Record<string
   assert.equal('storyAnchors' in slim, false);
   assert.ok(Array.isArray(full.anchors) && full.anchors.length > 0, 'the full snapshot carries anchors');
   assert.equal(full.anchorsOmitted, undefined);
+  // QA R4: the ids alone, in document order, so the cards can say "akapit 7".
+  assert.deepEqual(slim.anchorOrder, (full.anchors as Array<{ anchorId: string }>).map((anchor) => anchor.anchorId));
+  assert.equal(full.anchorOrder, undefined);
   assert.deepEqual(withoutAnchors(slim), withoutAnchors(full), 'every field the window reads is kept as is');
 }
 
@@ -105,6 +108,7 @@ test('P3000: slimSnapshotForFolio and slimResponseBody copy, never mutate; the P
   assert.notEqual(slim, snapshot);
   assert.deepEqual(slim.anchors, []);
   assert.equal(slim.anchorsOmitted, true);
+  assert.deepEqual(slim.anchorOrder, ['p_1']);
   assert.equal('storyAnchors' in slim, false);
   assert.equal(slim.trackedChanges, snapshot.trackedChanges);
   assert.deepEqual(slim.clientExportBlockers, ['x']);

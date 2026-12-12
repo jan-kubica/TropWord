@@ -1,4 +1,4 @@
-import { humanAnchorLabel } from '../para-label';
+import { humanAnchorLabel, useAnchorLabeler } from '../para-label';
 import { MessageSquare } from 'lucide-react';
 import type { CommentThread } from '../../core/types';
 import { polishCount } from '../../core/polish';
@@ -32,6 +32,7 @@ export function CommentsSummary({
   onDeleteAssistantThread,
   onSetCommentInternal,
 }: CommentsSummaryProps) {
+  const anchorLabel = useAnchorLabeler();
   return (
               <div data-testid="comments-section" className="pt-2 space-y-2">
                 <div className="px-1 flex items-center justify-between gap-2">
@@ -67,8 +68,8 @@ export function CommentsSummary({
                           >
                             {comment.author}
                           </button>
-                          <span className="font-mono text-meta text-muted shrink-0" title={comment.anchorId} data-para-id={comment.anchorId}>
-                            {humanAnchorLabel(comment.anchorId)}
+                          <span className="font-mono text-meta text-muted shrink-0" title={comment.anchorId} data-anchor-id={comment.anchorId}>
+                            {humanAnchorLabel(comment.anchorId, anchorLabel)}
                           </span>
                         </div>
                         <p className={`text-muted leading-relaxed ${comment.resolved ? 'line-through' : ''}`}>

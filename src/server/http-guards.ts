@@ -104,7 +104,9 @@ export const isDocumentModel = (value: unknown): value is DocumentModel =>
  */
 export function slimSnapshotForFolio<T extends Pick<DocumentSnapshot, 'anchors'>>(snapshot: T): T {
   const { storyAnchors: _storyAnchors, ...rest } = snapshot as T & { storyAnchors?: unknown };
-  return { ...rest, anchors: [], anchorsOmitted: true } as unknown as T;
+  // QA R4: the ids alone, in document order (~10 B a paragraph), give the cards the paragraph's real place.
+  const anchorOrder = (snapshot.anchors as Array<{ anchorId: string }>).map((anchor) => anchor.anchorId);
+  return { ...rest, anchors: [], anchorsOmitted: true, anchorOrder } as unknown as T;
 }
 
 export const isDocumentSnapshot = (value: unknown): value is DocumentSnapshot =>

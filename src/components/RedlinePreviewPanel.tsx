@@ -241,7 +241,7 @@ export function RedlinePreviewPanel({
               >
                 <div className="flex items-center justify-between gap-2 text-meta text-muted">
                   <span className="font-medium text-ink truncate">{change.author || 'Porównanie'}</span>
-                  <span className="font-mono shrink-0" title={change.anchorId} data-para-id={change.anchorId}>{humanLocationLabel(change.locationLabel, change.anchorId)}</span>
+                  <span className="font-mono shrink-0" title={change.anchorId} data-anchor-id={change.anchorId}>{humanLocationLabel(change.locationLabel, change.anchorId)}</span>
                 </div>
                 {change.oldText && (
                   <div className="text-label text-danger line-through break-words bg-danger-soft/60 px-2 py-1 rounded-ui">

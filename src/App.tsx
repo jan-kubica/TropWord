@@ -119,6 +119,7 @@ import {
   useInspectorLayout,
 } from './app/useInspectorLayout';
 import { useModalFlags } from './app/useModalFlags';
+import { AnchorLabelContext, makeAnchorLabeler } from './components/para-label';
 import { useWorkspaceFiles } from './app/useWorkspaceFiles';
 
 
@@ -1504,6 +1505,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formattingOpen, outlineOpen, isRedlinePreview, ui, isSaving, model?.mode, sidebarOpen, isDarkTheme, handleToggleTheme]);
 
+  // Cards name a paragraph by its real place in the body ("akapit 7"), not by the digits of its internal id.
+  const anchorLabeler = useMemo(
+    () => makeAnchorLabeler(snapshot?.anchorOrder ?? snapshot?.anchors.map((anchor) => anchor.anchorId)),
+    [snapshot?.anchorOrder, snapshot?.anchors],
+  );
+
   if (loading) {
     return (
       <div className="h-screen flex items-center justify-center bg-chrome text-ui text-muted">
@@ -1533,6 +1540,7 @@ export default function App() {
   }
 
   return (
+    <AnchorLabelContext.Provider value={anchorLabeler}>
     <div className="h-screen flex flex-col overflow-hidden bg-chrome">
       <TopBar
         fileName={redlinePreview ? redlinePreview.fileName : model.fileName}
@@ -2044,5 +2052,6 @@ export default function App() {
       )}
       </Suspense>
     </div>
+    </AnchorLabelContext.Provider>
   );
 }

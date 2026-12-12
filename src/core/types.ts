@@ -425,6 +425,11 @@ export interface DocumentSnapshot {
    * (the hub's snapshot and every MCP answer are unchanged). Never set on the hub's own snapshot.
    */
   anchorsOmitted?: boolean;
+  /**
+   * QA R4 (additive): on the same slim copy, the anchor ids in document order (no text), so that the window can name a
+   * paragraph by its real place ("akapit 7") without the anchors themselves. Absent on full snapshots (read `anchors`).
+   */
+  anchorOrder?: string[];
   comments: CommentThread[];
 }
 

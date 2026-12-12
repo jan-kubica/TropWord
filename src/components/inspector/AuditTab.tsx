@@ -1,4 +1,4 @@
-import { humanLocationLabel } from '../para-label';
+import { humanLocationLabel, useAnchorLabeler } from '../para-label';
 import { ArrowUpRight, Scale } from 'lucide-react';
 import type { AuditCheckType, LegalAuditFinding, LegalAuditOptions, LegalAuditReport } from '../../core/types';
 import { formatCheckBadge } from './inspector-format';
@@ -33,6 +33,7 @@ export function AuditTab({
   onRunAudit,
   onJumpToAnchor,
 }: AuditTabProps) {
+  const anchorLabel = useAnchorLabeler();
   return (
         <div role="tabpanel" className="flex-1 flex flex-col overflow-hidden">
           {/* Slim Row 2: All 5 category pills always visible (clean 2-row wrap, zero off-screen clipping) + inline options */}
@@ -163,8 +164,8 @@ export function AuditTab({
                         <span className="text-control" aria-hidden="true">
                           ·
                         </span>
-                        <span className="font-mono text-muted truncate" title={finding.anchorId} data-para-id={finding.anchorId}>
-                          {humanLocationLabel(finding.locationLabel, finding.anchorId)}
+                        <span className="font-mono text-muted truncate" title={finding.anchorId} data-anchor-id={finding.anchorId}>
+                          {humanLocationLabel(finding.locationLabel, finding.anchorId, anchorLabel)}
                         </span>
                       </div>
                       <ArrowUpRight className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
