@@ -35,6 +35,7 @@
  * - D3c: on a conflict the lawyer's unsaved paragraph edits are shown next to the hub's new version; one click installs
  *   the new version and types the edits of paragraphs it did not change; the rest stays listed for retyping.
  */
+import { flashParagraph } from './para-jump-highlight';
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, MessageSquare, X } from 'lucide-react';
 import { IntlProvider } from 'use-intl';
@@ -689,6 +690,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
         restoreOutsideEditor();
         window.requestAnimationFrame(restoreOutsideEditor);
       }
+      if (ok) flashParagraph(wrapper.current, paraId);
       return ok;
     };
 
@@ -701,6 +703,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
           for (const el of matches) {
             if (!isNonBody(el)) {
               el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+              if (paraId) flashParagraph(root, paraId);
               return true;
             }
           }

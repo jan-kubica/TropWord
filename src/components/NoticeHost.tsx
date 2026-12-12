@@ -56,10 +56,10 @@ export function NoticeHost({ variant, suppressExternalChangeDuplicate = false, s
     <div
       role="status"
       data-testid="info-toast"
-      className="absolute bottom-14 left-1/2 -translate-x-1/2 z-50 max-w-[min(480px,calc(100%-2rem))] bg-tooltip text-on-tooltip border border-white/10 rounded-full shadow-dialog px-3.5 py-2 text-label flex items-center gap-2.5"
+      className="absolute bottom-14 left-1/2 -translate-x-1/2 z-50 max-w-[min(480px,calc(100%-2rem))] bg-tooltip text-on-tooltip border border-white/10 rounded-ui shadow-dialog px-3.5 py-2 text-label flex items-start gap-2.5"
     >
-      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-confirm-dot" aria-hidden="true" />
-      <span className="truncate">{notice.message}</span>
+      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-confirm-dot" aria-hidden="true" />
+      <span className="leading-snug break-words min-w-0">{notice.message}</span>
       <button
         type="button"
         onClick={dismissNotice}

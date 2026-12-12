@@ -700,3 +700,28 @@
     outline-offset: 2px;
   }
 }
+
+/* Jump highlight of a paragraph on the A4 page (class on the layout DOM only; no document change). */
+@keyframes tw-para-jump {
+  0%, 55% {
+    background-color: rgba(250, 204, 21, 0.45);
+    box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.45);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+
+.tw-para-jump {
+  animation: tw-para-jump 2s ease-out;
+  border-radius: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tw-para-jump {
+    animation: none;
+    background-color: rgba(250, 204, 21, 0.35);
+    outline: 2px solid rgba(202, 138, 4, 0.9);
+  }
+}
