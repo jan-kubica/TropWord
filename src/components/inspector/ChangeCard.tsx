@@ -1,3 +1,4 @@
+import { humanLocationLabel } from '../para-label';
 import { memo } from 'react';
 import { AlertTriangle, ArrowUpRight, Check, X } from 'lucide-react';
 import { isChangeActionAvailable, type TrackedChangeSummary } from '../../core/types';
@@ -43,6 +44,8 @@ function ChangeCardImpl({
                         type="button"
                         disabled={!change.anchorId}
                         onClick={() => onJumpToAnchor(change.anchorId, change.changeId)}
+                        title={change.anchorId || undefined}
+                        data-para-id={change.anchorId || undefined}
                         className="text-left group flex-1 min-w-0 rounded-ui"
                       >
                         <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-meta text-muted">
@@ -51,7 +54,7 @@ function ChangeCardImpl({
                             aria-hidden="true"
                           />
                           <span className="font-medium text-heading group-enabled:group-hover:underline">
-                            {change.locationLabel}
+                            {humanLocationLabel(change.locationLabel, change.anchorId)}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span className={isAssistant ? 'text-check font-medium' : ''}>
@@ -72,7 +75,8 @@ function ChangeCardImpl({
                         <button
                           type="button"
                           onClick={() => onJumpToAnchor(change.anchorId, change.changeId)}
-                          aria-label={`Przejdź do kotwicy ${change.anchorId}`}
+                          aria-label={`Przejdź do miejsca w dokumencie: ${humanLocationLabel(change.locationLabel, change.anchorId)}`}
+                          data-para-id={change.anchorId}
                           title="Przewiń dokument do tego miejsca"
                           className="p-1 text-muted hover:text-ink hover:bg-selected rounded-ui transition-colors shrink-0"
                         >

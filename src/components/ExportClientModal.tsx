@@ -1,3 +1,4 @@
+import { humanLocationLabel } from './para-label';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatLocalDateTime } from './format-local-date';
 import {
@@ -840,12 +841,11 @@ export function ExportClientModal({
                         <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5">
                           <span className="font-medium text-ink">{ch.author}</span>
                           <span aria-hidden="true">·</span>
-                          <span className="font-mono text-muted">{ch.locationLabel}</span>
+                          <span className="font-mono text-muted" title={ch.anchorId} data-para-id={ch.anchorId}>{humanLocationLabel(ch.locationLabel, ch.anchorId)}</span>
                           {ch.needsVerification && (
                             <span className="px-1.5 py-0.5 text-meta font-medium text-check bg-check-strong border border-check-strong rounded-ui">Do sprawdzenia</span>
                           )}
                         </div>
-                        {ch.anchorId && <span className="font-mono text-meta text-muted">{ch.anchorId}</span>}
                       </div>
 
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-start">

@@ -47,7 +47,10 @@ test('R-AUD-PL: Audyt prawniczy shows Przed wysłaniem filter, Polish why, click
     await expect(page.getByText('Brak twardych spacji po jednoliterowych wyrazach')).toHaveCount(0);
 
     // Clicking a pre-send finding keeps the UI responsive and triggers jump-to-anchor without error
+    await expect(cards.first()).not.toContainText(/\bp_\d+/);
     await cards.first().click();
+    // The jump highlights the target paragraph on the page for ~2 s (class on layout DOM only).
+    await expect(page.locator('.layout-page .tw-para-jump').first()).toBeVisible({ timeout: 5_000 });
 
     // Opt in to orphan NBSP check -> re-runs audit and surfaces grouped orphan-space findings
     await orphanToggle.check();
