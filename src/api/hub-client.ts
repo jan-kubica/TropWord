@@ -182,6 +182,22 @@ class HubApiClient {
     return data;
   }
 
+  /**
+   * QA R3 P1: re-reads bootstrap info after a hub restart so the window adopts a changed `--author` (or unconfigured
+   * author) instead of sending the pre-restart author and failing saves with HTTP 422.
+   */
+  async refreshSessionInfo(): Promise<BootstrapInfo | null> {
+    try {
+      const res = await fetch('/api/auth/bootstrap', { method: 'POST', credentials: 'same-origin' });
+      if (!res.ok) return null;
+      const data = (await res.json()) as BootstrapInfo;
+      if (data.token) this.token = data.token;
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
   private headers(extra?: Record<string, string>): Record<string, string> {
     return {
       ...(this.token

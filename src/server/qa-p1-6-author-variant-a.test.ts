@@ -132,6 +132,7 @@ test('QA R2 P1-6: ExportClientModal prompts for lawyer name and disables submit 
     onRejectAllByAuthor: async () => undefined,
   }));
   assert.match(html, /data-testid="export-author-required-hint"/);
-  assert.match(html, /Nie ustawiono nazwiska prawnika/);
+  assert.match(html, /Nie ustawiono jeszcze nazwiska prawnika/);
+  assert.doesNotMatch(html, /--author/);
   assert.doesNotMatch(html, /Jan Kowalski/);
 });

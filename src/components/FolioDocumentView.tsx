@@ -643,6 +643,20 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
 
   const syncRef = useRef(sync);
   syncRef.current = sync;
+  useEffect(() => {
+    sync.setLawyer(lawyerAuthor);
+  }, [sync, lawyerAuthor]);
+
+  // QA R3 P1: preload folio's dynamic save modules while the hub is reachable. Otherwise, if the hub stops before the
+  // lawyer's first edit, the browser permanently caches a failed dynamic import() and breaks offline/restart downloads.
+  useEffect(() => {
+    void Promise.all([
+      import('@stll/folio-core/docx/canonicalSave'),
+      import('@stll/folio-core/docx/selectiveSave'),
+      import('@stll/folio-core/docx/selectiveSaveTripwire'),
+      import('@stll/folio-core/docx/rezip'),
+    ]).catch(() => undefined);
+  }, []);
   /** R3o B1/B2: types the held input (set up with the editor); `leaving`: whatever cannot be typed now is reported. */
   const replayRef = useRef<(leaving?: boolean) => void>(() => undefined);
 
@@ -700,7 +714,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
       scrollToAnchor,
       leave: () => syncRef.current.leave(),
       exportCurrentBytes: async () => {
-        const buf = await editorRef.current?.save();
+        const buf = (await syncRef.current.downloadBytes()) ?? (await editorRef.current?.save());
         return buf ? new Uint8Array(buf) : null;
       },
       freeze: () => {

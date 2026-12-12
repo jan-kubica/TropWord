@@ -110,6 +110,16 @@ test('QA P1-2: text typed while the hub was down is never overwritten after the 
     await expect(page.getByTestId('folio-conflict')).toHaveCount(0);
     await expect(page.getByTestId('folio-save-status')).toContainText('Brak sesji w Hubie');
 
+    // QA R3 P1: "Pobierz moją wersję z okna (.docx)" MUST download the unsaved window copy even when the hub stopped
+    // before the lawyer's very first edit (dynamic save modules preloaded while hub was reachable).
+    const downloadPromise = page.waitForEvent('download', { timeout: 15_000 });
+    await banner.getByRole('button', { name: 'Pobierz moją wersję z okna (.docx)' }).click();
+    const download = await downloadPromise;
+    const savedCopy = path.join(workspace, 'downloaded-r3.docx');
+    await download.saveAs(savedCopy);
+    expect(fs.statSync(savedCopy).size).toBeGreaterThan(1000);
+    await expect(page.getByText(/Okno nie ma wersji do pobrania/)).toHaveCount(0);
+
     // An explicit reopen asks first (the window's text would be lost) and then restores the session.
     let asked = '';
     page.once('dialog', (dialog) => { asked = dialog.message(); void dialog.accept(); });

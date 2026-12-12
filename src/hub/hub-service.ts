@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { assertWellFormedDocxXml } from './docx-validation';
+import { assertSafeDocxZipSize, assertWellFormedDocxXml } from './docx-validation';
 import { isCleanExportBlockedByChange } from '../core/types';
 import type {
   ApplyResult,
@@ -48,6 +48,7 @@ import {
 import {
   findXmlIllegalCharacter,
   validateInsertParagraph,
+  validateLawyerAuthorName,
   validateProposeComment,
   validateProposeEdit,
 } from '../core/anchor-validator';
@@ -248,6 +249,8 @@ export class LexDocxHubService {
   readonly realWorkspaceDir: string;
   defaultAuthor: string;
   private authorConfigured: boolean;
+  /** QA R3 P1: docs edited by the lawyer while unconfigured (under placeholder "Prawnik"), so remembering the real name adopts that alias instead of treating it as a foreign author. */
+  private readonly placeholderEditedDocs = new Set<string>();
   private readonly onRememberAuthor?: (author: string) => void;
   readonly engine: EngineKind;
   private sessions = new Map<string, EngineSession>();
@@ -342,8 +345,8 @@ export class LexDocxHubService {
     // LEX_AUTHOR / saved author was configured, internal pre-export edits use generic "Prawnik" and the first
     // export prompts for the lawyer's real name and remembers it.
     this.defaultAuthor = defaultAuthor.trim() || 'Prawnik';
-    const illegal = findXmlIllegalCharacter(this.defaultAuthor);
-    if (illegal) throw new Error(authorIllegalCharacterMessage(illegal));
+    const authorProblem = validateLawyerAuthorName(this.defaultAuthor);
+    if (authorProblem) throw new Error(authorProblem);
   }
 
   isAuthorConfigured(): boolean {
@@ -351,19 +354,46 @@ export class LexDocxHubService {
   }
 
   /**
-   * QA R2 P1-6 (variant A): remembers the lawyer name entered on the first export when the hub started without
-   * `--author`, `LEX_AUTHOR`, or a saved preference. Never overwrites an already-configured author (G7 invariant).
+   * QA R2 P1-6 (variant A) + QA R3 P1: remembers the lawyer name entered on the first export when the hub started
+   * without `--author`, `LEX_AUTHOR`, or a saved preference. Never overwrites an already-configured author (G7).
+   * Adopts the pre-export `"Prawnik"` placeholder as a confirmed alias on any document edited before naming, so the
+   * lawyer's own pre-export edits never flip into "changes of other authors".
    */
-  private rememberAuthorIfUnconfigured(author: string): boolean {
+  private async rememberAuthorIfUnconfigured(author: string, exportedDocId?: string): Promise<boolean> {
     if (this.authorConfigured) return false;
     const trimmed = author.trim();
-    if (!trimmed || isAssistantName(trimmed) || findXmlIllegalCharacter(trimmed)) return false;
+    if (!trimmed || isAssistantName(trimmed) || validateLawyerAuthorName(trimmed) !== null) return false;
+    const placeholder = this.defaultAuthor;
     this.defaultAuthor = trimmed;
     this.authorConfigured = true;
     try {
       this.onRememberAuthor?.(trimmed);
     } catch {
       // Non-fatal: the in-memory session still remembers the author.
+    }
+    if (placeholder !== trimmed) {
+      const affected = new Set(this.placeholderEditedDocs);
+      if (exportedDocId) affected.add(exportedDocId);
+      for (const docId of affected) {
+        const session = this.sessions.get(docId);
+        if (!session) continue;
+        const raw = await session.snapshot(trimmed);
+        const hasPlaceholder =
+          raw.trackedChanges.some((c) => c.author === placeholder) ||
+          raw.comments.some((c) => c.author === placeholder || c.replies.some((r) => r.author === placeholder));
+        if (!hasPlaceholder) continue;
+        const current = this.confirmedAliasesOf(docId);
+        if (!current.includes(placeholder)) {
+          this.confirmedAuthorAliases.set(docId, [...current, placeholder]);
+          this.persistSession(session);
+        }
+        this.exportInfoCache.delete(session);
+        const snapshot = await this.snapshotOf(session);
+        const audit = this.auditFor(docId, session.projection);
+        this.audits.set(docId, audit);
+        this.emitState(docId, session.projection, snapshot, audit);
+      }
+      this.placeholderEditedDocs.clear();
     }
     return true;
   }
@@ -692,6 +722,7 @@ export class LexDocxHubService {
     }
     const target = this.resolveSandboxPath(safeName, true);
     try {
+      await assertSafeDocxZipSize(buffer);
       await this.openSession(buffer, { docId: 'upload', fileName: safeName });
       await assertWellFormedDocxXml(buffer);
     } catch (error) {
@@ -1727,6 +1758,7 @@ export class LexDocxHubService {
       if (res.status === 'applied') {
         const blocked = await this.commitSession(session, []);
         if (blocked) res = { ...res, status: 'rejected', reason: blocked };
+        else if (!this.authorConfigured) this.placeholderEditedDocs.add(docId);
       }
       const snapshot = await this.snapshotOf(session);
       const audit = this.auditFor(docId, model);
@@ -2240,6 +2272,9 @@ export class LexDocxHubService {
     if (!trial && !this.authorConfigured && !explicitAuthor) {
       throw new Error('Podaj swoje imię i nazwisko prawnika przed eksportem (nie ustawiono --author ani LEX_AUTHOR).');
     }
+    if (!trial && !this.authorConfigured && explicitAuthor.toLowerCase() === 'prawnik') {
+      throw new Error('Wpisz swoje prawdziwe imię i nazwisko prawnika (zamiast ogólnej etykiety „Prawnik”).');
+    }
     const targetAuthor = explicitAuthor || this.defaultAuthor;
 
     // TC-12b: reuse a verified trial export prepared for the exact same revision, bytes, author, options and minute
@@ -2276,8 +2311,8 @@ export class LexDocxHubService {
     }
 
     if (isAssistantName(targetAuthor)) throw new Error(assistantExportNameMessage);
-    const illegalInAuthor = findXmlIllegalCharacter(targetAuthor);
-    if (illegalInAuthor) throw new Error(authorIllegalCharacterMessage(illegalInAuthor));
+    const authorProblem = validateLawyerAuthorName(targetAuthor);
+    if (authorProblem) throw new Error(authorProblem);
     {
       const own = this.ownAuthors(docId);
       const targetName = normaliseAuthorName(targetAuthor);
@@ -2624,7 +2659,7 @@ export class LexDocxHubService {
       writeFileAtomicSync(outputPath, buffer);
       const exportStamp = stampFile(outputPath);
       if (exportStamp) this.exportStamps.set(outputPath, exportStamp);
-      this.rememberAuthorIfUnconfigured(targetAuthor);
+      await this.rememberAuthorIfUnconfigured(targetAuthor, docId);
 
       const currentOriginalSha = this.sha256File(model.originalPath);
       const originalIntact = currentOriginalSha === model.originalSha256;
@@ -2953,7 +2988,7 @@ export class LexDocxHubService {
       }
 
       writeFileAtomicSync(outputPath, coreResult.bytes);
-      this.rememberAuthorIfUnconfigured(prepared.targetAuthor);
+      await this.rememberAuthorIfUnconfigured(prepared.targetAuthor, trimmedDocId);
 
       const currentOriginalSha = this.sha256File(model.originalPath);
       const originalIntact = currentOriginalSha === model.originalSha256;
@@ -4149,6 +4184,7 @@ export class LexDocxHubService {
         this.sessions.set(docId, session);
         return refuse(error instanceof Error ? error.message : String(error));
       }
+      if (!this.authorConfigured) this.placeholderEditedDocs.add(docId);
       this.savedFrom.set(docId, { revision: next.projection.docRevision, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
       this.appendLog(docId, {
         tool: 'editor_save',

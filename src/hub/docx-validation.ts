@@ -3,6 +3,76 @@ import { SaxesParser } from 'saxes';
 import { paragraphContainerViolations } from '../core/ooxml-structure';
 import { decodeXmlBytes } from '../core/xml-text';
 
+const MAX_ZIP_ENTRIES = 2000;
+const MAX_XML_ENTRY_UNCOMPRESSED_BYTES = 25 * 1024 * 1024; // 25 MB per XML/rels part
+const MAX_ANY_ENTRY_UNCOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB per binary/media part
+const MAX_TOTAL_UNCOMPRESSED_BYTES = 80 * 1024 * 1024; // 80 MB total archive
+
+/**
+ * QA R3 P1: defends against ZIP bombs (e.g. a 160 KB .docx expanding to 150 MB of XML spaces and spiking RSS >1.2 GB).
+ * Checks declared central-directory uncompressed sizes first (zero allocation), then verifies actual inflated bytes via
+ * streaming (aborting immediately if a spoofed header exceeds limits).
+ */
+export async function assertSafeDocxZipSize(buffer: Uint8Array): Promise<void> {
+  const zip = await JSZip.loadAsync(buffer);
+  const entries = Object.values(zip.files).filter((e) => !e.dir);
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`Plik .docx zawiera zbyt wiele wpisów w archiwum (${entries.length}, limit ${MAX_ZIP_ENTRIES}).`);
+  }
+
+  let declaredTotal = 0;
+  for (const entry of entries) {
+    const isXml = /\.(xml|rels)$/i.test(entry.name);
+    const entryLimit = isXml ? MAX_XML_ENTRY_UNCOMPRESSED_BYTES : MAX_ANY_ENTRY_UNCOMPRESSED_BYTES;
+    const rawData = (entry as unknown as { _data?: { uncompressedSize?: number } })._data;
+    const declared = typeof rawData?.uncompressedSize === 'number' && Number.isFinite(rawData.uncompressedSize) && rawData.uncompressedSize >= 0
+      ? rawData.uncompressedSize
+      : 0;
+    if (declared > entryLimit) {
+      throw new Error(`Część ${entry.name} przekracza dozwolony rozmiar po rozpakowaniu (limit ${Math.round(entryLimit / (1024 * 1024))} MB).`);
+    }
+    declaredTotal += declared;
+    if (declaredTotal > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new Error(`Plik .docx przekracza dozwolony łączny rozmiar po rozpakowaniu (limit ${Math.round(MAX_TOTAL_UNCOMPRESSED_BYTES / (1024 * 1024))} MB).`);
+    }
+  }
+
+  let actualTotal = 0;
+  for (const entry of entries) {
+    const isXml = /\.(xml|rels)$/i.test(entry.name);
+    const entryLimit = isXml ? MAX_XML_ENTRY_UNCOMPRESSED_BYTES : MAX_ANY_ENTRY_UNCOMPRESSED_BYTES;
+    await new Promise<void>((resolve, reject) => {
+      const stream = entry.nodeStream('nodebuffer');
+      let entryBytes = 0;
+      let done = false;
+      const fail = (err: Error) => {
+        if (done) return;
+        done = true;
+        const destroyable = stream as NodeJS.ReadableStream & { destroy?: () => void };
+        if (typeof destroyable.destroy === 'function') destroyable.destroy();
+        else stream.pause();
+        reject(err);
+      };
+      stream.on('data', (chunk: Buffer) => {
+        entryBytes += chunk.length;
+        actualTotal += chunk.length;
+        if (entryBytes > entryLimit) {
+          fail(new Error(`Część ${entry.name} przekracza dozwolony rozmiar po rozpakowaniu (limit ${Math.round(entryLimit / (1024 * 1024))} MB).`));
+        } else if (actualTotal > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+          fail(new Error(`Plik .docx przekracza dozwolony łączny rozmiar po rozpakowaniu (limit ${Math.round(MAX_TOTAL_UNCOMPRESSED_BYTES / (1024 * 1024))} MB).`));
+        }
+      });
+      stream.on('error', (err: Error) => fail(err));
+      stream.on('end', () => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      });
+    });
+  }
+}
+
 export async function assertWellFormedDocxXml(buffer: Uint8Array, baseline?: Uint8Array): Promise<void> {
   const zip = await JSZip.loadAsync(buffer);
   const base = baseline ? await JSZip.loadAsync(baseline).catch(() => undefined) : undefined;

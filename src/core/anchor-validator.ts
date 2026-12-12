@@ -68,6 +68,32 @@ export function bidiControlCharacterMessage(field: string, code: string): string
   return `nie zastosowano: pole ${field} zawiera ukryty znak sterujący kierunkiem tekstu (${code}), który może odwrócić lub ukryć kolejność czytania tekstu (ryzyko Trojan-Source). Usuń ten znak z tekstu.`;
 }
 
+export const MAX_LAWYER_AUTHOR_LENGTH = 200;
+
+/**
+ * QA R3 P1: validates a lawyer author name before writing to w:author or remembering in author.json.
+ * Rejects newlines, overly long strings, XML-illegal characters, and Trojan-Source bidi control chars.
+ */
+export function validateLawyerAuthorName(author: string): string | null {
+  const trimmed = author.trim();
+  if (!trimmed) return 'Podaj swoje imię i nazwisko prawnika.';
+  if (/[\r\n]/.test(trimmed)) {
+    return 'Nazwisko autora nie może zawierać znaku nowej linii.';
+  }
+  if (trimmed.length > MAX_LAWYER_AUTHOR_LENGTH) {
+    return `Nazwisko autora jest za długie (maksymalnie ${MAX_LAWYER_AUTHOR_LENGTH} znaków).`;
+  }
+  const illegal = findXmlIllegalCharacter(trimmed);
+  if (illegal) {
+    return `Nazwisko autora zawiera znak niedozwolony w XML (${illegal}), którego Word nie zapisze.`;
+  }
+  const bidi = findBidiControlCharacter(trimmed);
+  if (bidi) {
+    return `Nazwisko autora zawiera ukryty znak sterujący kierunkiem tekstu (${bidi}), który może odwrócić kolejność czytania (ryzyko Trojan-Source). Usuń ten znak.`;
+  }
+  return null;
+}
+
 /** True when `[rangeStart, rangeEnd)` in `getNormalizedParagraphText(paragraph)` overlaps any hidden text segment. */
 export function rangeOverlapsHiddenSegment(
   paragraph: ParagraphBlock,
@@ -346,6 +372,8 @@ export function validateProposeEdit(
   if (!input.reason || !input.reason.trim()) {
     return { ok: false, reason: 'nie zastosowano: wymagane uzasadnienie zmiany (reason)' };
   }
+  const bidiInReason = findBidiControlCharacter(input.reason);
+  if (bidiInReason) return { ok: false, reason: bidiControlCharacterMessage('reason', bidiInReason) };
 
   const found = findParagraphByAnchor(model.blocks, input.anchorId);
   if (!found) {
@@ -432,6 +460,10 @@ export function validateProposeEdit(
   const legalBasis = Array.isArray(input.legalBasis)
     ? input.legalBasis.map((s) => s.trim()).filter(Boolean)
     : [];
+  for (const basis of legalBasis) {
+    const bidiInBasis = findBidiControlCharacter(basis);
+    if (bidiInBasis) return { ok: false, reason: bidiControlCharacterMessage('legalBasis', bidiInBasis) };
+  }
 
   const citationPool = [input.newText, input.reason, ...legalBasis].join(' ');
   const detectedCitations = detectLegalCitations(citationPool);
@@ -498,6 +530,8 @@ export function validateInsertParagraph(
   if (!input.reason || !input.reason.trim()) {
     return { ok: false, reason: 'nie zastosowano: wymagane uzasadnienie nowej klauzuli (reason)' };
   }
+  const bidiInReason = findBidiControlCharacter(input.reason);
+  if (bidiInReason) return { ok: false, reason: bidiControlCharacterMessage('reason', bidiInReason) };
 
   const style: ParagraphStyle = input.style ?? 'Normal';
   if (!VALID_STYLES.has(style)) {
@@ -507,6 +541,10 @@ export function validateInsertParagraph(
   const legalBasis = Array.isArray(input.legalBasis)
     ? input.legalBasis.map((s) => s.trim()).filter(Boolean)
     : [];
+  for (const basis of legalBasis) {
+    const bidiInBasis = findBidiControlCharacter(basis);
+    if (bidiInBasis) return { ok: false, reason: bidiControlCharacterMessage('legalBasis', bidiInBasis) };
+  }
 
   const citationPool = [input.text, input.reason, ...legalBasis].join(' ');
   const detectedCitations = detectLegalCitations(citationPool);
@@ -609,6 +647,10 @@ export function validateProposeComment(
   const legalBasis = Array.isArray(input.legalBasis)
     ? input.legalBasis.map((s) => s.trim()).filter(Boolean)
     : [];
+  for (const basis of legalBasis) {
+    const bidiInBasis = findBidiControlCharacter(basis);
+    if (bidiInBasis) return { ok: false, reason: bidiControlCharacterMessage('legalBasis', bidiInBasis) };
+  }
   const detectedCitations = detectLegalCitations([input.body, ...legalBasis].join(' '));
   const verifications = mergeVerifications(input.verifications, detectedCitations, legalBasis);
   const needsVerification = hasOpenVerificationFlag(verifications);

@@ -188,7 +188,13 @@ function TopBarImpl({
         label: 'Brak sesji w Hubie',
       }
     : !isRedlinePreview && folioSync
-      ? describeSyncState(folioSync)
+      ? (!wsConnected && folioSync.status === 'saved' && !folioSync.holding && !folioSync.installing && !folioSync.switching
+          ? {
+              calmSaved: false,
+              dotClass: 'bg-check-dot',
+              label: 'Brak połączenia z Hubem…',
+            }
+          : describeSyncState(folioSync))
       : null;
   const syncTooltip = !isRedlinePreview && hubSessionLost
     ? 'Hub TropWord został zrestartowany i nie ma otwartej sesji tego dokumentu.'

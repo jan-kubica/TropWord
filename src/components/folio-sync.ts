@@ -195,8 +195,12 @@ export class FolioSync {
     private readonly dirtyParagraphs: DirtyParagraphs = docxDirtyParagraphs,
     private readonly foreignParts: ForeignParts = docxForeignPartChanges,
     /** R3n: the window's author; the comments of this author may change in the window, those of others may not. */
-    private readonly lawyer?: string,
+    private lawyer?: string,
   ) {}
+
+  setLawyer(author: string): void {
+    this.lawyer = author;
+  }
 
   private publish(): void {
     this.onView({ status: this.status, conflict: this.conflict ?? this.refusal, revision: this.revision, holding: this.holding });

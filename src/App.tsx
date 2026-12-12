@@ -353,6 +353,14 @@ export default function App() {
     const session = info.active;
     const knownEpoch = docStateGateRef.current?.peek()?.hubEpoch;
     const restarted = Boolean(info.hubEpoch && knownEpoch && info.hubEpoch !== knownEpoch);
+    if (restarted || !session) {
+      const freshBoot = await hubClient.refreshSessionInfo();
+      if (shownDocId.current !== docId) return;
+      if (freshBoot) {
+        setDefaultAuthor(freshBoot.author || '');
+        setAuthorConfigured(freshBoot.authorConfigured ?? Boolean(freshBoot.author?.trim()));
+      }
+    }
     const view = ui === 'folio' ? folioRef.current : null;
     const hasWindowEdits = view?.hasUnsavedWindowEdits() ?? false;
     const shown = model && model.docId === docId ? model : null;
@@ -409,7 +417,7 @@ export default function App() {
     a.href = url;
     a.download = 'moja-wersja-z-okna.docx';
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
   };
 
   // Bootstrap secure Hub session + WebSocket live sync

@@ -27,8 +27,11 @@ export function validateNewDocumentFileName(raw: string): string | null {
   if (/[\\/]/.test(trimmed)) {
     return 'Nazwa nowego dokumentu nie może zawierać ścieżek ani znaków „/” lub „\\”. Wpisz samą nazwę pliku.';
   }
+  if (/[\u202A-\u202E\u2066-\u2069]/.test(trimmed)) {
+    return 'Nazwa nowego dokumentu zawiera ukryty znak sterujący kierunkiem tekstu (bidi). Usuń go z nazwy pliku.';
+  }
   // eslint-disable-next-line no-control-regex
-  if (/[<>:"|?*\x00-\x1f\u202A-\u202E\u2066-\u2069]/.test(trimmed)) {
+  if (/[<>:"|?*\x00-\x1f]/.test(trimmed)) {
     return 'Nazwa nowego dokumentu zawiera niedozwolone znaki (< > : " | ? *). Użyj liter, cyfr, spacji, myślnika lub podkreślenia.';
   }
   const stem = trimmed.replace(/\.docx$/i, '').replace(/[. ]+$/g, '');
@@ -135,6 +138,7 @@ export function NewDocumentModal({
               disabled={busy}
               onChange={(e) => {
                 setFileNameTouched(true);
+                setError(null);
                 setFileName(e.target.value);
               }}
               placeholder="Nowa_umowa_B2B.docx"

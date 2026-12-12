@@ -183,7 +183,7 @@ function flattenParagraphs(blocks: DocumentBlock[]): FlatParagraphEntry[] {
 export function detectLegalCitations(text: string): string[] {
   if (!text) return [];
   const patterns: RegExp[] = [
-    /\bart\.?\s*\d+[a-z]?(?:\s*§\s*\d+[a-z]?)?(?:\s*ust\.?\s*\d+)?(?:\s*pkt\s*\d+)?(?:\s*lit\.?\s*[a-z]\)?)?\s+(?:k\.c\.|k\.p\.c\.|k\.s\.h\.|k\.p\.|k\.k\.|k\.p\.a\.|p\.z\.p\.|u\.p\.a\.p\.p\.|RODO|Kodeksu\s+\p{L}+(?:\s+\p{L}+)?)/giu,
+    /\bart\.?\s*\d+[a-z]?(?:\s*§\s*\d+[a-z]?)?(?:\s*ust\.?\s*\d+)?(?:\s*pkt\s*\d+)?(?:\s*lit\.?\s*[a-z]\)?)?\s+(?:k\.c\.|k\.p\.c\.|k\.s\.h\.|k\.p\.|k\.k\.|k\.p\.a\.|p\.z\.p\.|u\.p\.a\.p\.p\.|RODO|Kodeksu\s+(?:postępowania\s+(?:cywilnego|karnego|administracyjnego)|spółek\s+handlowych|karnego\s+(?:skarbowego|wykonawczego)|rodzinnego\s+i\s+opiekuńczego|cywilnego|karnego|pracy|wykroczeń|wyborczego|morskiego))/giu,
     /\b(?:motyw|motywu)\s+\d+\s+RODO/giu,
     /\bustaw[aąey]\s+z\s+dnia\s+\d{1,2}\s+\p{L}+\s+\d{4}\s*r\.?(?:\s+o\s+[\p{L}\s-]{3,60})?/giu,
     /\bDz\.?\s*U\.?\s+z\s+\d{4}\s*r\.?\s*(?:poz\.?\s*\d+|Nr\s+\d+)/giu,
@@ -377,13 +377,15 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
   >();
 
   const defPatterns: RegExp[] = [
-    /(?:zwan\p{L}{0,4}\s+dalej|dalej\s+(?:jako:?\s*)?)\s*[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]/gu,
-    /\(\s*(?:dalej:?\s*)?[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s*\)/gu,
-    /[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s*(?:[–—-]\s*)?(?:oznacza|należy\s+rozumieć|rozumie\s+się|Strony\s+rozumieją|stanowi)/gu,
+    // QA R3 P0: bounded non-overlapping whitespace (\s{1,4}) prevents quadratic backtracking on "dalej" + 60k spaces.
+    /(?:zwan\p{L}{0,4}\s{1,4}dalej|dalej(?:\s{1,4}jako:?)?)\s{1,4}[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]/gu,
+    /\(\s{0,4}(?:dalej:?\s{0,4})?[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s{0,4}\)/gu,
+    /[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s{0,4}(?:[–—-]\s{0,4})?(?:oznacza|należy\s{1,4}rozumieć|rozumie\s{1,4}się|Strony\s{1,4}rozumieją|stanowi)/gu,
   ];
 
   for (const entry of entries) {
     for (const rx of defPatterns) {
+      rx.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = rx.exec(entry.text)) !== null) {
         const term = m[1].trim();
@@ -405,6 +407,25 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
     }
   }
 
+  // QA R3 P1: index defined terms by first-word stem once so counting & mid-sentence lookup stay O(totalChars),
+  // never O(entries × definedTerms) (3 000 unique definitions used to take >10 s).
+  type DefEntry = { term: string; stem: string; anchorId: string; locationLabel: string; count: number };
+  const defsByFirstStem = new Map<string, DefEntry[]>();
+  const definedFirstStems = new Set<string>();
+  const definedTermsLower = new Set<string>();
+  for (const def of definedTerms.values()) {
+    const firstStem = def.stem.split(/\s+/)[0] ?? '';
+    definedTermsLower.add(def.term.toLowerCase());
+    if (firstStem) {
+      definedFirstStems.add(firstStem);
+      if (firstStem.length >= 4) {
+        const bucket = defsByFirstStem.get(firstStem);
+        if (bucket) bucket.push(def);
+        else defsByFirstStem.set(firstStem, [def]);
+      }
+    }
+  }
+
   const midSentenceUsages = new Map<
     string,
     { term: string; anchorId: string; locationLabel: string; excerpt: string }
@@ -415,23 +436,28 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
     Array<{ variant: string; anchorId: string; locationLabel: string; excerpt: string }>
   >();
 
+  const variantMatchers = VARIANT_GROUPS.map((vg) => ({
+    label: vg.label,
+    variants: vg.group.map((variant) => {
+      const stem = normalizePolishStem(variant);
+      return { variant, re: new RegExp(`\\b${variant[0]}${stem.slice(1)}\\p{L}*`, 'gu') };
+    }),
+  }));
+
   for (const entry of entries) {
-    for (const def of definedTerms.values()) {
-      const firstStem = def.term.split(/\s+/)[0];
-      const stemRoot = normalizePolishStem(firstStem);
-      if (stemRoot.length >= 4) {
-        const re = new RegExp(`\\b${stemRoot}\\p{L}*`, 'giu');
-        const matches = entry.text.match(re);
-        if (matches) {
-          def.count += matches.length;
+    if (defsByFirstStem.size > 0) {
+      for (const wordMatch of entry.text.matchAll(/\p{L}{4,}/gu)) {
+        const stem = normalizePolishStem(wordMatch[0]);
+        const defs = defsByFirstStem.get(stem);
+        if (defs) {
+          for (const def of defs) def.count += 1;
         }
       }
     }
 
-    for (const vg of VARIANT_GROUPS) {
-      for (const variant of vg.group) {
-        const stem = normalizePolishStem(variant);
-        const re = new RegExp(`\\b${variant[0]}${stem.slice(1)}\\p{L}*`, 'gu');
+    for (const vg of variantMatchers) {
+      for (const { variant, re } of vg.variants) {
+        re.lastIndex = 0;
         if (re.test(entry.text)) {
           const list = allVariantMatches.get(vg.label) ?? [];
           if (!list.some((item) => item.variant === variant)) {
@@ -451,11 +477,14 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
       continue;
     }
 
-    const sentences = entry.text.split(/(?<=[.!?;:])\s+/);
-    for (const sentence of sentences) {
-      const masked = maskCompanyNames(
-        sentence.replace(/[„"«][^”"»]{1,60}[”"»]/g, (m) => ' '.repeat(m.length))
-      );
+    // Mask company names before splitting into sentences so "Alfa Sp. z o.o." is not split at "Sp. ".
+    const maskedParagraph = maskCompanyNames(entry.text);
+    const sentences = maskedParagraph.split(/(?<=[.!?;:])\s+/);
+    const rawSentences = entry.text.split(/(?<=[.!?;:])\s+/);
+    for (let sIdx = 0; sIdx < sentences.length; sIdx += 1) {
+      const sentence = sentences[sIdx]!;
+      const rawSentence = rawSentences[sIdx] ?? sentence;
+      const masked = sentence.replace(/[„"«][^”"»]{1,60}[”"»]/g, (m) => ' '.repeat(m.length));
 
       const phraseRx =
         /(?<=[\s(,–—-])([A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,}(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,})?)(?=[\s.,;:)!?–—-]|$)/gu;
@@ -480,14 +509,10 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
         if (words.length === 2) {
           const w0Known =
             IGNORED_CAPITALIZED_TERMS.has(words[0]) ||
-            Array.from(definedTerms.values()).some(
-              (def) => def.stem.split(/\s+/)[0] === normalizePolishStem(words[0])
-            );
+            definedFirstStems.has(normalizePolishStem(words[0]));
           const w1Known =
             IGNORED_CAPITALIZED_TERMS.has(words[1]) ||
-            Array.from(definedTerms.values()).some(
-              (def) => def.stem.split(/\s+/)[0] === normalizePolishStem(words[1])
-            );
+            definedFirstStems.has(normalizePolishStem(words[1]));
           if (w0Known && w1Known) continue;
           if (w0Known && !w1Known) candidate = words[1];
           else if (!w0Known && w1Known) candidate = words[0];
@@ -498,12 +523,9 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
         if (IGNORED_CAPITALIZED_TERMS.has(candidate)) continue;
 
         const candStems = finalWords.map(normalizePolishStem);
-        const isDefined = Array.from(definedTerms.values()).some((def) => {
-          const defWords = def.stem.split(/\s+/);
-          return (
-            defWords[0] === candStems[0] || def.term.toLowerCase() === candidate.toLowerCase()
-          );
-        });
+        const isDefined =
+          definedFirstStems.has(candStems[0] ?? '') ||
+          definedTermsLower.has(candidate.toLowerCase());
 
         if (!isDefined) {
           const key = candStems.join(' ');
@@ -512,7 +534,7 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
               term: candidate,
               anchorId: entry.anchorId,
               locationLabel: entry.locationLabel,
-              excerpt: sentence
+              excerpt: rawSentence
                 .slice(Math.max(0, m.index - 35), m.index + candidate.length + 45)
                 .trim(),
             });
@@ -1061,8 +1083,8 @@ function auditConfusablePairs(entries: FlatParagraphEntry[]): LegalAuditFinding[
     { role: PartyRoleDef; anchorId: string; locationLabel: string; count: number }
   >();
   const roleDefPatterns: RegExp[] = [
-    /(?:zwan\p{L}{0,4}\s+dalej|dalej\s+(?:jako:?\s*)?)\s*[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,40})[”"»]/gu,
-    /\(\s*(?:dalej:?\s*)?[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,40})[”"»]\s*\)/gu,
+    /(?:zwan\p{L}{0,4}\s{1,4}dalej|dalej(?:\s{1,4}jako:?)?)\s{1,4}[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,40})[”"»]/gu,
+    /\(\s{0,4}(?:dalej:?\s{0,4})?[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,40})[”"»]\s{0,4}\)/gu,
   ];
 
   for (const entry of entries) {

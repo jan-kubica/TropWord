@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { assistantExportNameMessage, isAssistantName } from '../core/author-name';
 import { buildInitialVerifications, isVerificationOpen } from '../core/legal-audit';
+import { validateLawyerAuthorName } from '../core/anchor-validator';
 import { polishCount } from '../core/polish';
 import { exportOptionsWithConfirmation, flagConfirmationStillHolds, flaggedChangeIds, flaggedFingerprints, threadSelection, type FlagConfirmation } from '../core/export-gate';
 import { isChangeActionAvailable, isCleanExportBlockedByChange, type AuthorAliasWarning, type CitationKind, type CommentThread, type ExportMode, type ExportOptions, type ExportPdfOptions, type ExportPdfResult, type ExportResult, type PdfMissingFont, type PdfWarningConfirmation, type TrackedChangeSummary } from '../core/types';
@@ -289,9 +290,16 @@ export function ExportClientModal({
 
   const openCitationTypes = openVerificationFlags > 0 ? describeOpenCitationTypes(trackedChanges, comments) : '';
   const assistantName = isAssistantName(trimmedAuthor);
+  const authorValidationError =
+    trimmedAuthor.length > 0 && !assistantName
+      ? (!effectiveAuthorConfigured && trimmedAuthor.toLowerCase() === 'prawnik'
+          ? 'Wpisz swoje prawdziwe imię i nazwisko prawnika (zamiast ogólnej etykiety „Prawnik”).'
+          : validateLawyerAuthorName(trimmedAuthor))
+      : null;
   const canProceed =
     trimmedAuthor.length > 0 &&
     !assistantName &&
+    !authorValidationError &&
     (openVerificationFlags === 0 || confirmedFlags) &&
     !isCleanHardBlocked &&
     !exportBlockers?.length &&
@@ -494,10 +502,11 @@ export function ExportClientModal({
               />
               {!effectiveAuthorConfigured && trimmedAuthor.length === 0 ? (
                 <p data-testid="export-author-required-hint" className="text-label text-check">
-                  Nie ustawiono nazwiska prawnika (--author). Wpisz swoje imię i nazwisko — TropWord zapamięta je do kolejnych eksportów.
+                  Nie ustawiono jeszcze nazwiska prawnika. Wpisz swoje imię i nazwisko — TropWord zapamięta je do kolejnych eksportów.
                 </p>
               ) : null}
               {assistantName ? <p className="text-label text-danger">{assistantExportNameMessage}</p> : null}
+              {authorValidationError ? <p role="alert" className="text-label text-danger">{authorValidationError}</p> : null}
             </div>
 
             {/* 2 Export Modes */}
