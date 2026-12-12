@@ -62,17 +62,17 @@ function paragraphStyles(xml: string): Array<{ style: string; text: string }> {
   return out;
 }
 
-function setupHub(t: TestContext) {
+function setupHub(t: TestContext, engine?: 'folio' | 'ooxml') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-krok2-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const hub = new LexDocxHubService(dir, LAWYER);
+  const hub = new LexDocxHubService(dir, LAWYER, engine);
   t.after(() => hub.close());
   return { dir, hub };
 }
 
 for (const mode of ['review', 'draft'] as const) {
   test(`QA R2 ListParagraph on umowa-lo (${mode}): middle and tail chain Heading1 -> ListParagraph -> Normal`, async (t) => {
-    const { dir, hub } = setupHub(t);
+    const { dir, hub } = setupHub(t, 'folio');
     fs.copyFileSync(FIXTURE, path.join(dir, 'umowa-lo.docx'));
     const opened = await hub.openDocument('umowa-lo.docx', mode);
 
@@ -108,8 +108,10 @@ for (const mode of ['review', 'draft'] as const) {
     const workingBytes = new Uint8Array(fs.readFileSync(path.join(dir, 'umowa-lo.asystent.docx')));
     await assertWellFormedDocxXml(workingBytes);
     const zip = await JSZip.loadAsync(workingBytes);
-    const stylesXml = await zip.file('word/styles.xml')!.async('string');
-    assert.match(stylesXml, /w:styleId="ListParagraph"/);
+    if (hub.engine === 'folio') {
+      const stylesXml = await zip.file('word/styles.xml')!.async('string');
+      assert.match(stylesXml, /w:styleId="ListParagraph"/);
+    }
     const docXml = await zip.file('word/document.xml')!.async('string');
     const paras = paragraphStyles(docXml);
     const midP = paras.find((p) => p.text.includes('Punkt listy w środku.'));

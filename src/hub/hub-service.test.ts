@@ -175,7 +175,7 @@ test('F3b export rejects every mode outside the two exact values', async (t) => 
 testOnOoxml('F5 checkpoint and client export refuse malformed XML and relationship parts before writing', async (t) => {
   const dir = makeTempWorkspace();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const hub = new LexDocxHubService(dir, undefined, pinnedEngine());
+  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski', pinnedEngine());
   await hub.ensureSampleContracts();
   const original = 'Umowa_wspolpracy_IT_2026.docx';
   for (const [part, xml] of [
@@ -226,7 +226,7 @@ test('F6 remaps assistant metadata in custom properties, glossary and comment in
 test('F6 keeps encoded XML and binary Asystent that were already in the opened original', async (t) => {
   const dir = makeTempWorkspace();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const hub = new LexDocxHubService(dir, undefined, pinnedEngine());
+  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski', pinnedEngine());
   await hub.ensureSampleContracts();
   const file = 'Umowa_wspolpracy_IT_2026.docx';
   const zip = await JSZip.loadAsync(fs.readFileSync(path.join(dir, file)));
@@ -253,7 +253,7 @@ test('F17 client export preserves original contract text naming models and an as
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const clause = 'GPT-4, claude-3 i Asystent prawny';
   await writeSyntheticDocument(dir, 'Test.docx', `<w:p><w:r><w:t>${clause}</w:t></w:r></w:p>`);
-  const hub = new LexDocxHubService(dir, undefined, pinnedEngine());
+  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski', pinnedEngine());
   const { docId } = await hub.openDocument('Test.docx');
   const output = await hub.exportForClient(docId, 'redline');
   assert.equal(output.outputFileName, 'Test.klient.docx');
@@ -970,7 +970,7 @@ testOnOoxml('F19b keeps an accepted inserted control and blocks deletion or move
     'word/endnotes.xml': `<w:endnotes ${f19Namespace}><w:endnote w:id="4">${control('MoveTo', 4, keep)}</w:endnote></w:endnotes>`,
     'word/footer1.xml': `<w:ftr ${f19Namespace}>${control('Del', 5, keep)}</w:ftr>`,
   });
-  const hub = new LexDocxHubService(dir, undefined, pinnedEngine());
+  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski', pinnedEngine());
   const { docId, model, snapshot } = await hub.openDocument('Test.docx');
   const changes = new Map(snapshot.trackedChanges.map((item) => [item.partName, item]));
   assert.equal(changes.size, 5);
