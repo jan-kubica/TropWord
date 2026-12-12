@@ -13,7 +13,6 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { verificationFlagDescription } from '../core/legal-audit';
-import { openInBrowser } from '../hub/open-browser';
 import {
   createHubToolCaller,
   formatMcpToolResult,
@@ -24,11 +23,15 @@ import { parseMcpArgs, requestLaunchUrl, resolveHub, type McpOptions } from './h
 let options: McpOptions;
 let callHubTool: (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
+/**
+ * `--print-url` only prints the one-time URL. It never opens a browser: the browser would exchange the
+ * single-use token at once, leaving the printed URL dead (and would open an unwanted tab). `--no-open`
+ * is still accepted and is a no-op here.
+ */
 async function printUrl() {
   const hub = await resolveHub(options);
   const url = await requestLaunchUrl(hub);
   console.log(url);
-  if (!options.noOpen) openInBrowser(url);
 }
 
 async function main() {

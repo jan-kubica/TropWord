@@ -20,17 +20,18 @@ export interface LegalVerifier {
   verifyCitations(citations: string[]): Promise<CitationVerification[]>;
 }
 
+const COURT_SIGNATURE_SOURCE =
+  '[IVX]{1,4}\\s+(?:CSK|CNPP|CZP|ACa|ACz|PK|UK|KK|K|C|GC|AGa|FPS|OPS|NPS|GPS|FPK|OPK|FSK|OSK|GSK|FZ|OZ|GZ|FW|OW|GW|SAB\\/[A-Z][a-z]{1,3}|SA\\/[A-Z][a-z]{1,3}|SA)\\s+\\d+\\/\\d{2,4}';
+
 export function classifyCitationKind(citationText: string): CitationKind {
-  if (/\b(?:Rozporządzeni[aeu]\s*\(?(?:UE|WE)|Dyrektyw|TSUE|EUR-Lex)/i.test(citationText)) {
+  if (/\b(?:Rozporządzeni[aeu]\s*\(?(?:UE|WE)|Dyrektyw|TSUE|EUR-Lex|RODO|GDPR)/i.test(citationText)) {
     return 'eu';
   }
   if (/\b(?:interpretacj|DKIS|KIS|011\d-KD)/i.test(citationText)) {
     return 'interpretation';
   }
   if (
-    /\b(?:sygn\.?\s*akt|[IVX]{1,4}\s+(?:CSK|CNPP|CZP|ACa|ACz|PK|UK|GSK|FSK|OSK|KK|K|C|GC|AGa)\s+\d+\/\d{2,4})\b/u.test(
-      citationText
-    )
+    new RegExp(`\\b(?:sygn\\.?\\s*akt|${COURT_SIGNATURE_SOURCE})`, 'u').test(citationText)
   ) {
     return 'ruling';
   }
@@ -116,11 +117,34 @@ interface FlatParagraphEntry {
   paragraph: ParagraphBlock;
 }
 
+const SPACING_INLINE_ELEMENT_RE = /^w:(?:tab|br|cr|footnoteReference|endnoteReference)$/;
+
+/**
+ * Visible paragraph text. Opaque inline elements that visually separate words (tab, line break,
+ * footnote/endnote marks) carry no text of their own, so a single space is inserted when they
+ * would otherwise glue two words together ("karę" + tab + "w wysokości" → "karęw wysokości").
+ */
 function getVisibleText(paragraph: ParagraphBlock): string {
-  return paragraph.segments
-    .filter((s) => s.type !== 'del')
-    .map((s) => s.text)
-    .join('');
+  const parts: string[] = [];
+  let pendingSeparator = false;
+  for (const segment of paragraph.segments) {
+    if (segment.type === 'del') continue;
+    if (!segment.text) {
+      if (segment.inlineElementName && SPACING_INLINE_ELEMENT_RE.test(segment.inlineElementName)) {
+        pendingSeparator = true;
+      }
+      continue;
+    }
+    if (pendingSeparator) {
+      const previous = parts.length ? parts[parts.length - 1] : '';
+      if (previous && !/\s$/u.test(previous) && !/^[\s.,;:!?)\]”"»]/u.test(segment.text)) {
+        parts.push(' ');
+      }
+      pendingSeparator = false;
+    }
+    parts.push(segment.text);
+  }
+  return parts.join('');
 }
 
 function flattenParagraphs(blocks: DocumentBlock[]): FlatParagraphEntry[] {
@@ -159,10 +183,14 @@ function flattenParagraphs(blocks: DocumentBlock[]): FlatParagraphEntry[] {
 export function detectLegalCitations(text: string): string[] {
   if (!text) return [];
   const patterns: RegExp[] = [
-    /\bart\.?\s*\d+[a-z]?(?:\s*§\s*\d+[a-z]?)?(?:\s*ust\.?\s*\d+)?(?:\s*pkt\s*\d+)?\s+(?:k\.c\.|k\.p\.c\.|k\.s\.h\.|k\.p\.|k\.k\.|k\.p\.a\.|p\.z\.p\.|u\.p\.a\.p\.p\.|RODO|Kodeksu\s+\p{L}+(?:\s+\p{L}+)?)/giu,
+    /\bart\.?\s*\d+[a-z]?(?:\s*§\s*\d+[a-z]?)?(?:\s*ust\.?\s*\d+)?(?:\s*pkt\s*\d+)?(?:\s*lit\.?\s*[a-z]\)?)?\s+(?:k\.c\.|k\.p\.c\.|k\.s\.h\.|k\.p\.|k\.k\.|k\.p\.a\.|p\.z\.p\.|u\.p\.a\.p\.p\.|RODO|Kodeksu\s+\p{L}+(?:\s+\p{L}+)?)/giu,
+    /\b(?:motyw|motywu)\s+\d+\s+RODO/giu,
     /\bustaw[aąey]\s+z\s+dnia\s+\d{1,2}\s+\p{L}+\s+\d{4}\s*r\.?(?:\s+o\s+[\p{L}\s-]{3,60})?/giu,
     /\bDz\.?\s*U\.?\s+z\s+\d{4}\s*r\.?\s*(?:poz\.?\s*\d+|Nr\s+\d+)/giu,
-    /\b(?:sygn\.?\s*akt\s+)?(?:[IVX]{1,4}\s+(?:CSK|CNPP|CZP|ACa|ACz|PK|UK|GSK|FSK|OSK|KK|K|C|GC|AGa)\s+\d+\/\d{2,4})\b/gu,
+    new RegExp(
+      `\\b(?:(?:uchwał\\p{L}{1,4}|wyrok\\p{L}{0,3}|postanowieni\\p{L}{1,3})\\s+(?:NSA|WSA(?:\\s+w\\s+\\p{Lu}\\p{L}{2,20})?|SN|TK)\\s+(?:z\\s+dnia|z)\\s+\\d{1,2}\\s+\\p{L}{3,12}\\s+\\d{4}\\s{0,2}r\\.?,?\\s{0,2})?(?:sygn\\.?\\s*akt\\s+)?${COURT_SIGNATURE_SOURCE}\\b`,
+      'gu'
+    ),
     /\bRozporządzeni[aeu]\s*\(?(?:UE|WE)\)?\s*\d{4}\/\d+/giu,
   ];
 
@@ -287,10 +315,57 @@ const VARIANT_GROUPS: Array<{ canonical: string; group: string[]; label: string 
 function normalizePolishStem(word: string): string {
   const clean = word.trim().toLowerCase();
   if (clean.length <= 4) return clean;
+  // Participial roles ("Zamawiający", "Zamawiającego", "Zamawiającą") collapse to one stem...
+  const participle = clean.replace(/jąc(?:ego|emu|ych|ymi|ym|ą|y|a|e)$/u, 'ją');
+  if (participle !== clean) return participle;
+  // ...while nouns ("Wykonawca", "Wykonawcą", "Wykonawcy") must keep the stem-final "c".
   return clean.replace(
-    /(cego|cemu|cych|cymi|cym|cy|cą|ego|emu|ych|ymi|ach|ami|ów|om|em|ie|iu|ia|ią|ę|ą|y|i|a|u|e)$/u,
+    /(ego|emu|ych|ymi|ach|ami|ów|om|em|ie|iu|ia|ią|ę|ą|y|i|a|u|e)$/u,
     ''
   );
+}
+
+
+const LEGAL_FORM_ANCHOR_RE = /S\.A\.|Sp\.\s{0,3}z\s{0,3}o\.o\.|sp\.\s{0,3}j\.|sp\.\s{0,3}k\./gu;
+const COMPANY_TOKEN_CHAR_RE = /[\p{L}0-9-]/u;
+const MAX_COMPANY_TOKEN_LENGTH = 60;
+const MAX_COMPANY_TOKENS = 4;
+
+/**
+ * Blanks out company names that precede a legal form (S.A., Sp. z o.o., sp. j., sp. k.).
+ * Linear: scans backwards from each legal-form anchor over at most 4 capitalised tokens,
+ * instead of a forward regex with nested quantifiers (quadratic backtracking on long letter runs).
+ */
+function maskCompanyNames(text: string): string {
+  if (!text) return text;
+  let out: string[] | null = null;
+  for (const anchor of text.matchAll(LEGAL_FORM_ANCHOR_RE)) {
+    let pos = anchor.index ?? 0;
+    let start = -1;
+    for (let tokens = 0; tokens < MAX_COMPANY_TOKENS; tokens += 1) {
+      let ws = pos;
+      while (ws > 0 && /\s/u.test(text[ws - 1])) ws -= 1;
+      if (ws === pos) break; // tokens must be separated from what follows by whitespace
+      let tokenStart = ws;
+      while (
+        tokenStart > 0 &&
+        ws - tokenStart < MAX_COMPANY_TOKEN_LENGTH &&
+        COMPANY_TOKEN_CHAR_RE.test(text[tokenStart - 1])
+      ) {
+        tokenStart -= 1;
+      }
+      if (tokenStart === ws || ws - tokenStart < 2) break;
+      if (tokenStart > 0 && COMPANY_TOKEN_CHAR_RE.test(text[tokenStart - 1])) break; // overlong token
+      if (!/[A-ZĄĆĘŁŃÓŚŹŻ]/u.test(text[tokenStart])) break;
+      start = tokenStart;
+      pos = tokenStart;
+    }
+    if (start >= 0) {
+      out ??= text.split('');
+      for (let i = start; i < (anchor.index ?? 0); i += 1) out[i] = ' ';
+    }
+  }
+  return out ? out.join('') : text;
 }
 
 function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
@@ -302,7 +377,7 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
   >();
 
   const defPatterns: RegExp[] = [
-    /(?:zwan[aeyio]\s+dalej|dalej\s+(?:jako:?\s*)?)\s*[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]/gu,
+    /(?:zwan\p{L}{0,4}\s+dalej|dalej\s+(?:jako:?\s*)?)\s*[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]/gu,
     /\(\s*(?:dalej:?\s*)?[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s*\)/gu,
     /[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s*(?:[–—-]\s*)?(?:oznacza|należy\s+rozumieć|rozumie\s+się|Strony\s+rozumieją|stanowi)/gu,
   ];
@@ -378,12 +453,9 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
 
     const sentences = entry.text.split(/(?<=[.!?;:])\s+/);
     for (const sentence of sentences) {
-      const masked = sentence
-        .replace(/[„"«][^”"»]{1,60}[”"»]/g, (m) => ' '.repeat(m.length))
-        .replace(
-          /(?:[A-ZĄĆĘŁŃÓŚŹŻ][\p{L}0-9-]+\s+){1,4}(?=S\.A\.|Sp\.\s*z\s*o\.o\.|sp\.\s*j\.|sp\.\s*k\.)/gu,
-          (m) => ' '.repeat(m.length)
-        );
+      const masked = maskCompanyNames(
+        sentence.replace(/[„"«][^”"»]{1,60}[”"»]/g, (m) => ' '.repeat(m.length))
+      );
 
       const phraseRx =
         /(?<=[\s(,–—-])([A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,}(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,})?)(?=[\s.,;:)!?–—-]|$)/gu;
@@ -519,6 +591,18 @@ export function trackedChangePlaceholder(change: {
  * Never fabricates false "broken reference" errors when a section/ustęp is auto-numbered by Word;
  * instead produces a clickable unchecked entry and an exact factual sentence with named units.
  */
+const STATUTORY_PARAGRAPH_LOOKBACK = 90;
+const STATUTORY_ARTICLE_BEFORE_RE =
+  /\b(?:art|arts)\.?\s*\d+[a-z]?(?:\s*(?:§|ust\.?|pkt|lit\.?)\s*\d*[a-z]?){0,6}(?:\s*(?:,|i|oraz|lub|albo|-|–)\s*§\s*\d+[a-z]?(?:\s*ust\.?\s*\d+)?){0,4}(?:\s*(?:,|i|oraz|lub|albo|-|–))?\s*$/iu;
+
+/**
+ * "art. 483 § 1 k.c." — a § that belongs to a statutory article is not a reference to a contract section.
+ */
+function isStatutoryParagraphReference(text: string, index: number): boolean {
+  const before = text.slice(Math.max(0, index - STATUTORY_PARAGRAPH_LOOKBACK), index);
+  return STATUTORY_ARTICLE_BEFORE_RE.test(before);
+}
+
 function auditCrossReferences(entries: FlatParagraphEntry[]): {
   findings: LegalAuditFinding[];
   summary: CrossRefAuditSummary;
@@ -621,6 +705,7 @@ function auditCrossReferences(entries: FlatParagraphEntry[]): {
     const sectionDefinition = sectionDefinitions.get(entry.anchorId);
     for (const match of entry.text.matchAll(/§\s*(\d+[a-z]?)\b(?:\s+ust\.?\s*(\d+))?/gi)) {
       if (sectionDefinition && match.index < sectionDefinition[0].length) continue;
+      if (isStatutoryParagraphReference(entry.text, match.index)) continue;
       const section = match[1].toLowerCase();
       const subsection = match[2];
       const subsections = sections.get(section);
@@ -796,6 +881,8 @@ function makeExcerpt(text: string, offset: number, length: number): string {
   return `${prefix}${text.slice(start, end).trim()}${suffix}`;
 }
 
+const MAX_PLACEHOLDER_HITS_PER_PARAGRAPH = 200;
+
 function auditPlaceholders(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
   const findings: LegalAuditFinding[] = [];
   let idx = 1;
@@ -807,6 +894,8 @@ function auditPlaceholders(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
 
     const hits: Array<{ start: number; end: number; token: string }> = [];
     const addHit = (start: number, end: number, token: string) => {
+      // Cap per paragraph: the overlap check is O(hits), and a pathological paragraph must not go quadratic.
+      if (hits.length >= MAX_PLACEHOLDER_HITS_PER_PARAGRAPH) return;
       if (hits.some((h) => start < h.end && end > h.start)) return;
       hits.push({ start, end, token });
     };
@@ -972,7 +1061,7 @@ function auditConfusablePairs(entries: FlatParagraphEntry[]): LegalAuditFinding[
     { role: PartyRoleDef; anchorId: string; locationLabel: string; count: number }
   >();
   const roleDefPatterns: RegExp[] = [
-    /(?:zwan[aeyio]\s+dalej|dalej\s+(?:jako:?\s*)?)\s*[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,40})[”"»]/gu,
+    /(?:zwan\p{L}{0,4}\s+dalej|dalej\s+(?:jako:?\s*)?)\s*[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,40})[”"»]/gu,
     /\(\s*(?:dalej:?\s*)?[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,40})[”"»]\s*\)/gu,
   ];
 
@@ -1289,8 +1378,10 @@ function auditPolishTypography(
 
     // 2. Hyphen instead of en-dash between spaces or in ranges (excluding postal codes, NIP, ISO dates, hyphenated words)
     const dashHits: Array<{ start: number; token: string }> = [];
+    const dashStarts = new Set<number>();
     const addDashHit = (start: number, token: string) => {
-      if (dashHits.some((h) => Math.abs(h.start - start) <= 2)) return;
+      for (let d = -2; d <= 2; d += 1) if (dashStarts.has(start + d)) return;
+      dashStarts.add(start);
       dashHits.push({ start, token });
     };
 
@@ -1620,6 +1711,7 @@ export function runLegalAudit(
     docRevision: model.docRevision,
     generatedAt: new Date().toISOString(),
     checksRun: checks,
+    ...(options?.includeOrphanSpaces === true ? { includeOrphanSpaces: true } : {}),
     crossRefSummary,
     summary: {
       total: findings.length,

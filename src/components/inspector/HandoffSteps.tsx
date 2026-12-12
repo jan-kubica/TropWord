@@ -1,8 +1,9 @@
-import { polishCount } from '../../core/polish';
-import type { ReviewHandoffExportInfo } from './inspector-format';
+import { describeRemainingChanges, type ReviewHandoffExportInfo } from './inspector-format';
 
 interface HandoffStepsProps {
   trackedChangesCount: number;
+  /** How many of the remaining changes belong to the lawyer (author or confirmed alias); defaults to 0. */
+  ownChangesCount?: number;
   auditTotalCount: number;
   auditPreSendCount: number;
   exportInfo?: ReviewHandoffExportInfo;
@@ -15,6 +16,7 @@ interface HandoffStepsProps {
 /** Calm review hand-off card: Zmiany Asystenta → Audyt przed wysłaniem → Eksport. */
 export function HandoffSteps({
   trackedChangesCount,
+  ownChangesCount = 0,
   auditTotalCount,
   auditPreSendCount,
   exportInfo,
@@ -23,6 +25,8 @@ export function HandoffSteps({
   onOpenAudit,
   onOpenExportModal,
 }: HandoffStepsProps) {
+  const own = Math.min(ownChangesCount, trackedChangesCount);
+  const remaining = describeRemainingChanges({ own, foreign: trackedChangesCount - own });
   return (
                 <div
                   data-testid="review-handoff-card"
@@ -42,7 +46,7 @@ export function HandoffSteps({
                         </p>
                         <p className="text-meta text-muted leading-relaxed">
                           {trackedChangesCount > 0
-                            ? `Zmiany Asystenta rozstrzygnięte · zostało: ${polishCount(trackedChangesCount, 'zmiana innego autora', 'zmiany innych autorów', 'zmian innych autorów')}. Wybierz „Wszystkie”, aby zobaczyć zmiany pozostałych autorów.`
+                            ? `Zmiany Asystenta rozstrzygnięte · zostało: ${remaining.summary}. ${remaining.hint}`
                             : 'Wszystkie zmiany zostały rozstrzygnięte.'}
                         </p>
                         {trackedChangesCount > 0 && (

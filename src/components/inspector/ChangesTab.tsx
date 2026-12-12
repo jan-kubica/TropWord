@@ -5,7 +5,7 @@ import type { ReviewScope } from '../review-flow';
 import { ChangeCard } from './ChangeCard';
 import { CommentsSummary } from './CommentsSummary';
 import { HandoffSteps } from './HandoffSteps';
-import type { ReviewHandoffExportInfo } from './inspector-format';
+import { describeRemainingChanges, type ReviewHandoffExportInfo } from './inspector-format';
 import { ScopeFilterRow, SearchFilterDrawer } from './InspectorTabsHeader';
 
 interface ChangesTabProps {
@@ -113,6 +113,12 @@ export function ChangesTab({
   onDeleteAssistantThread,
   onSetCommentInternal,
 }: ChangesTabProps) {
+  const ownRemainingCount = trackedChanges.filter(
+    (change) =>
+      change.author === 'Asystent' ||
+      (Boolean(lawyerAuthor) && change.author === lawyerAuthor) ||
+      Boolean(confirmedAuthorAliases?.includes(change.author)),
+  ).length;
   return (
         <div role="tabpanel" className="flex-1 flex flex-col overflow-hidden">
           <ScopeFilterRow
@@ -200,6 +206,7 @@ export function ChangesTab({
               ) : scope === 'assistant' ? (
                 <HandoffSteps
                   trackedChangesCount={trackedChanges.length}
+                  ownChangesCount={ownRemainingCount}
                   auditTotalCount={auditTotalCount}
                   auditPreSendCount={auditPreSendCount}
                   exportInfo={exportInfo}
@@ -224,7 +231,7 @@ export function ChangesTab({
                   </p>
                   <p className="text-label text-muted leading-relaxed">
                     {trackedChanges.length > 0
-                      ? 'Wybierz „Wszystkie”, aby zobaczyć zmiany pozostałych autorów.'
+                      ? describeRemainingChanges({ own: ownRemainingCount, foreign: trackedChanges.length - ownRemainingCount }).hint
                       : 'Wszystkie zmiany zostały rozstrzygnięte albo nowa propozycja jeszcze nie wpłynęła.'}
                   </p>
                 </div>

@@ -23,7 +23,12 @@ import {
 import { AuditTab } from './inspector/AuditTab';
 import { ChangesTab } from './inspector/ChangesTab';
 import { InspectorTabsHeader } from './inspector/InspectorTabsHeader';
-import { buildHandoffExportNotices, type ReviewHandoffExportInfo } from './inspector/inspector-format';
+import {
+  buildHandoffExportNotices,
+  withOrphanSpaceVisibility,
+  type CleanExportBlockKind,
+  type ReviewHandoffExportInfo,
+} from './inspector/inspector-format';
 
 export type { ReviewHandoffExportInfo };
 
@@ -123,7 +128,8 @@ function InspectorPanelImpl({
   const [uncontrolledAutoAdvance, setUncontrolledAutoAdvance] = useState<boolean>(true);
   const [auditFilter, setAuditFilter] = useState<'all' | AuditCheckType>('all');
   const [auditOnlyNeedsAttention, setAuditOnlyNeedsAttention] = useState<boolean>(false);
-  const [auditIncludeOrphanSpaces, setAuditIncludeOrphanSpaces] = useState<boolean>(false);
+  // null = follow the Hub report (it records whether the orphan-space check ran); boolean = user's pending choice.
+  const [orphanSpacesChoice, setOrphanSpacesChoice] = useState<boolean | null>(null);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState<boolean>(
     () => normalizeSearchQuery(controlledSearch ?? '').length > 0 || (controlledAuthor ?? '').length > 0,
   );
@@ -230,7 +236,19 @@ function InspectorPanelImpl({
     .filter((change) => !change.needsVerification && isChangeActionAvailable(change, 'accept'))
     .map((change) => change.changeId))];
 
-  const allAuditFindings = audit?.findings ?? [];
+  const reportIncludesOrphanSpaces = audit
+    ? audit.includeOrphanSpaces ?? audit.findings.some((f) => f.ruleId === 'typography_orphans')
+    : false;
+  const auditIncludeOrphanSpaces = orphanSpacesChoice ?? reportIncludesOrphanSpaces;
+  const auditView = useMemo(
+    () => (audit ? withOrphanSpaceVisibility(audit, auditIncludeOrphanSpaces) : null),
+    [audit, auditIncludeOrphanSpaces],
+  );
+  useEffect(() => {
+    // A fresh report from the Hub is authoritative again.
+    setOrphanSpacesChoice(null);
+  }, [audit?.generatedAt]);
+  const allAuditFindings = auditView?.findings ?? [];
   const attentionChangesCount = trackedChanges.filter(isChangeNeedsAttention).length;
   const attentionCommentsCount = comments.filter(isCommentNeedsAttention).length;
   const attentionAuditAll = allAuditFindings.filter(isAuditFindingNeedsAttention);
@@ -296,19 +314,37 @@ function InspectorPanelImpl({
     });
   }, [allAuditFindings, auditFilter, auditOnlyNeedsAttention, search]);
 
-  const auditTotalCount = audit?.summary.total ?? 0;
+  const auditTotalCount = auditView?.summary.total ?? 0;
   const auditPreSendCount =
-    audit?.summary.preSend ??
+    auditView?.summary.preSend ??
     allAuditFindings.filter((f) => f.category === 'pre_send').length;
 
   const ownAuthors = useMemo(
     () => new Set(['Asystent', ...(lawyerAuthor ? [lawyerAuthor] : []), ...(confirmedAuthorAliases ?? [])]),
     [lawyerAuthor, confirmedAuthorAliases],
   );
-  const cleanBlockedByChange = useMemo(
-    () => trackedChanges.some((change) => isCleanExportBlockedByChange(change, lawyerAuthor ?? '', ownAuthors)),
-    [trackedChanges, lawyerAuthor, ownAuthors],
-  );
+  // Remaining open changes of the lawyer's own (author or confirmed alias) are named honestly,
+  // never as "changes of other authors".
+  const remainingChangeOwnership = useMemo(() => {
+    let foreign = 0;
+    let own = 0;
+    let ownBlocksClean = 0;
+    for (const change of trackedChanges) {
+      if (!ownAuthors.has(change.author)) foreign += 1;
+      else {
+        own += 1;
+        if (isCleanExportBlockedByChange(change, lawyerAuthor ?? '', ownAuthors)) ownBlocksClean += 1;
+      }
+    }
+    return { foreign, own, ownBlocksClean };
+  }, [trackedChanges, lawyerAuthor, ownAuthors]);
+  const cleanBlockedByChange = useMemo<CleanExportBlockKind | false>(() => {
+    const { foreign, ownBlocksClean } = remainingChangeOwnership;
+    if (foreign > 0 && ownBlocksClean > 0) return 'mixed';
+    if (foreign > 0) return 'foreign';
+    if (ownBlocksClean > 0) return 'own';
+    return false;
+  }, [remainingChangeOwnership]);
   const handoffExportNotices = useMemo(
     () => buildHandoffExportNotices(exportInfo, audit?.summary.openVerificationFlags, cleanBlockedByChange),
     [exportInfo, audit?.summary.openVerificationFlags, cleanBlockedByChange],
@@ -410,7 +446,7 @@ function InspectorPanelImpl({
       {/* TAB 2: AUDYT PRAWNICZY (Deterministyczny, zero AI) */}
       {activeTab === 'audit' && (
         <AuditTab
-          audit={audit}
+          audit={auditView}
           allAuditFindings={allAuditFindings}
           visibleFindings={visibleFindings}
           attentionAuditCount={attentionAuditAll.length}
@@ -419,7 +455,7 @@ function InspectorPanelImpl({
           auditOnlyNeedsAttention={auditOnlyNeedsAttention}
           onChangeAuditOnlyNeedsAttention={setAuditOnlyNeedsAttention}
           auditIncludeOrphanSpaces={auditIncludeOrphanSpaces}
-          onChangeAuditIncludeOrphanSpaces={setAuditIncludeOrphanSpaces}
+          onChangeAuditIncludeOrphanSpaces={setOrphanSpacesChoice}
           onRunAudit={onRunAudit}
           onJumpToAnchor={onJumpToAnchor}
         />

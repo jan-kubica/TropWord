@@ -648,8 +648,10 @@ export class LexDocxHubService {
   async saveUploadedDocx(
     originalFileName: string,
     buffer: Buffer,
-    options: { overwrite?: boolean } = {},
+    options: { overwrite?: boolean; source?: 'upload' | 'new_document' } = {},
   ): Promise<WorkspaceFileSummary> {
+    const newDocument = options.source === 'new_document';
+    const renameHint = newDocument ? 'Zmień nazwę nowego dokumentu.' : 'Zmień nazwę wgrywanego pliku.';
     const safeName = sanitizeUploadFileName(originalFileName);
     // Both checks run before anything is written (and the name check before the file is even parsed).
     const derived = derivedArtifactEnding(safeName);
@@ -657,8 +659,8 @@ export class LexDocxHubService {
       throw new Error(
         `nie zapisano: nazwa pliku „${safeName}” kończy się na „${derived.actual}” ` +
         '(sprawdzono wyłącznie końcówkę nazwy, bez względu na wielkość liter). ' +
-        `TropWord zapisuje takie pliki jako ${derived.role}, więc wgranie pod tą nazwą mogłoby ją zastąpić; ` +
-        'plik nie został zapisany. Zmień nazwę wgrywanego pliku.'
+        `TropWord zapisuje takie pliki jako ${derived.role}, więc ${newDocument ? 'zapisanie' : 'wgranie'} pod tą nazwą mogłoby ją zastąpić; ` +
+        `plik nie został zapisany. ${renameHint}`
       );
     }
     const target = this.resolveSandboxPath(safeName, true);
@@ -672,7 +674,7 @@ export class LexDocxHubService {
       const existing = fs.statSync(target);
       throw new Error(
         `Plik „${path.basename(target)}” już istnieje w katalogu roboczym (rozmiar ${existing.size} B, zmieniony ${existing.mtime.toISOString()}); ` +
-        'nie nadpisano go. Zmień nazwę wgrywanego pliku.'
+        `nie nadpisano go. ${renameHint}`
       );
     }
     this.readSidecar(this.deriveSidecarPath(target, '.asystent.session.json'));
@@ -719,7 +721,7 @@ export class LexDocxHubService {
       author: this.defaultAuthor,
       title: withExt.replace(/\.docx$/i, '').replace(/[_-]+/g, ' '),
     });
-    const saved = await this.saveUploadedDocx(withExt, Buffer.from(bytes), { overwrite: false });
+    const saved = await this.saveUploadedDocx(withExt, Buffer.from(bytes), { overwrite: false, source: 'new_document' });
     const opened = await this.openDocument(saved.relativePath, 'draft');
     return {
       file: saved,

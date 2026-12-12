@@ -575,6 +575,8 @@ export interface LegalAuditReport {
   docRevision: number;
   generatedAt: string;
   checksRun: AuditCheckType[];
+  /** Additive: true when the report was produced with the opt-in orphan-space (twarde spacje) check. */
+  includeOrphanSpaces?: boolean;
   crossRefSummary: CrossRefAuditSummary;
   summary: {
     total: number;

@@ -1,4 +1,33 @@
-import type { DocumentSnapshot, VerificationCheck } from '../../core/types';
+import { polishCount } from '../../core/polish';
+import type { DocumentSnapshot, LegalAuditReport, VerificationCheck } from '../../core/types';
+
+/**
+ * The audit report with the opt-in orphan-space (twarde spacje) findings hidden unless the check is on,
+ * so the checkbox, the list and every counter always agree.
+ */
+export function withOrphanSpaceVisibility(audit: LegalAuditReport, includeOrphanSpaces: boolean): LegalAuditReport {
+  if (includeOrphanSpaces) return audit;
+  const hidden = audit.findings.filter((f) => f.ruleId === 'typography_orphans').length;
+  if (hidden === 0) return audit;
+  return {
+    ...audit,
+    findings: audit.findings.filter((f) => f.ruleId !== 'typography_orphans'),
+    summary: {
+      ...audit.summary,
+      total: Math.max(0, audit.summary.total - hidden),
+      ...(audit.summary.preSend !== undefined ? { preSend: Math.max(0, audit.summary.preSend - hidden) } : {}),
+    },
+  };
+}
+
+/** Who the open changes that block the clean export belong to. */
+export type CleanExportBlockKind = 'foreign' | 'own' | 'mixed';
+
+export function cleanExportBlockedLabel(kind: CleanExportBlockKind): string {
+  if (kind === 'own') return 'Eksport czysty zablokowany (nierozstrzygnięte zmiany własne)';
+  if (kind === 'mixed') return 'Eksport czysty zablokowany (zmiany innych autorów i nierozstrzygnięte zmiany własne)';
+  return 'Eksport czysty zablokowany (zmiany innych autorów)';
+}
 
 export function formatCheckBadge(check: VerificationCheck): string {
   if (check.check === 'register') return `${check.registry}: ${check.status}`;
@@ -20,7 +49,7 @@ export interface ReviewHandoffExportInfo {
 export function buildHandoffExportNotices(
   exportInfo: ReviewHandoffExportInfo | undefined,
   auditOpenVerificationFlags: number | undefined,
-  cleanBlockedByChange: boolean,
+  cleanBlockedByChange: boolean | CleanExportBlockKind,
 ): string[] {
   const notices: string[] = [];
   const clientBlockers = exportInfo?.clientExportBlockers ?? [];
@@ -34,7 +63,7 @@ export function buildHandoffExportNotices(
     notices.push('Eksport dla drugiej strony zablokowany');
   }
   if (cleanBlockedByChange) {
-    notices.push('Eksport czysty zablokowany (zmiany innych autorów)');
+    notices.push(cleanExportBlockedLabel(cleanBlockedByChange === true ? 'foreign' : cleanBlockedByChange));
   } else if (cleanBlockers.length > 0 && (!hiddenMsg || cleanBlockers.some((msg) => msg !== hiddenMsg))) {
     notices.push('Eksport czysty zablokowany');
   }
@@ -48,4 +77,24 @@ export function buildHandoffExportNotices(
     notices.push(`Czcionki spoza zestawu PDF (${exportInfo!.missingFonts!.length})`);
   }
   return notices;
+}
+
+/**
+ * Honest wording for the changes that remain after the Assistant's were resolved: the lawyer's own changes
+ * are never called "changes of other authors".
+ */
+export function describeRemainingChanges(counts: { own: number; foreign: number }): { summary: string; hint: string } {
+  const { own, foreign } = counts;
+  const foreignText = polishCount(foreign, 'zmiana innego autora', 'zmiany innych autorów', 'zmian innych autorów');
+  const ownText = polishCount(own, 'własna zmiana', 'własne zmiany', 'własnych zmian');
+  if (own > 0 && foreign > 0) {
+    return {
+      summary: `${foreignText} i ${ownText}`,
+      hint: 'Wybierz „Wszystkie”, aby zobaczyć zmiany pozostałych autorów i własne.',
+    };
+  }
+  if (own > 0) {
+    return { summary: ownText, hint: 'Wybierz „Wszystkie”, aby zobaczyć własne zmiany.' };
+  }
+  return { summary: foreignText, hint: 'Wybierz „Wszystkie”, aby zobaczyć zmiany pozostałych autorów.' };
 }

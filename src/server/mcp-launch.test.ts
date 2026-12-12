@@ -225,3 +225,43 @@ test('RH8 after the hub restarts on the same port with a new token the MCP serve
   const inspected = await call(client, 'inspect_document', { docId: again.docId });
   assert.equal(inspected.status, undefined, JSON.stringify(inspected).slice(0, 200));
 });
+
+test('P1-8 --print-url without --no-open only prints a valid, unused one-time URL and never opens a browser', async (t: TestContext) => {
+  if (process.platform === 'win32') return t.skip('fake opener uses a POSIX shell script');
+  const s = await setup(t);
+  const client = await connect(t, s, ['--workspace', s.workspace, '--port', String(s.port), '--no-open']);
+  assert.equal((await call(client, 'open_document', { filePath: 'Umowa_testowa.docx' })).status, undefined);
+
+  // Fake browser openers first on PATH: any attempt to open a browser leaves a marker file.
+  const fakeBin = path.join(s.home, 'fake-bin');
+  const marker = path.join(s.home, 'browser-opened.txt');
+  await fs.mkdir(fakeBin);
+  for (const opener of ['open', 'xdg-open']) {
+    await fs.writeFile(path.join(fakeBin, opener), `#!/bin/sh\necho "$@" >> "${marker}"\n`, { mode: 0o755 });
+  }
+  const env = { ...s.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}` };
+  const printed = await new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), stdioEntry, '--print-url', '--port', String(s.port)],
+      { cwd: s.home, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.once('error', reject);
+    child.once('exit', (code) => resolve({ code, out }));
+  });
+  assert.equal(printed.code, 0, printed.out);
+  const url = printed.out.trim();
+  const match = url.match(new RegExp(`^http://127\\.0\\.0\\.1:${s.port}/#token=([a-f0-9]{64})$`));
+  assert.ok(match, `unexpected stdout: ${printed.out}`);
+
+  await new Promise((resolve) => setTimeout(resolve, 500)); // a detached opener would have run by now
+  await assert.rejects(fs.access(marker), 'the browser opener must not be invoked by --print-url');
+
+  // The printed token is still unused: the first exchange succeeds, the second is refused.
+  const exchange = () => fetch(`http://127.0.0.1:${s.port}/api/auth/exchange`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: match![1] }),
+  });
+  assert.equal((await exchange()).status, 200);
+  assert.equal((await exchange()).status, 401);
+});

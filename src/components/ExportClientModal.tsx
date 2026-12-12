@@ -108,6 +108,14 @@ interface ExportClientModalProps {
   initialDocxExistsRevision?: number;
 }
 
+/**
+ * After the PDF is saved the confirmation step is over: keep the factual warning, drop the stale
+ * "Potwierdź zapis mimo to, aby utworzyć plik PDF." call to action that belongs to the pre-save warning.
+ */
+export function stripStalePdfConfirmationPrompt(message: string): string {
+  return message.replace(/\s*Potwierdź zapis mimo to, aby utworzyć plik PDF\.?/g, '').trim();
+}
+
 export function ExportClientModal({
   fileName,
   defaultAuthor,
@@ -996,7 +1004,7 @@ export function ExportClientModal({
                 </div>
                 <div className="text-confirm space-y-1">
                   <p>{`Liczba stron: ${pdfSuccess.pageCount}. Plik powstał z czystej wersji dokumentu, bez śledzonych zmian i komentarzy.`}</p>
-                  {pdfSuccess.warnings.map((msg) => (
+                  {pdfSuccess.warnings.map(stripStalePdfConfirmationPrompt).map((msg) => (
                     <p key={msg} className="text-check">{msg}</p>
                   ))}
                   <div className="font-mono text-meta text-confirm">

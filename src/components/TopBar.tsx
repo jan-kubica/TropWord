@@ -188,7 +188,7 @@ function TopBarImpl({
   return (
     <header className="relative h-12 shrink-0 bg-bar border-b border-rule px-3 lg:px-4 flex flex-nowrap items-center justify-between gap-2 z-40">
       {/* Left zone: Brand / Document switcher · Unified quiet sync status · Compact Work Mode pill */}
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1.5 min-w-0 flex-1 justify-start">
         <span className="inline-flex items-center shrink-0 select-none">
           <img
             src={logoDataUri}
@@ -205,14 +205,14 @@ function TopBarImpl({
             className="tropword-logo tropword-logo-night"
           />
         </span>
-        <span className="hidden sm:inline text-control/70 select-none shrink-0" aria-hidden="true">
+        <span className="hidden lg:inline text-control/70 select-none shrink-0" aria-hidden="true">
           /
         </span>
         <button
           type="button"
           onClick={onOpenDocPicker}
-          className="inline-flex items-center gap-1.5 h-8 px-1.5 lg:px-2 rounded-ui text-label font-medium text-ink hover:bg-selected transition-colors min-w-0 max-w-[156px] lg:max-w-[200px] xl:max-w-[260px]"
-          title="Zmień lub wgraj plik .docx"
+          className="inline-flex items-center gap-1.5 h-8 px-1.5 lg:px-2 rounded-ui text-label font-medium text-ink hover:bg-selected transition-colors min-w-[130px] max-w-[220px] lg:max-w-[240px] xl:max-w-[280px]"
+          title={`Zmień lub wgraj plik .docx (otwarty: ${fileName})`}
         >
           <FileText className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
           <span className="truncate">{fileName}</span>
@@ -390,8 +390,8 @@ function TopBarImpl({
             title="Porównaj dwie wersje dokumentu"
             className="inline-flex items-center gap-1.5 h-8 px-2 text-label font-medium action-ghost transition-colors whitespace-nowrap shrink-0"
           >
-            <GitCompareArrows className="w-3.5 h-3.5 shrink-0 hidden md:inline" aria-hidden="true" />
-            <span>{isComparing ? 'Porównywanie…' : 'Porównaj'}</span>
+            <GitCompareArrows className="w-3.5 h-3.5 shrink-0 lg:hidden" aria-hidden="true" />
+            <span className="hidden lg:inline">{isComparing ? 'Porównywanie…' : 'Porównaj'}</span>
           </button>
         )}
 
