@@ -57,6 +57,7 @@ export type AuditCheckType = 'definitions' | 'cross_refs' | 'citations' | 'pre_s
 export type LegalAuditRuleId =
   | 'placeholder'
   | 'emoji'
+  | 'bidi_control'
   | 'confusable_pair'
   | 'typography_quotes'
   | 'typography_dash'
@@ -155,6 +156,8 @@ export interface TextSegment extends RunText {
   rawInlineXml?: string;
   rawInlineKind?: 'field' | 'hyperlink';
   inlineElementName?: string;
+  /** QA R2 P1-5 (additive): true when the run carries active w:vanish / w:specVanish / w:webHidden formatting. */
+  hidden?: boolean;
   /** R-AUD-PL (additive): resolved target URL or internal anchor for a hyperlink or HYPERLINK field. */
   hyperlinkTarget?: string;
   /** R-AUD-PL (additive): deterministic hyperlink issue detected from document.xml.rels / bookmarks / target format. */
@@ -358,6 +361,8 @@ export interface SnapshotAnchor {
   visibleText: string;
   hasTrackedChanges: boolean;
   hasAutoNumbering?: boolean;
+  /** QA R2 P1-5 (additive): true when this paragraph contains hidden text runs (w:vanish / w:specVanish / w:webHidden). */
+  hasHiddenText?: boolean;
   tableId?: string;
   rowIndex?: number;
   colIndex?: number;

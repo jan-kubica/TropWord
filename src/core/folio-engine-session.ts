@@ -34,7 +34,14 @@ import { decisionMismatch, proposalMismatch, revisionOffsets, rewriteMismatch } 
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
 import { declaredAsUtf8, decodeXmlBytes, escapeXml, unescapeXml } from './xml-text';
 import JSZip from 'jszip';
-import { findXmlIllegalCharacter, getNormalizedParagraphText, xmlIllegalCharacterMessage } from './anchor-validator';
+import {
+  findAllOccurrences,
+  findParagraphByAnchor,
+  findXmlIllegalCharacter,
+  getNormalizedParagraphText,
+  rangeOverlapsHiddenSegment,
+  xmlIllegalCharacterMessage,
+} from './anchor-validator';
 import { describeScopeViolation } from './scope-guard';
 import { collectForeignElements, ForeignInvariantError, foreignBoundaryAtOwnInsertion, readForeignPackageParts } from './foreign-invariant';
 import type {
@@ -129,6 +136,42 @@ function sameChar(a: string, b: string): boolean {
   return space(a) && space(b);
 }
 
+/**
+ * Maps offsets in the projection's text to offsets in folio's block text (which carries `[^1]`, `\t` and omits
+ * `w:vanish`/`w:specVanish`/`w:webHidden` hidden runs). When `paragraph` carries hidden segments, their characters
+ * are skipped cleanly so visible runs in the same paragraph remain editable while hidden runs stay protected (QA R2 P1-5).
+ */
+export function mapParagraphOffsets(paragraph: ParagraphBlock, folio: string): number[] | null {
+  const hasHidden = paragraph.segments.some((seg) => seg.type !== 'del' && seg.hidden);
+  if (!hasHidden) return mapOffsets(getNormalizedParagraphText(paragraph), folio);
+  const map: number[] = [];
+  let j = 0;
+  for (const seg of paragraph.segments) {
+    if (seg.type === 'del') continue;
+    if (seg.hidden) {
+      for (let k = 0; k < seg.text.length; k++) map.push(j);
+      continue;
+    }
+    for (let k = 0; k < seg.text.length; k++) {
+      const ch = seg.text[k];
+      while (j < folio.length && !sameChar(folio[j], ch)) j++;
+      if (j >= folio.length) return null;
+      map.push(j);
+      j++;
+    }
+  }
+  map.push(j);
+  return map;
+}
+
+/** Visible non-hidden text of a paragraph for pairing with folio blocks (folio omits w:vanish runs). */
+function getVisibleNonHiddenParagraphText(paragraph: ParagraphBlock): string {
+  return paragraph.segments
+    .filter((seg) => seg.type !== 'del' && !seg.hidden)
+    .map((seg) => seg.text)
+    .join('');
+}
+
 function paragraphsOf(model: DocumentModel): ParagraphBlock[] {
   const list: ParagraphBlock[] = [];
   for (const block of model.blocks) {
@@ -148,11 +191,11 @@ function projectedAnchors(model: DocumentModel): ProjectedAnchor[] {
   const list: ProjectedAnchor[] = [];
   for (const block of model.blocks) {
     if (block.kind === 'paragraph') {
-      list.push({ anchorId: block.anchorId, text: getNormalizedParagraphText(block) });
+      list.push({ anchorId: block.anchorId, text: getVisibleNonHiddenParagraphText(block) });
     } else {
       const tableIndex = Number(/^tbl_(\d+)/.exec(block.tableId)?.[1] ?? -1);
       for (const row of block.rows) for (const cell of row.cells) for (const p of cell.paragraphs) {
-        list.push({ anchorId: p.anchorId, text: getNormalizedParagraphText(p), table: { tableIndex, rowIndex: row.rowIndex, colIndex: cell.colIndex } });
+        list.push({ anchorId: p.anchorId, text: getVisibleNonHiddenParagraphText(p), table: { tableIndex, rowIndex: row.rowIndex, colIndex: cell.colIndex } });
       }
     }
   }
@@ -638,10 +681,13 @@ export class FolioEngineSession implements EngineSession {
     author: string,
     run: (reviewer: FolioDocxReviewer) => string | null,
     scope: CommitScope,
+    baseBytes?: Uint8Array,
   ): Promise<string | null> {
-    const reviewer = author === ASSISTANT
-      ? this.reviewer
-      : await this.openReviewer(this.current, author);
+    const reviewer = baseBytes
+      ? await this.openReviewer(baseBytes, author)
+      : author === ASSISTANT
+        ? this.reviewer
+        : await this.openReviewer(this.current, author);
     const beforeBlocks = new Set(this.blocksOf(reviewer).map((block) => block.id));
     try {
       return await this.commitSteps(reviewer, run, scope, beforeBlocks);
@@ -941,8 +987,11 @@ export class FolioEngineSession implements EngineSession {
 
   async proposeEdit(command: ValidatedEditCommand): Promise<ApplyResult> {
     const block = this.block(command.anchorId);
-    const text = this.anchorText(command.anchorId);
-    const offsets = block && text !== undefined ? mapOffsets(text, block.text) : null;
+    const paragraph = findParagraphByAnchor(this.projection.blocks, command.anchorId)?.paragraph;
+    const text = paragraph ? getNormalizedParagraphText(paragraph) : this.anchorText(command.anchorId);
+    const offsets = block
+      ? (paragraph ? mapParagraphOffsets(paragraph, block.text) : (text !== undefined ? mapOffsets(text, block.text) : null))
+      : null;
     if (!block || !offsets) {
       return refusal(unpaired(command.anchorId));
     }
@@ -1027,13 +1076,39 @@ export class FolioEngineSession implements EngineSession {
     const names: Record<string, string> = { Heading1: 'heading1', Heading2: 'heading2', ListParagraph: 'listparagraph' };
     const stylesXml = this.stylesXml();
     if (stylesXml) {
-      for (const match of stylesXml.matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)) {
-        if (/w:type="(?!paragraph")[^"]+"/.test(match[0])) continue;
-        const name = /<w:name\s+w:val="([^"]+)"/.exec(match[2])?.[1]?.toLowerCase().replace(/\s+/g, '');
-        if (name === names[style] || match[1].toLowerCase() === style.toLowerCase()) return match[1];
-      }
+      const matched = this.findParagraphStyleInXml(stylesXml, style, names[style]);
+      if (matched) return matched;
     }
     return style;
+  }
+
+  private findParagraphStyleInXml(stylesXml: string, style: string, normalizedName: string): string | undefined {
+    for (const match of stylesXml.matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)) {
+      if (/w:type="(?!paragraph")[^"]+"/.test(match[0])) continue;
+      const name = /<w:name\s+w:val="([^"]+)"/.exec(match[2])?.[1]?.toLowerCase().replace(/\s+/g, '');
+      if (name === normalizedName || match[1].toLowerCase() === style.toLowerCase()) return match[1];
+    }
+    return undefined;
+  }
+
+  /**
+   * QA R2 P0-2 footnote: LibreOffice templates often lack a `ListParagraph` style definition in `word/styles.xml`,
+   * causing folio's `insertAfterBlock` to fail with `missingStyle` (unlike headings, folio does not synthesize it).
+   * Injects a standard OOXML `ListParagraph` definition into an isolated copy of `word/styles.xml` before commit;
+   * `word/styles.xml` is already in the allowed scope for styled paragraph inserts and all invariants still run.
+   */
+  private async ensureListParagraphStyleBytes(bytes: Uint8Array): Promise<Uint8Array | undefined> {
+    const zip = await JSZip.loadAsync(bytes);
+    const entry = zip.file('word/styles.xml');
+    if (!entry) return undefined;
+    const xml = decodeXmlBytes(await entry.async('uint8array'), false);
+    if (this.findParagraphStyleInXml(xml, 'ListParagraph', 'listparagraph')) return undefined;
+    const closeIdx = xml.lastIndexOf('</w:styles>');
+    if (closeIdx < 0) return undefined;
+    const baseStyle = escapeXml(this.defaultParagraphStyleId());
+    const styleDef = `<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="${baseStyle}"/><w:pPr><w:ind w:left="720"/></w:pPr></w:style>`;
+    zip.file('word/styles.xml', declaredAsUtf8(`${xml.slice(0, closeIdx)}${styleDef}${xml.slice(closeIdx)}`));
+    return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   }
 
   /** The body paragraph right after the table `tbl_N` (folio inserts before it), or null when the table ends the body. */
@@ -1066,6 +1141,9 @@ export class FolioEngineSession implements EngineSession {
     const before = this.revisionSnapshot();
     const blocksBefore = new Set(this.folioBlocks().map((b) => b.id));
     const styleId = this.styleIdFor(command.style, block.id);
+    const preparedBytes = command.style === 'ListParagraph' && styleId === 'ListParagraph'
+      ? await this.ensureListParagraphStyleBytes(this.current)
+      : undefined;
     let refused = await this.commit(command.author, (reviewer) => FolioEngineSession.skipped(reviewer.applyDocumentOperations(
       this.batch([{
         id: 'insert',
@@ -1078,13 +1156,13 @@ export class FolioEngineSession implements EngineSession {
       }]),
       { undefinedReferences: 'refuse' },
     )), {
-      // A style given by name may be missing from the template; folio then adds its definition to styles.xml.
+      // A style given by name may be missing from the template; folio (or ensureListParagraphStyleBytes) adds its definition to styles.xml.
       parts: styleId !== undefined ? ['word/styles.xml'] : [],
       paragraphs: FolioEngineSession.touched([block.id]),
       ...this.proposalCheck(),
-    });
+    }, preparedBytes);
     if (refused && !beforeBlock && this.projection.mode === 'review' && refused.includes('pendingParagraphPropertyChange')) {
-      const carried = await this.proposeInsertAfterPendingStyledTail(block, command, styleId, before, blocksBefore);
+      const carried = await this.proposeInsertAfterPendingStyledTail(block, command, styleId, before, blocksBefore, preparedBytes);
       if (carried === null) {
         refused = null;
       } else if (carried !== 'skip') {
@@ -1134,6 +1212,7 @@ export class FolioEngineSession implements EngineSession {
     styleId: string | null | undefined,
     _before: Set<string>,
     blocksBefore: Set<string>,
+    preparedBytes?: Uint8Array,
   ): Promise<null | 'skip' | string> {
     const beforeXml = await documentXml(this.current);
     const body = indexXmlElements(beforeXml).find((e) => e.name === 'w:document')?.children.find((e) => e.name === 'w:body');
@@ -1179,7 +1258,7 @@ export class FolioEngineSession implements EngineSession {
 
     // 1. Prepare an isolated copy with ONLY that <w:pPrChange> removed from `lastP`.
     const prepXml = beforeXml.slice(0, pPrChange.start) + beforeXml.slice(pPrChange.end);
-    const prepZip = await JSZip.loadAsync(this.current);
+    const prepZip = await JSZip.loadAsync(preparedBytes ?? this.current);
     prepZip.file('word/document.xml', declaredAsUtf8(prepXml));
     const prepBytes = await prepZip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 
@@ -1365,9 +1444,15 @@ export class FolioEngineSession implements EngineSession {
       };
     }
     const block = this.block(command.anchorId);
-    const text = this.anchorText(command.anchorId);
-    const at = text?.indexOf(command.quote) ?? -1;
-    const offsets = block && text !== undefined && at >= 0 ? mapOffsets(text, block.text) : null;
+    const paragraph = findParagraphByAnchor(this.projection.blocks, command.anchorId)?.paragraph;
+    const text = paragraph ? getNormalizedParagraphText(paragraph) : this.anchorText(command.anchorId);
+    const quoteHits = text !== undefined ? findAllOccurrences(text, command.quote) : [];
+    const at = paragraph
+      ? (quoteHits.find((idx) => !rangeOverlapsHiddenSegment(paragraph, idx, idx + command.quote.length)) ?? -1)
+      : (quoteHits[0] ?? -1);
+    const offsets = block && at >= 0
+      ? (paragraph ? mapParagraphOffsets(paragraph, block.text) : (text !== undefined ? mapOffsets(text, block.text) : null))
+      : null;
     if (!block || !offsets) {
       return refusal(unpaired(command.anchorId));
     }

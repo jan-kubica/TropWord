@@ -219,6 +219,7 @@ export class OoxmlEditorAdapter implements EditorAdapter {
           visibleText: getNormalizedParagraphText(block),
           hasTrackedChanges: storyAnchors.has(block.anchorId) || block.segments.some((s) => s.type !== 'text'),
           hasAutoNumbering: block.hasAutoNumbering,
+          ...(block.segments.some((s) => s.hidden) ? { hasHiddenText: true } : {}),
         });
         collectTrackedChangesFromParagraph(block, label, changesMap, lawyerAuthor);
         addBodyPropertyRevisions(block, label, changesMap, packageOccurrences);
@@ -235,6 +236,7 @@ export class OoxmlEditorAdapter implements EditorAdapter {
                 visibleText: getNormalizedParagraphText(para),
                 hasTrackedChanges: storyAnchors.has(para.anchorId) || para.segments.some((s) => s.type !== 'text'),
                 hasAutoNumbering: para.hasAutoNumbering,
+                ...(para.segments.some((s) => s.hidden) ? { hasHiddenText: true } : {}),
                 tableId: block.tableId,
                 rowIndex: row.rowIndex,
                 colIndex: cell.colIndex,

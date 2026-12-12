@@ -223,6 +223,16 @@ function parseParagraphXml(
     return propertyRevisionName.test(element.name) || element.children.some(hasRunPropertyRevision);
   }
 
+  /** QA R2 P1-5: active w:vanish / w:specVanish / w:webHidden inside w:rPr (not switched off with val 0/false/off). */
+  function isHiddenRunProperties(properties: XmlElementSpan | undefined): boolean {
+    if (!properties) return false;
+    return properties.children.some((child) => {
+      if (child.name !== 'w:vanish' && child.name !== 'w:specVanish' && child.name !== 'w:webHidden') return false;
+      const val = (getAttr(pXml.slice(child.start, child.openEnd), 'w:val') ?? '').trim().toLowerCase();
+      return val !== '0' && val !== 'false' && val !== 'off';
+    });
+  }
+
   function parseInline(element: XmlElementSpan): void {
     const { name: tag, start, openEnd } = element;
     const attrs = pXml.slice(start, openEnd);
@@ -309,12 +319,15 @@ function parseParagraphXml(
       });
     } else if (tag === 'w:r') {
       const properties = element.children[0]?.name === 'w:rPr' ? element.children[0] : undefined;
+      const hidden = isHiddenRunProperties(properties);
       if (properties && hasRunPropertyRevision(properties)) {
         appendOpaque(raw(element), undefined, revisionText(element, 'w:t'));
+        if (hidden && segments.length > 0) segments[segments.length - 1]!.hidden = true;
         return;
       }
       if (element.children.some((child) => child.name === 'w:commentReference')) {
         appendOpaque(raw(element), undefined, revisionText(element, 'w:t'));
+        if (hidden && segments.length > 0) segments[segments.length - 1]!.hidden = true;
         return;
       }
       const children = properties ? element.children.slice(1) : element.children;
@@ -325,12 +338,13 @@ function parseParagraphXml(
         if (unsupported) blockElement(unsupported.name);
         else paragraphRewriteBlocker ??= 'treść XML poza elementami runu w:r';
         appendOpaque(raw(element), undefined, revisionText(element, 'w:t'));
+        if (hidden && segments.length > 0) segments[segments.length - 1]!.hidden = true;
         return;
       }
       if (children.length === 0) appendOpaque(raw(element));
       for (const child of children) {
         if (child.name === 'w:t') {
-          segments.push({ id: nextId(), type: 'text', ...runText(element, child) });
+          segments.push({ id: nextId(), type: 'text', ...runText(element, child), ...(hidden ? { hidden: true } : {}) });
         } else {
           const content = children.length === 1 ? raw(element) :
             `${attrs}${properties ? raw(properties) : ''}${raw(child)}</w:r>`;

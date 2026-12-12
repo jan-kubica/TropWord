@@ -49,6 +49,42 @@ export function xmlIllegalCharacterMessage(field: string, code: string): string 
   return `nie zastosowano: pole ${field} zawiera znak niedozwolony w XML (${code}), którego Word nie zapisze. Usuń ten znak z tekstu.`;
 }
 
+/**
+ * QA R2 P2-8 (Trojan-Source): dangerous bidirectional override / embedding / isolate control characters
+ * (U+202A–U+202E, U+2066–U+2069) can reverse visible reading order without changing the stored text.
+ * Ordinary LRM/RLM marks (U+200E/U+200F) are allowed because legitimate multilingual documents use them.
+ */
+export function findBidiControlCharacter(text: string): string | undefined {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) {
+      return `U+${code.toString(16).toUpperCase().padStart(4, '0')}`;
+    }
+  }
+  return undefined;
+}
+
+export function bidiControlCharacterMessage(field: string, code: string): string {
+  return `nie zastosowano: pole ${field} zawiera ukryty znak sterujący kierunkiem tekstu (${code}), który może odwrócić lub ukryć kolejność czytania tekstu (ryzyko Trojan-Source). Usuń ten znak z tekstu.`;
+}
+
+/** True when `[rangeStart, rangeEnd)` in `getNormalizedParagraphText(paragraph)` overlaps any hidden text segment. */
+export function rangeOverlapsHiddenSegment(
+  paragraph: ParagraphBlock,
+  rangeStart: number,
+  rangeEnd: number,
+): boolean {
+  let visiblePos = 0;
+  for (const seg of paragraph.segments) {
+    const segStart = visiblePos;
+    const segEnd = segStart + (seg.type === 'del' ? 0 : seg.text.length);
+    visiblePos = segEnd;
+    if (segStart >= rangeEnd || segEnd <= rangeStart) continue;
+    if (seg.hidden) return true;
+  }
+  return false;
+}
+
 export type ValidationResult<T> =
   | { ok: true; command: T }
   | { ok: false; reason: string };
@@ -177,7 +213,7 @@ function findOwnPendingInsertion(paragraph: ParagraphBlock, start: number, end: 
   return null;
 }
 
-function findAllOccurrences(text: string, wanted: string): number[] {
+export function findAllOccurrences(text: string, wanted: string): number[] {
   const literal = occurrences(text, wanted);
   // One character for one character: the indices found in the folded text are indices in the original text.
   return literal.length > 0 ? literal : occurrences(foldSpaces(text), foldSpaces(wanted));
@@ -215,6 +251,9 @@ export function findOverlappingEditBlock(
     visiblePos = segEnd;
 
     if (segStart >= matchEnd || segEnd <= matchStart) continue;
+    if (seg.hidden) {
+      return 'nie zastosowano: zakres edycji obejmuje tekst ukryty (w:vanish/w:webHidden); nie można edytować ukrytego tekstu.';
+    }
     if (seg.inlineElementName) {
       return `Nie można zastosować edycji. Zakres przecina nietekstowy element OOXML ${seg.inlineElementName}.`;
     }
@@ -301,6 +340,8 @@ export function validateProposeEdit(
 
   const illegalInNewText = findXmlIllegalCharacter(input.newText);
   if (illegalInNewText) return { ok: false, reason: xmlIllegalCharacterMessage('newText', illegalInNewText) };
+  const bidiInNewText = findBidiControlCharacter(input.newText);
+  if (bidiInNewText) return { ok: false, reason: bidiControlCharacterMessage('newText', bidiInNewText) };
 
   if (!input.reason || !input.reason.trim()) {
     return { ok: false, reason: 'nie zastosowano: wymagane uzasadnienie zmiany (reason)' };
@@ -451,6 +492,8 @@ export function validateInsertParagraph(
 
   const illegalInText = findXmlIllegalCharacter(input.text);
   if (illegalInText) return { ok: false, reason: xmlIllegalCharacterMessage('text', illegalInText) };
+  const bidiInText = findBidiControlCharacter(input.text);
+  if (bidiInText) return { ok: false, reason: bidiControlCharacterMessage('text', bidiInText) };
 
   if (!input.reason || !input.reason.trim()) {
     return { ok: false, reason: 'nie zastosowano: wymagane uzasadnienie nowej klauzuli (reason)' };
@@ -497,6 +540,8 @@ export function validateProposeComment(
 
   const illegalInBody = findXmlIllegalCharacter(input.body);
   if (illegalInBody) return { ok: false, reason: xmlIllegalCharacterMessage('body', illegalInBody) };
+  const bidiInBody = findBidiControlCharacter(input.body);
+  if (bidiInBody) return { ok: false, reason: bidiControlCharacterMessage('body', bidiInBody) };
 
   if (input.replyToCommentId) {
     const parent = model.comments.find((c) => c.id === input.replyToCommentId);
@@ -547,10 +592,17 @@ export function validateProposeComment(
     return { ok: false, reason: 'nie zastosowano: wymagany cytat kotwiczący komentarz (quote)' };
   }
 
-  if (!normalizedText.includes(input.quote)) {
+  const quoteHits = findAllOccurrences(normalizedText, input.quote);
+  if (quoteHits.length === 0) {
     return {
       ok: false,
       reason: `nie zastosowano: cytat "${input.quote}" nie występuje w kotwicy ${input.anchorId}`,
+    };
+  }
+  if (quoteHits.every((at) => rangeOverlapsHiddenSegment(found.paragraph, at, at + input.quote.length))) {
+    return {
+      ok: false,
+      reason: 'nie zastosowano: cytat komentarza obejmuje tekst ukryty (w:vanish/w:webHidden); wskaż cytat z widocznego tekstu akapitu.',
     };
   }
 

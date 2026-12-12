@@ -1658,10 +1658,50 @@ function auditEmojis(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
   return findings;
 }
 
+const BIDI_CONTROL_RE = /[\u202A-\u202E\u2066-\u2069]/gu;
+
+function auditBidiControls(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
+  const findings: LegalAuditFinding[] = [];
+  let idx = 1;
+
+  for (const entry of entries) {
+    const text = entry.text;
+    if (!text) continue;
+    const hits: Array<{ start: number; code: string }> = [];
+    for (const m of text.matchAll(BIDI_CONTROL_RE)) {
+      const ch = m[0];
+      const code = `U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+      hits.push({ start: m.index ?? 0, code });
+    }
+    if (hits.length === 0) continue;
+
+    const codes = Array.from(new Set(hits.map((h) => h.code))).slice(0, 4).join(', ');
+    findings.push({
+      id: `presend_bidi_${idx++}`,
+      category: 'pre_send',
+      severity: 'warning',
+      ruleId: 'bidi_control',
+      title:
+        hits.length === 1
+          ? `Wykryto ukryty znak sterujący kierunkiem tekstu (${codes})`
+          : `Wykryto ukryte znaki sterujące kierunkiem tekstu (${hits.length}: ${codes})`,
+      description:
+        'Akapit zawiera niewidoczny znak sterujący kierunkiem zapisu Unicode (bidi override/isolate), który może sprawiać, że tekst wygląda inaczej niż jego faktyczna zawartość. Sprawdź ten fragment i usuń ukryte znaki przed wysłaniem.',
+      why: 'Znaki sterujące kierunkiem (np. U+202E, tzw. Trojan-Source) potrafią odwrócić kolejność liter i cyfr wyłącznie wizualnie, ukrywając faktyczną treść klauzuli lub kwoty.',
+      anchorId: entry.anchorId,
+      locationLabel: entry.locationLabel,
+      excerpt: makeExcerpt(text, hits[0].start, 1),
+    });
+  }
+
+  return findings;
+}
+
 function auditPreSend(entries: FlatParagraphEntry[], options?: LegalAuditOptions): LegalAuditFinding[] {
   return [
     ...auditPlaceholders(entries),
     ...auditEmojis(entries),
+    ...auditBidiControls(entries),
     ...auditConfusablePairs(entries),
     ...auditPolishTypography(entries, options),
     ...auditHyperlinksAndUrls(entries),
