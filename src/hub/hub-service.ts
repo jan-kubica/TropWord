@@ -714,6 +714,17 @@ export class LexDocxHubService {
     }
 
     const rawName = (input.fileName || '').trim() || validTemplate.defaultFileName;
+    if (/[\\/]/.test(rawName)) {
+      throw new Error('Nazwa nowego dokumentu nie może zawierać ścieżek ani znaków „/” lub „\\”. Wpisz samą nazwę pliku.');
+    }
+    // eslint-disable-next-line no-control-regex
+    if (/[<>:"|?*\x00-\x1f\u202A-\u202E\u2066-\u2069]/.test(rawName)) {
+      throw new Error('Nazwa nowego dokumentu zawiera niedozwolone znaki (< > : " | ? *). Użyj liter, cyfr, spacji, myślnika lub podkreślenia.');
+    }
+    const stem = rawName.replace(/\.docx$/i, '').replace(/[. ]+$/g, '');
+    if (!stem || /^\.+$/.test(stem)) {
+      throw new Error('Podaj właściwą nazwę pliku przed rozszerzeniem .docx.');
+    }
     const withExt = rawName.toLowerCase().endsWith('.docx') ? rawName : `${rawName}.docx`;
     const bytes = await generateTemplateDocxBuffer({
       template: validTemplate.id,

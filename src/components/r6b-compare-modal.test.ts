@@ -208,3 +208,12 @@ test('R6b-UI6 preserved_changes_lost keeps open-changes choices visible and useC
   const appSrc = fs.readFileSync(new URL('../app/useCompareFlow.ts', import.meta.url), 'utf8');
   assert.match(appSrc, /Porównanie zakończone: zapisano \$\{res\.outputFileName\}\./);
 });
+
+test('QA R2 P2-14: CompareVersionsModal disables submit and shows hint when Version A and Version B are the same file', () => {
+  const html = renderModal({ left: 'umowa-v1.docx', right: 'umowa-v1.docx' });
+  assert.match(html, /data-testid="compare-same-file-hint"/);
+  assert.match(html, /Wersja A i Wersja B wskazują ten sam plik/);
+  const submitBtn = html.match(/<button[^>]*type="submit"[^>]*>/)?.[0] ?? '';
+  assert.match(submitBtn, /\sdisabled(?=[=\s>])/);
+  assert.doesNotMatch(html, /Plik wynikowy:/);
+});

@@ -79,9 +79,10 @@ export function CompareVersionsModal({
     (hasLeftOpenChanges || hasRightOpenChanges);
   const needsOverwrite = refusal?.code === 'output_exists';
 
+  const sameFileSelected = diskCompare === null && left.length > 0 && left === right;
   const canSubmit =
     !isComparing &&
-    (diskCompare !== null || (files.length >= 2 && left.length > 0 && right.length > 0)) &&
+    (diskCompare !== null || (files.length >= 2 && left.length > 0 && right.length > 0 && !sameFileSelected)) &&
     (!showOpenChangesChoices || ((!hasLeftOpenChanges || leftPolicy !== null) && (!hasRightOpenChanges || rightPolicy !== null))) &&
     (!needsOverwrite || overwrite);
 
@@ -191,7 +192,13 @@ export function CompareVersionsModal({
                   </select>
                 </div>
 
-                {expectedOutputName && (
+                {sameFileSelected && (
+                  <p role="status" data-testid="compare-same-file-hint" className="text-label text-check">
+                    Wersja A i Wersja B wskazują ten sam plik — wybierz dwie różne wersje dokumentu, aby uruchomić porównanie.
+                  </p>
+                )}
+
+                {expectedOutputName && !sameFileSelected && (
                   <p className="text-label text-muted">
                     Plik wynikowy:{' '}
                     <span className="font-mono text-ink">{expectedOutputName}</span>

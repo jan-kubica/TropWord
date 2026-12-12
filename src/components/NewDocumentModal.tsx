@@ -17,6 +17,27 @@ export interface NewDocumentModalProps {
   }) => Promise<void>;
 }
 
+/**
+ * QA R2 P2-12: validates a new document filename before creation so path separators or OS-forbidden characters
+ * (e.g. `a/b\c?.docx`) are rejected explicitly instead of being silently rewritten to `c_.docx`.
+ */
+export function validateNewDocumentFileName(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Podaj nazwę nowego pliku .docx.';
+  if (/[\\/]/.test(trimmed)) {
+    return 'Nazwa nowego dokumentu nie może zawierać ścieżek ani znaków „/” lub „\\”. Wpisz samą nazwę pliku.';
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[<>:"|?*\x00-\x1f\u202A-\u202E\u2066-\u2069]/.test(trimmed)) {
+    return 'Nazwa nowego dokumentu zawiera niedozwolone znaki (< > : " | ? *). Użyj liter, cyfr, spacji, myślnika lub podkreślenia.';
+  }
+  const stem = trimmed.replace(/\.docx$/i, '').replace(/[. ]+$/g, '');
+  if (!stem || /^\.+$/.test(stem)) {
+    return 'Podaj właściwą nazwę pliku przed rozszerzeniem .docx.';
+  }
+  return null;
+}
+
 function suggestUniqueFileName(base: string, existing: readonly string[]): string {
   const taken = new Set(existing.map((n) => n.toLowerCase()));
   if (!taken.has(base.toLowerCase())) return base;
@@ -50,13 +71,17 @@ export function NewDocumentModal({
     }
   };
 
+  const nameValidationError = fileNameTouched ? validateNewDocumentFileName(fileName) : null;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = fileName.trim();
-    if (!trimmed) {
-      setError('Podaj nazwę nowego pliku .docx.');
+    const validationError = validateNewDocumentFileName(fileName);
+    if (validationError) {
+      setFileNameTouched(true);
+      setError(validationError);
       return;
     }
+    const trimmed = fileName.trim();
     setError(null);
     setBusy(true);
     try {
@@ -175,9 +200,9 @@ export function NewDocumentModal({
             </div>
           </div>
 
-          {error && (
-            <p className="text-label text-danger bg-danger-soft border border-danger-strong rounded-ui px-3 py-2">
-              {error}
+          {(error || nameValidationError) && (
+            <p role="alert" className="text-label text-danger bg-danger-soft border border-danger-strong rounded-ui px-3 py-2">
+              {error ?? nameValidationError}
             </p>
           )}
 
@@ -192,7 +217,7 @@ export function NewDocumentModal({
             </button>
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || Boolean(nameValidationError)}
               data-testid="new-doc-submit"
               className="inline-flex items-center gap-1.5 px-4 py-1.5 text-label font-medium action-primary transition-colors"
             >
