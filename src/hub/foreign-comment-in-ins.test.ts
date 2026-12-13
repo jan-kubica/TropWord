@@ -218,16 +218,111 @@ for (const engine of ['folio', 'ooxml'] as const) {
     for (const variant of variants.slice(0, 3)) {
       const { hub, docId } = await open(t, engine, variant.paragraph, bobParagraph);
       const edit = await hub.executeMcpTool('propose_edit', { docId, anchorId: 'p_002', oldText: 'i inne', newText: 'oraz inne', reason: 'Próba' }) as { status: string; reason?: string };
+      assert.equal(edit.status, 'applied', `${variant.label}: ${edit.reason}`);
       // a new comment of the assistant in the same paragraph writes the paragraph again with the ranges of its comments
       const added = await hub.executeMcpTool('propose_comment', { docId, anchorId: 'p_002', quote: 'Wytworzone', body: 'Uwaga Asystenta', category: 'question' }) as { status: string; reason?: string };
-      // folio refuses a new comment in a paragraph with a foreign comment started in an insertion (as it did before this change);
-      // the ooxml engine writes it, and must not write the foreign comment's range once more
-      if (engine === 'ooxml') assert.equal(added.status, 'applied', added.reason);
-      else if (added.status !== 'applied') assert.match(added.reason ?? '', /^nie zastosowano: /);
+      assert.equal(added.status, 'applied', `${variant.label}: ${added.reason}`);
       const parts = await workingParts(hub, docId);
-      if (edit.status === 'applied') assert.ok(parts.document.includes('oraz'), `${variant.label}: the edit is in`);
+      assert.ok(parts.document.includes('oraz'), `${variant.label}: the edit is in`);
       assertCommentIntact(parts, `${engine} ${variant.label}`);
       assertBartoszUntouched(parts, `${engine} ${variant.label}`);
+    }
+  });
+
+  // ---- Word-formatted commentReference run inside a foreign tracked revision ----
+
+  const wordStyledRef = (id: number) =>
+    `<w:r w:rsidR="001C5534"><w:rPr><w:rStyle w:val="Odwoaniedokomentarza"/><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:lang w:eastAsia="en-US"/></w:rPr><w:commentReference w:id="${id}"/></w:r>`;
+
+  test(`[${engine}] propose_comment and propose_edit succeed in a paragraph where Word wrapped a styled commentReference in a foreign w:ins, keeping every foreign revision byte-identical`, async (t) => {
+    const ins15 = ins(15, `${run(' ')}<w:commentRangeStart w:id="16"/>${run('w sposób zabezpieczający ')}`);
+    const ins17 = ins(17, wordStyledRef(16));
+    const ins18 = ins(18, run(' jakość'));
+    const del19 = del(19, 'stare zasady ');
+    const paragraph =
+      `<w:p w14:paraId="00000020">${run('Produkty w opakowania zbiorcze na czas transportu')}` +
+      `${ins15}<w:commentRangeEnd w:id="16"/>${ins17}${ins18}${run(' ')}${del19}${run('oraz pozostałe warunki dostawy.')}</w:p>`;
+    const { hub, docId } = await open(t, engine, paragraph, bobParagraph);
+
+    const beforeComment = await hub.executeMcpTool('propose_comment', {
+      docId,
+      anchorId: 'p_002',
+      quote: 'opakowania zbiorcze',
+      body: 'Uwaga Asystenta przed cudzą zmianą',
+      category: 'question',
+    }) as { status: string; commentId?: string; reason?: string };
+    assert.equal(beforeComment.status, 'applied', beforeComment.reason);
+
+    const afterComment = await hub.executeMcpTool('propose_comment', {
+      docId,
+      anchorId: 'p_002',
+      quote: 'warunki dostawy',
+      body: 'Uwaga Asystenta po cudzej zmianie',
+      category: 'question',
+    }) as { status: string; commentId?: string; reason?: string };
+    assert.equal(afterComment.status, 'applied', afterComment.reason);
+
+    const edit = await hub.executeMcpTool('propose_edit', {
+      docId,
+      anchorId: 'p_002',
+      oldText: 'opakowania zbiorcze',
+      newText: 'opakowania zbiorcze (paletowe)',
+      reason: 'Doprecyzowanie',
+    }) as { status: string; reason?: string };
+    assert.equal(edit.status, 'applied', edit.reason);
+
+    const parts = await workingParts(hub, docId);
+    assert.ok(parts.document.includes(ins15), `${engine}: w:ins#15 stays byte-identical`);
+    assert.ok(parts.document.includes(ins17), `${engine}: w:ins#17 with Word rPr stays byte-identical`);
+    assert.ok(parts.document.includes(ins18), `${engine}: w:ins#18 stays byte-identical`);
+    assert.ok(parts.document.includes(del19), `${engine}: w:del#19 stays byte-identical`);
+    assertCommentIntact(parts, `${engine} Word-styled ref in ins`);
+    assert.equal(commentRangeText(parts.document, '16'), 'w sposób zabezpieczający ');
+    assertBartoszUntouched(parts, `${engine} Word-styled ref in ins`);
+
+    const snap = await inspect(hub, docId);
+    const p2Comments = snap.comments.filter((c) => c.anchorId === 'p_002');
+    assert.equal(p2Comments.length, 3, 'Anna comment plus both Assistant comments are anchored to p_002');
+  });
+
+  test(`[${engine}] propose_comment succeeds when a Word-styled commentReference sits in a foreign w:del or carries a foreign rPrChange`, async (t) => {
+    const delRef = `<w:del w:id="17" w:author="${anna}" w:date="${when}">${wordStyledRef(16)}</w:del>`;
+    const paraDelRef =
+      `<w:p w14:paraId="00000020">${run('Zapis o opakowaniach zbiorczych. ')}<w:commentRangeStart w:id="16"/>${del(15, 'stary tekst')}<w:commentRangeEnd w:id="16"/>${delRef}${run(' Koniec.')}</w:p>`;
+    {
+      const { hub, docId } = await open(t, engine, paraDelRef, bobParagraph);
+      const added = await hub.executeMcpTool('propose_comment', {
+        docId,
+        anchorId: 'p_002',
+        quote: 'opakowaniach zbiorczych',
+        body: 'Uwaga Asystenta',
+        category: 'question',
+      }) as { status: string; reason?: string };
+      assert.equal(added.status, 'applied', added.reason);
+      const parts = await workingParts(hub, docId);
+      assert.ok(parts.document.includes(delRef), `${engine}: w:del wrapping styled commentReference stays byte-identical`);
+      assertCommentIntact(parts, `${engine} ref in del`);
+      assertBartoszUntouched(parts, `${engine} ref in del`);
+    }
+
+    const rPrChangeRef =
+      `<w:r w:rsidR="001C5534"><w:rPr><w:rStyle w:val="Odwoaniedokomentarza"/><w:rPrChange w:id="25" w:author="${anna}" w:date="${when}"><w:rPr/></w:rPrChange></w:rPr><w:commentReference w:id="16"/></w:r>`;
+    const paraRPrChange =
+      `<w:p w14:paraId="00000020">${run('Zapis o opakowaniach zbiorczych. ')}<w:commentRangeStart w:id="16"/>${run('fragment')}<w:commentRangeEnd w:id="16"/>${rPrChangeRef}${run(' Koniec.')}</w:p>`;
+    {
+      const { hub, docId } = await open(t, engine, paraRPrChange, bobParagraph);
+      const added = await hub.executeMcpTool('propose_comment', {
+        docId,
+        anchorId: 'p_002',
+        quote: 'opakowaniach zbiorczych',
+        body: 'Uwaga Asystenta',
+        category: 'question',
+      }) as { status: string; reason?: string };
+      assert.equal(added.status, 'applied', added.reason);
+      const parts = await workingParts(hub, docId);
+      assert.ok(parts.document.includes(rPrChangeRef), `${engine}: commentReference run with foreign rPrChange stays byte-identical`);
+      assertCommentIntact(parts, `${engine} ref with rPrChange`);
+      assertBartoszUntouched(parts, `${engine} ref with rPrChange`);
     }
   });
 
@@ -275,4 +370,50 @@ test('[ooxml] accepting a deletion that is the whole range of a comment keeps th
   const parts = await workingParts(hub, docId);
   assertCommentIntact(parts, 'ooxml');
   assert.equal(commentRangeText(parts.document, '16'), '');
+});
+
+test('[folio] propose_comment whose quote splits a foreign w:ins is still refused and leaves the foreign revision untouched', async (t) => {
+  const ins15 = ins(15, `${run(' ')}<w:commentRangeStart w:id="16"/>${run('w sposób zabezpieczający ich')}`);
+  const ins17 = ins(17, `<w:r w:rsidR="001C5534"><w:rPr><w:rStyle w:val="Odwoaniedokomentarza"/><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:commentReference w:id="16"/></w:r>`);
+  const paragraph = `<w:p w14:paraId="00000020">${run('Produkty w opakowania zbiorcze')}${ins15}<w:commentRangeEnd w:id="16"/>${ins17}${run(' dalej.')}</w:p>`;
+  const { hub, docId } = await open(t, 'folio', paragraph, bobParagraph);
+  const before = await workingParts(hub, docId);
+
+  const partial = await hub.executeMcpTool('propose_comment', {
+    docId,
+    anchorId: 'p_002',
+    quote: 'w sposób zabezpieczający',
+    body: 'Komentarz dzielący cudzą wstawkę',
+    category: 'question',
+  }) as { status: string; reason?: string };
+  assert.equal(partial.status, 'rejected');
+  assert.equal(
+    partial.reason,
+    'nie zastosowano: ta operacja zmieniłaby zmianę lub komentarz innego autora (Anna Kawka) w miejscu p_002.',
+  );
+  assert.deepEqual(await workingParts(hub, docId), before);
+});
+
+test('[folio] replying to a foreign comment anchored inside a foreign w:ins is still refused (folio would inject reply markers into the foreign w:ins)', async (t) => {
+  const ins15 = ins(15, `${run(' ')}<w:commentRangeStart w:id="16"/>${run('w sposób zabezpieczający')}`);
+  const ins17 = ins(17, `<w:r w:rsidR="001C5534"><w:rPr><w:rStyle w:val="Odwoaniedokomentarza"/><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:commentReference w:id="16"/></w:r>`);
+  const paragraph = `<w:p w14:paraId="00000020">${run('Produkty w opakowania zbiorcze')}${ins15}<w:commentRangeEnd w:id="16"/>${ins17}${run(' dalej.')}</w:p>`;
+  const { hub, docId, snapshot } = await open(t, 'folio', paragraph, bobParagraph);
+  const c16 = snapshot.comments.find((c) => c.author === anna);
+  assert.ok(c16);
+  const before = await workingParts(hub, docId);
+
+  const reply = await hub.executeMcpTool('propose_comment', {
+    docId,
+    anchorId: 'p_002',
+    replyToCommentId: c16.id,
+    body: 'Odpowiedź Asystenta',
+    category: 'question',
+  }) as { status: string; reason?: string };
+  assert.equal(reply.status, 'rejected');
+  assert.equal(
+    reply.reason,
+    'nie zastosowano: ta operacja zmieniłaby zmianę lub komentarz innego autora (Anna Kawka) w miejscu p_002.',
+  );
+  assert.deepEqual(await workingParts(hub, docId), before);
 });

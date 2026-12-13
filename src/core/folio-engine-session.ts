@@ -805,6 +805,12 @@ export class FolioEngineSession implements EngineSession {
       },
       shortened);
     let bytes = await this.stripSynthesizedTrailingParagraphs(stableBytes, scopeParagraphs, beforeXml || undefined);
+    bytes = await this.restoreCommentReferenceRuns(
+      bytes,
+      beforeXml || undefined,
+      bytes === saved && savedXml ? savedXml : undefined,
+      scope.decided,
+    );
     if (scope.transform) {
       const zip = await JSZip.loadAsync(bytes);
       const entry = zip.file('word/document.xml');
@@ -952,6 +958,32 @@ export class FolioEngineSession implements EngineSession {
     }
     if (edits.length === 0) return candidate;
     zip.file('word/document.xml', declaredAsUtf8(applyXmlEdits(afterXml, edits)));
+    const patched = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    return fromFolioView(patched, this.utf16);
+  }
+
+  /**
+   * Restores pre-existing pure `<w:commentReference>` runs from `beforeXml` when folio rewrote them to its hardcoded
+   * `<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="..."/></w:r>`.
+   */
+  private async restoreCommentReferenceRuns(
+    candidate: Uint8Array,
+    preloadedBeforeXml?: string,
+    preloadedAfterXml?: string,
+    decided?: ReadonlySet<number>,
+  ): Promise<Uint8Array> {
+    if (preloadedAfterXml !== undefined && !preloadedAfterXml.includes(FOLIO_COMMENT_REF_PREFIX)) {
+      return candidate;
+    }
+    const zip = await JSZip.loadAsync(candidate);
+    const entry = zip.file('word/document.xml');
+    if (!entry) return candidate;
+    const afterXml = preloadedAfterXml ?? decodeXmlBytes(await entry.async('uint8array'), false);
+    if (!afterXml.includes(FOLIO_COMMENT_REF_PREFIX)) return candidate;
+    const beforeXml = preloadedBeforeXml || await documentXml(this.current);
+    const restored = restoreCommentReferenceRunsXml(beforeXml, afterXml, decided);
+    if (restored === afterXml) return candidate;
+    zip.file('word/document.xml', declaredAsUtf8(restored));
     const patched = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
     return fromFolioView(patched, this.utf16);
   }
@@ -2410,4 +2442,131 @@ function lastFlowBlock(children: readonly XmlElementSpan[]): 'paragraph' | 'tabl
   const el = lastFlowBlockElement(children);
   if (!el) return undefined;
   return el.name === 'w:p' ? 'paragraph' : 'table';
+}
+
+const FOLIO_COMMENT_REF_PREFIX = '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference ';
+
+function commentReferenceIdOfRun(xml: string, run: XmlElementSpan): string | undefined {
+  if (run.name !== 'w:r') return undefined;
+  const children = run.children;
+  let ref: XmlElementSpan | undefined;
+  if (children.length === 1 && children[0]!.name === 'w:commentReference') {
+    ref = children[0];
+  } else if (children.length === 2 && children[0]!.name === 'w:rPr' && children[1]!.name === 'w:commentReference') {
+    ref = children[1];
+  } else {
+    return undefined;
+  }
+  let cursor = run.openEnd;
+  for (const child of children) {
+    if (xml.slice(cursor, child.start).trim() !== '') return undefined;
+    cursor = child.end;
+  }
+  if (xml.slice(cursor, run.closeStart).trim() !== '') return undefined;
+  const openTag = xml.slice(ref.start, ref.openEnd);
+  const match = /\sw:id\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(openTag);
+  return match ? unescapeXml(match[1] ?? match[2] ?? '') : undefined;
+}
+
+function hasDecidedRevisionInside(xml: string, span: XmlElementSpan, decided: ReadonlySet<number>): boolean {
+  if (decided.size === 0) return false;
+  const walk = (el: XmlElementSpan): boolean => {
+    const open = xml.slice(el.start, el.openEnd);
+    const idMatch = /\sw:id\s*=\s*(?:"(\d+)"|'(\d+)')/.exec(open);
+    if (idMatch && el.name !== 'w:commentReference' && decided.has(Number(idMatch[1] ?? idMatch[2]))) {
+      return true;
+    }
+    return el.children.some(walk);
+  };
+  return span.children.some(walk);
+}
+
+function hasRichRunProps(xml: string, run: XmlElementSpan): boolean {
+  const rPr = run.children[0];
+  if (!rPr || rPr.name !== 'w:rPr') return false;
+  const open = xml.slice(rPr.start, rPr.openEnd);
+  if (/\s[^\s=/>]+\s*=/.test(open.slice('<w:rPr'.length))) return true;
+  if (rPr.children.length === 0) return false;
+  return !(rPr.children.length === 1 && rPr.children[0]!.name === 'w:rStyle');
+}
+
+/**
+ * Folio's paragraph serializer rewrites any `<w:commentReference>` run in a touched paragraph to a hardcoded
+ * `<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="..."/></w:r>`, dropping Word's
+ * original `<w:rPr>` (localized style such as `Odwoaniedokomentarza`, font/lang properties, `w:rsidR`, or tracked
+ * `w:rPrChange`). When that run sits inside a tracked revision (`w:ins`/`w:del`/`w:moveFrom`/`w:moveTo`) or carries
+ * run properties beyond a bare `w:rStyle`, that lossy rewrite alters the foreign element and makes the
+ * foreign-invariant guard refuse operations on the paragraph. Restore each uniquely matched pre-existing pure
+ * `<w:commentReference>` run byte-for-byte from `beforeXml` in those cases.
+ */
+function restoreCommentReferenceRunsXml(
+  beforeXml: string,
+  afterXml: string,
+  decided?: ReadonlySet<number>,
+): string {
+  if (!afterXml.includes(FOLIO_COMMENT_REF_PREFIX) || !beforeXml.includes('commentReference')) {
+    return afterXml;
+  }
+  const beforeRuns = new Map<string, string | null>();
+  const recordBefore = (el: XmlElementSpan, inRevision: boolean): void => {
+    if (el.name === 'w:commentReference') {
+      const openTag = beforeXml.slice(el.start, el.openEnd);
+      const match = /\sw:id\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(openTag);
+      const id = match ? unescapeXml(match[1] ?? match[2] ?? '') : undefined;
+      if (id !== undefined) beforeRuns.set(id, null);
+      return;
+    }
+    if (el.name === 'w:r') {
+      const id = commentReferenceIdOfRun(beforeXml, el);
+      if (id !== undefined) {
+        const needsRestore = inRevision || hasRichRunProps(beforeXml, el);
+        if (!needsRestore || beforeRuns.has(id) || (decided && hasDecidedRevisionInside(beforeXml, el, decided))) {
+          beforeRuns.set(id, null);
+        } else {
+          beforeRuns.set(id, beforeXml.slice(el.start, el.end));
+        }
+        return;
+      }
+    }
+    const nextInRev = inRevision || el.name === 'w:ins' || el.name === 'w:del' || el.name === 'w:moveFrom' || el.name === 'w:moveTo';
+    for (const child of el.children) recordBefore(child, nextInRev);
+  };
+  for (const root of indexXmlElements(beforeXml)) recordBefore(root, false);
+  if (beforeRuns.size === 0) return afterXml;
+
+  const afterCounts = new Map<string, number>();
+  const afterCandidates: Array<{ id: string; span: XmlElementSpan }> = [];
+  const collectAfter = (el: XmlElementSpan): void => {
+    if (el.name === 'w:commentReference') {
+      const openTag = afterXml.slice(el.start, el.openEnd);
+      const match = /\sw:id\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(openTag);
+      const id = match ? unescapeXml(match[1] ?? match[2] ?? '') : undefined;
+      if (id !== undefined) afterCounts.set(id, (afterCounts.get(id) ?? 0) + 1);
+      return;
+    }
+    if (el.name === 'w:r') {
+      const id = commentReferenceIdOfRun(afterXml, el);
+      if (id !== undefined) {
+        afterCounts.set(id, (afterCounts.get(id) ?? 0) + 1);
+        const outer = afterXml.slice(el.start, el.end);
+        const synthetic = `${FOLIO_COMMENT_REF_PREFIX}w:id="${escapeXml(id)}"/></w:r>`;
+        if (outer === synthetic) {
+          afterCandidates.push({ id, span: el });
+        }
+        return;
+      }
+    }
+    for (const child of el.children) collectAfter(child);
+  };
+  for (const root of indexXmlElements(afterXml)) collectAfter(root);
+
+  const edits: XmlEdit[] = [];
+  for (const { id, span } of afterCandidates) {
+    if (afterCounts.get(id) !== 1) continue;
+    const original = beforeRuns.get(id);
+    if (!original) continue;
+    if (original === afterXml.slice(span.start, span.end)) continue;
+    edits.push({ span, replacement: original });
+  }
+  return edits.length === 0 ? afterXml : applyXmlEdits(afterXml, edits);
 }
