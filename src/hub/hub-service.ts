@@ -54,6 +54,7 @@ import {
   validateProposeEdit,
 } from '../core/anchor-validator';
 import { engineFromEnvironment, openEngineSession } from '../core/engine-registry';
+import { normalizeDuplicateRevisions } from '../core/noop-revisions';
 import { FOLIO_STORY_RESOLUTION_MESSAGE, FolioEngineSession } from '../core/folio-engine-session';
 import type { EngineKind, EngineOpenMeta, EngineSession, ForeignChangeKey, SessionMetadata, VerifiedBytes } from '../core/engine-session';
 import { exportBytesForClient, roundDateToMinuteIso } from '../core/export-layer';
@@ -851,8 +852,9 @@ export class LexDocxHubService {
     return this.sessions.get(docId)?.projection;
   }
 
-  private openSession(bytes: Uint8Array, meta: Partial<EngineOpenMeta> & Pick<EngineOpenMeta, 'docId' | 'fileName'>): Promise<EngineSession> {
-    return openEngineSession(this.engine, bytes, {
+  private async openSession(bytes: Uint8Array, meta: Partial<EngineOpenMeta> & Pick<EngineOpenMeta, 'docId' | 'fileName'>): Promise<EngineSession> {
+    const prepared = await normalizeDuplicateRevisions(bytes);
+    return openEngineSession(this.engine, prepared, {
       originalPath: '',
       workingPath: '',
       sessionPath: '',

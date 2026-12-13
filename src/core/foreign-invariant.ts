@@ -436,20 +436,34 @@ const wordTag = (name: string): string => `{${WORD_NS}}${name}`;
  * R5-1: such a run, once it holds nothing but the mark, is dropped from the identity altogether.
  * Works on the parsed tree, so it does not depend on the prefix the file uses for the Word namespace.
  */
-function withoutMarkStyle(element: XmlElement): void {
-  element.children.forEach(withoutMarkStyle);
+function withoutMarkStyle(element: XmlElement, insideComment = false): void {
+  const inComment = insideComment || element.tag === wordTag('comment');
+  element.children.forEach((child) => withoutMarkStyle(child, inComment));
   // R5-1: the run that holds only the mark is not part of the identity at all. folio gives every comment paragraph that run
   // when it saves; a comment written without it (python-docx, converters, the hub's sample contracts) would otherwise look
   // changed, and every later write of the document would be refused.
   const isBareMark = (child: XmlElement): boolean =>
     child.tag === wordTag('r') && child.children.length === 1 && child.children[0].tag === wordTag('annotationRef');
-  if (element.children.some(isBareMark)) {
-    element.children = element.children.filter((child) => !isBareMark(child));
-    if (element.order) element.order = element.order.filter((node) => typeof node === 'string' || !isBareMark(node));
+  // Google Docs exports put content-less runs (e.g. `<w:r><w:rPr><w:rtl w:val="0"/></w:rPr></w:r>`, no text or other
+  // content) inside blank paragraphs of multi-paragraph comments and trailing inside `w:ins`/`w:del`; folio drops
+  // those content-less runs when saving. Any run with text, content children, or a tracked `w:rPrChange` stays.
+  const isEmptyRun = (child: XmlElement): boolean =>
+    child.tag === wordTag('r') &&
+    child.text === '' &&
+    child.children.every((grand) => grand.tag === wordTag('rPr') && !grand.children.some((prop) => prop.tag === wordTag('rPrChange')));
+  const isRevisionWrapper =
+    element.tag === wordTag('ins') || element.tag === wordTag('del') || element.tag === wordTag('moveFrom') || element.tag === wordTag('moveTo');
+  const allowEmptyRunDrop =
+    (inComment && element.tag === wordTag('p')) ||
+    (isRevisionWrapper && element.children.some((child) => !isEmptyRun(child)));
+  const dropChild = (child: XmlElement): boolean => isBareMark(child) || (allowEmptyRunDrop && isEmptyRun(child));
+  if (element.children.some(dropChild)) {
+    element.children = element.children.filter((child) => !dropChild(child));
+    if (element.order) element.order = element.order.filter((node) => typeof node === 'string' || !dropChild(node));
   }
   if (element.tag !== wordTag('r') || element.children.length !== 2) return;
   const [first, second] = element.children;
-  if (first.tag !== wordTag('rPr') || second.tag !== wordTag('annotationRef')) return;
+  if (first.tag !== wordTag('rPr') || (second.tag !== wordTag('annotationRef') && second.tag !== wordTag('commentReference'))) return;
   const onlyStyle = first.attrs.length === 0 && (first.children.length === 0 || (first.children.length === 1 && first.children[0].tag === wordTag('rStyle')));
   if (onlyStyle) {
     element.children = [second];

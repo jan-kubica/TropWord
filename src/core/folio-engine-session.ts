@@ -25,7 +25,7 @@ import { TYPOGRAPHY_REVIEW_LOCK, hasOpenVerificationFlag, normalizeCitationVerif
 import { textHunks } from './text-hunks';
 import { editorAdapter } from './editor-adapter';
 import { foreignChangeKeys, parseDocxBuffer, resolveStoryChange, type ForeignChangeKey } from './ooxml-engine';
-import { applyXmlEdits, documentParagraphPlaces, packageExportParts, passiveWordParts, repairParagraphContainers, storyPartName, storyPartsByDocument, type XmlEdit } from './ooxml-structure';
+import { applyXmlEdits, documentParagraphPlaces, packageExportParts, passiveWordParts, repairParagraphContainers, storyPartName, storyPartsByDocument, unsupportedStoryChange, type XmlEdit } from './ooxml-structure';
 import { paraIdAt, w14ParaIdOf, w14Prefixes, withParaIds } from './para-ids';
 import { withCommentParaIds } from './comment-para-ids';
 import { NO_UTF16_PARTS, fromFolioView, toFolioView, utf16Parts, type Utf16Parts } from './folio-input';
@@ -630,6 +630,7 @@ export class FolioEngineSession implements EngineSession {
         if (m) flaggedCompanionIds.add(m[1]);
       }
     }
+    const folioKnownIds = new Set(this.folioChanges().map((change) => change.id));
     return {
       ...snap,
       trackedChanges: snap.trackedChanges.map((change) => {
@@ -639,7 +640,17 @@ export class FolioEngineSession implements EngineSession {
           change.changeId.startsWith('part:') ||
           change.changeId.startsWith('nested:') ||
           change.changeId.startsWith('pkg:');
-        const revIds = !isNonBodyPart && !isSpecialChange ? this.revisionIds(change.changeId) : [];
+        const bodyPartMatch = /^part:word\/document\.xml:w:(?:ins|del|moveFrom|moveTo):(\d+)$/.exec(change.changeId);
+        // Inline revisions inside w:sdt / w:hyperlink / w:fldSimple in word/document.xml are listed as `part:word/document.xml:…`
+        // with `unsupportedStoryChange` by the OOXML projection, but folio can decide them when they are in `folioChanges()`.
+        const folioDecidableBodyPart = Boolean(
+          bodyPartMatch &&
+          change.resolutionMessage === unsupportedStoryChange &&
+          folioKnownIds.has(Number(bodyPartMatch[1])),
+        );
+        const revIds = !isNonBodyPart && !isSpecialChange
+          ? this.revisionIds(change.changeId)
+          : folioDecidableBodyPart ? [Number(bodyPartMatch![1])] : [];
         const markMatch = /^part:word\/document\.xml:w:(?:ins|del):(\d+)$/.exec(change.changeId);
         const flaggedCompanion = Boolean(markMatch && flaggedCompanionIds.has(markMatch[1]));
         let companionChangeIds: string[] | undefined;
@@ -659,6 +670,7 @@ export class FolioEngineSession implements EngineSession {
         }
         const withMeta = {
           ...(revIds.length > 0 ? { ...change, revisionIds: revIds } : change),
+          ...(folioDecidableBodyPart ? { resolutionMessage: undefined } : {}),
           ...(companionChangeIds ? { companionChangeIds } : {}),
           ...(flaggedCompanion && !change.needsVerification ? { needsVerification: true } : {}),
         };

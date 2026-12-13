@@ -21,11 +21,13 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { collectForeignElements, describeForeignInvariantViolation, readForeignPackageParts } from '../../src/core/foreign-invariant';
+import { normalizeDuplicateRevisions } from '../../src/core/noop-revisions';
 import { foreignChangeKeys, type ForeignChangeKey } from '../../src/core/ooxml-engine';
 import { LexDocxHubService } from '../../src/hub/hub-service';
 import type { EngineKind } from '../../src/core/engine-session';
 import { buildFx6, FX6_CASES, type Fx6Case } from '../fixtures/gen/cases';
 import { ENGINES, LAWYER } from './helpers';
+import { foreignContent } from '../helpers/word-output-checks';
 
 const frozenDir = path.join(import.meta.dirname, '..', 'fixtures', 'gen');
 const OWN = new Set(['Asystent', LAWYER]);
@@ -39,7 +41,8 @@ const MAX_DECISIONS = 6;
 async function resolvedKeys(original: Buffer, change: { changeId: string; author: string }): Promise<ForeignChangeKey[]> {
   const id = /(?:^chg_|:)(\d+)(?::[a-z0-9]+)?$/.exec(change.changeId)?.[1];
   if (!id) return [];
-  return collectForeignElements(await readForeignPackageParts(original), OWN)
+  const baseline = await normalizeDuplicateRevisions(original);
+  return collectForeignElements(await readForeignPackageParts(baseline), OWN)
     .filter((element) => element.kind === 'authored' && element.revisionId === id && element.author === change.author)
     .map((element) => ({ part: element.part, name: element.name, revisionId: id, author: element.author }));
 }
@@ -75,8 +78,12 @@ const currentBytes = (w: Workspace): Buffer => fs.readFileSync(fs.existsSync(w.w
 const directory = (w: Workspace): string => fs.readdirSync(w.dir).sort().join(',');
 
 async function foreignViolation(before: Buffer, after: Buffer, keys: readonly ForeignChangeKey[], engine: EngineKind, options: { dropComments?: boolean; allowAddedCopies?: boolean } = {}): Promise<string | null> {
+  // Owner decision: packages whose revision elements reuse the same w:id (e.g. fx6-repeated-ids, Google Docs exports)
+  // are normalized once at open (unique revision w:ids, empty marks and author-less no-op tblGridChange dropped);
+  // packages without duplicated ids stay byte-for-byte strict (normalizeDuplicateRevisions is a no-op for them).
+  const baseline = await normalizeDuplicateRevisions(before);
   return describeForeignInvariantViolation(
-    collectForeignElements(await readForeignPackageParts(before), OWN),
+    collectForeignElements(await readForeignPackageParts(baseline), OWN),
     collectForeignElements(await readForeignPackageParts(after), OWN),
     keys,
     { ...options, canonical: engine === 'folio' },
@@ -143,8 +150,14 @@ for (const engine of ENGINES) {
           assert.ok(currentBytes(w).equals(before), `${fx6.name} ${mode}: a refused export changed the package`);
           assert.equal(directory(w), files, `${fx6.name} ${mode}: a refused export wrote a file`);
         } else {
-          const violation = await foreignViolation(before, fs.readFileSync(output!.outputPath), [], engine, { dropComments: mode === 'clean', allowAddedCopies: mode === 'redline' });
+          const exportedBytes = fs.readFileSync(output!.outputPath);
+          const violation = await foreignViolation(before, exportedBytes, [], engine, { dropComments: mode === 'clean', allowAddedCopies: mode === 'redline' });
           assert.equal(violation, null, `${fx6.name} ${mode}: foreign content changed in the export: ${violation}`);
+          if (fx6.name === 'fx6-repeated-ids' && mode === 'redline') {
+            const rawBefore = await foreignContent(before, ['Asystent', LAWYER]);
+            const rawAfter = await foreignContent(exportedBytes, ['Asystent', LAWYER]);
+            assert.deepEqual(rawAfter.revisions, rawBefore.revisions, `${fx6.name} ${mode}: author/kind/date/text of other authors' revisions must stay identical`);
+          }
         }
       }
     });

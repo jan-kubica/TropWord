@@ -116,7 +116,7 @@ function paragraphsOf(xml: string): Paragraph[] {
   const found: Paragraph[] = [];
   const header = xml.match(/<w:document\b[^>]*>/)?.[0] ?? '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">';
   const counters = new Map<string, number>();
-  const visit = (element: XmlElementSpan, place: string, index: number): void => {
+  const visit = (element: XmlElementSpan, place: string, index: number, insideParagraph = false): void => {
     if (element.name === 'w:p') {
       const outer = xml.slice(element.start, element.end);
       const open = xml.slice(element.start, element.openEnd);
@@ -137,18 +137,21 @@ function paragraphsOf(xml: string): Paragraph[] {
       found.push({ raw, get canon() { return canonical(); }, paraId: w14ParaIdOf(open, prefixes), text, place });
     }
     let here = place;
-    if (element.name === 'w:tbl' || element.name === 'w:txbxContent' || element.name === 'w:sdtContent') {
+    // Inline w:sdt inside w:p (e.g. Google Docs goog_rdk wrappers around tracked changes) is part of that paragraph,
+    // not a block container; counting it would shift the container index of every block-level w:sdtContent after it.
+    if (element.name === 'w:tbl' || element.name === 'w:txbxContent' || (element.name === 'w:sdtContent' && !insideParagraph)) {
       const n = counters.get(element.name) ?? 0;
       counters.set(element.name, n + 1);
       here = `${place}/${element.name}#${n}`;
     } else if (element.name === 'w:tr' || element.name === 'w:tc') {
       here = `${place}/${element.name}#${index}`;
     }
+    const nextInsideParagraph = element.name === 'w:txbxContent' ? false : insideParagraph || element.name === 'w:p';
     const seen = new Map<string, number>();
     for (const child of element.children) {
       const i = seen.get(child.name) ?? 0;
       seen.set(child.name, i + 1);
-      visit(child, here, i);
+      visit(child, here, i, nextInsideParagraph);
     }
   };
   indexXmlElements(xml).forEach((element) => visit(element, '', 0));

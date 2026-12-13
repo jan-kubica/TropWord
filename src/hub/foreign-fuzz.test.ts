@@ -11,6 +11,7 @@ import {
   describeForeignInvariantViolation,
   readForeignPackageParts,
 } from '../core/foreign-invariant';
+import { normalizeDuplicateRevisions } from '../core/noop-revisions';
 import { foreignChangeKeys, parseDocxBuffer } from '../core/ooxml-engine';
 import type { ForeignChangeKey } from '../core/ooxml-engine';
 import { LexDocxHubService } from './hub-service';
@@ -164,7 +165,7 @@ for (const engine of ENGINES) test(`[${engine}] N2 fuzz seeds ${seeds.join(',')}
           continue;
         }
         const compared = outputPath && fs.existsSync(outputPath) ? fs.readFileSync(outputPath) : after;
-        const beforeParts = await readForeignPackageParts(before);
+        const beforeParts = await readForeignPackageParts(await normalizeDuplicateRevisions(before));
         const afterParts = await readForeignPackageParts(compared);
         const violation = describeForeignInvariantViolation(
           collectForeignElements(beforeParts, own),
