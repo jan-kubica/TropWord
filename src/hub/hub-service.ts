@@ -2017,9 +2017,12 @@ export class LexDocxHubService {
       this.readSidecar(model.sessionPath);
       const beforeSnap = await this.snapshotOf(session, 'none');
       // Only the changes this bulk decision may resolve need keys (see resolveChange).
-      const keysByChange = new Map(beforeSnap.trackedChanges
+      const targetChangeIds = beforeSnap.trackedChanges
         .filter((change) => !onlyAuthor || change.author === onlyAuthor)
-        .map((change) => [change.changeId, session.foreignChangeKeys([change.changeId])]));
+        .map((change) => change.changeId);
+      const keysByChange = session.foreignChangeKeysByChange
+        ? session.foreignChangeKeysByChange(targetChangeIds)
+        : new Map(targetChangeIds.map((changeId) => [changeId, session.foreignChangeKeys([changeId])]));
       const { targets, changeIds, flaggedChangeIds } = await this.guarded(session, () =>
         session.resolveChangesByAuthor(action, onlyAuthor, beforeSnap.trackedChanges, this.defaultAuthor));
       let blocked: string | null = null;

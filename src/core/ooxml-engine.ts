@@ -49,6 +49,7 @@ export {
   bodyPropertyRevisions,
   documentParagraphPlaces,
   foreignChangeKeys,
+  foreignChangeKeysByChange,
   nestedRevisionSummaries,
   paragraphContainerViolation,
   paragraphContainerViolations,

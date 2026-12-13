@@ -24,7 +24,7 @@ import type { TypographyApplyResult, TypographyUpdate } from './legal-audit';
 import { TYPOGRAPHY_REVIEW_LOCK, hasOpenVerificationFlag, normalizeCitationVerifications, typographyUpdates } from './legal-audit';
 import { textHunks } from './text-hunks';
 import { editorAdapter } from './editor-adapter';
-import { foreignChangeKeys, parseDocxBuffer, resolveStoryChange, type ForeignChangeKey } from './ooxml-engine';
+import { foreignChangeKeys, foreignChangeKeysByChange, parseDocxBuffer, resolveStoryChange, type ForeignChangeKey } from './ooxml-engine';
 import { applyXmlEdits, documentParagraphPlaces, packageExportParts, passiveWordParts, repairParagraphContainers, storyPartName, storyPartsByDocument, unsupportedStoryChange, type XmlEdit } from './ooxml-structure';
 import { paraIdAt, w14ParaIdOf, w14Prefixes, withParaIds } from './para-ids';
 import { withCommentParaIds } from './comment-para-ids';
@@ -260,7 +260,196 @@ interface ReviewerResolveInternals {
   resolveOnSession?: (prepared: unknown) => { resolved: boolean };
 }
 
-const RESOLVE_TOGETHER = new Set(['insertion', 'deletion']);
+const RESOLVE_TOGETHER = new Set([
+  'insertion',
+  'deletion',
+  'paragraphMarkInserted',
+  'paragraphMarkDeleted',
+  'formatting',
+  'paragraphPropertiesChanged',
+]);
+
+const INLINE_CONTENT_TAGS = new Set([
+  'w:tab', 'w:br', 'w:cr', 'w:noBreakHyphen', 'w:softHyphen',
+  'w:sym', 'w:drawing', 'w:pict', 'w:object', 'w:footnoteReference', 'w:endnoteReference',
+]);
+
+/**
+ * Optimization hint for bulk decisions: finds revision w:ids in `candidateIds` whose resolution under `action`
+ * would empty the entire range of at least one comment in `word/document.xml` (accepting deletions or rejecting
+ * insertions that cover all content between `<w:commentRangeStart>` and `<w:commentRangeEnd>`). Folio drops such
+ * comments, causing the scope guard to refuse the whole batch. Isolating those few plans up front lets the rest of
+ * the batch commit in one step; every deferred plan is still decided and guarded individually in the fallback loop.
+ */
+export function commentWholeRangeRiskIds(
+  xml: string,
+  candidateIds: ReadonlySet<number>,
+  action: 'accept' | 'reject',
+): Set<number> {
+  if (candidateIds.size === 0 || !xml.includes('commentRangeStart')) return new Set();
+  const attrOf = (tag: string, name: string): string | undefined => {
+    const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag);
+    return match ? unescapeXml(match[1] ?? match[2] ?? '') : undefined;
+  };
+  const insStack: number[] = [];
+  const delStack: number[] = [];
+  const marks: Array<{ ins?: number; del?: number }> = [];
+  const activeComments = new Set<string>();
+  const commentState = new Map<string, { surviving: boolean; removingIds: Set<number> }>();
+  let inText = false;
+  let pPr = 0;
+  let skip = 0;
+
+  const recordContent = (removing: readonly number[]) => {
+    if (activeComments.size === 0) return;
+    for (const cid of activeComments) {
+      const state = commentState.get(cid);
+      if (!state) continue;
+      if (removing.length === 0) {
+        state.surviving = true;
+      } else {
+        for (const id of removing) state.removingIds.add(id);
+      }
+    }
+  };
+
+  const activeRemovers = (): number[] => {
+    const stack = action === 'accept' ? delStack : insStack;
+    if (stack.length === 0) return [];
+    return stack.filter((id) => candidateIds.has(id));
+  };
+
+  for (const token of xml.match(/<[^>]*>|[^<]+/g) ?? []) {
+    if (token[0] !== '<') {
+      if (inText && skip === 0 && activeComments.size > 0 && token.length > 0) {
+        recordContent(activeRemovers());
+      }
+      continue;
+    }
+    const name = /^<\/?([\w.-]+:[\w.-]+|[\w.-]+)/.exec(token)?.[1] ?? '';
+    const closing = token.startsWith('</');
+    const selfClosing = token.endsWith('/>');
+    if (name === 'mc:Fallback') {
+      if (closing) skip = Math.max(0, skip - 1);
+      else if (!selfClosing) skip += 1;
+      continue;
+    }
+    if (skip > 0) continue;
+    switch (name) {
+      case 'w:commentRangeStart':
+        if (!closing) {
+          const cid = attrOf(token, 'w:id');
+          if (cid !== undefined) {
+            activeComments.add(cid);
+            if (!commentState.has(cid)) commentState.set(cid, { surviving: false, removingIds: new Set() });
+          }
+        }
+        break;
+      case 'w:commentRangeEnd':
+        if (!closing) {
+          const cid = attrOf(token, 'w:id');
+          if (cid !== undefined) activeComments.delete(cid);
+        }
+        break;
+      case 'w:p':
+        if (closing) {
+          const mark = marks.pop() ?? {};
+          if (activeComments.size > 0) {
+            const markId = action === 'accept' ? mark.del : mark.ins;
+            recordContent(markId !== undefined && candidateIds.has(markId) ? [markId] : []);
+          }
+        } else if (selfClosing) {
+          if (activeComments.size > 0) recordContent([]);
+        } else {
+          marks.push({});
+        }
+        break;
+      case 'w:pPr':
+        if (closing) pPr = Math.max(0, pPr - 1);
+        else if (!selfClosing) pPr += 1;
+        break;
+      case 'w:ins':
+      case 'w:moveTo':
+      case 'w:del':
+      case 'w:moveFrom': {
+        const kind = name === 'w:ins' || name === 'w:moveTo' ? 'ins' : 'del';
+        const stack = kind === 'ins' ? insStack : delStack;
+        if (closing) {
+          stack.pop();
+        } else {
+          const id = Number(attrOf(token, 'w:id') ?? -1);
+          if (selfClosing) {
+            if (pPr > 0 && marks.length > 0 && Number.isFinite(id) && id >= 0) {
+              marks[marks.length - 1]![kind] = id;
+            }
+          } else {
+            stack.push(id);
+          }
+        }
+        break;
+      }
+      case 'w:t':
+      case 'w:delText':
+        inText = !closing && !selfClosing;
+        break;
+      default:
+        if (!closing && pPr === 0 && activeComments.size > 0 && INLINE_CONTENT_TAGS.has(name)) {
+          recordContent(activeRemovers());
+        }
+        break;
+    }
+  }
+
+  const risk = new Set<number>();
+  for (const state of commentState.values()) {
+    if (!state.surviving && state.removingIds.size > 0) {
+      for (const id of state.removingIds) risk.add(id);
+    }
+  }
+  return risk;
+}
+
+/**
+ * Optimization hint for bulk `reject`: finds `<w:ins w:id="..."/>` paragraph-mark revisions on paragraphs nested
+ * inside block `<w:sdt>` controls (such as Google Docs redline exports). Folio currently cannot reject such a
+ * paragraph mark without violating scope/view invariants; isolating them up front avoids a doomed full-batch attempt
+ * and bisection while still trying every deferred change individually through all guards in the fallback loop.
+ */
+export function blockSdtInsertedMarkIds(xml: string, candidateIds: ReadonlySet<number>): Set<number> {
+  if (candidateIds.size === 0 || !xml.includes('<w:sdt')) return new Set();
+  const risk = new Set<number>();
+  let sdtDepth = 0;
+  let pPr = 0;
+  let skip = 0;
+  const inSdtParagraph: boolean[] = [];
+  for (const token of xml.match(/<[^>]*>|[^<]+/g) ?? []) {
+    if (token[0] !== '<') continue;
+    const name = /^<\/?([\w.-]+:[\w.-]+|[\w.-]+)/.exec(token)?.[1] ?? '';
+    const closing = token.startsWith('</');
+    const selfClosing = token.endsWith('/>');
+    if (name === 'mc:Fallback') {
+      if (closing) skip = Math.max(0, skip - 1);
+      else if (!selfClosing) skip += 1;
+      continue;
+    }
+    if (skip > 0) continue;
+    if (name === 'w:sdt') {
+      if (closing) sdtDepth = Math.max(0, sdtDepth - 1);
+      else if (!selfClosing) sdtDepth += 1;
+    } else if (name === 'w:p') {
+      if (closing) inSdtParagraph.pop();
+      else if (!selfClosing) inSdtParagraph.push(sdtDepth > 0);
+    } else if (name === 'w:pPr') {
+      if (closing) pPr = Math.max(0, pPr - 1);
+      else if (!selfClosing) pPr += 1;
+    } else if (name === 'w:ins' && selfClosing && pPr > 0 && inSdtParagraph.at(-1)) {
+      const m = /\sw:id\s*=\s*(?:"(\d+)"|'(\d+)')/.exec(token);
+      const id = m ? Number(m[1] ?? m[2]) : -1;
+      if (candidateIds.has(id)) risk.add(id);
+    }
+  }
+  return risk;
+}
 
 /**
  * Explanation attached to non-body changes outside resolvable story parts (headers, footers, footnotes, endnotes).
@@ -271,22 +460,24 @@ export const FOLIO_STORY_RESOLUTION_MESSAGE =
 const STORY_PART_CHANGE_ID = /^part:(word\/(?:header[^/]*|footer[^/]*|footnotes|endnotes)\.xml):/i;
 
 /**
- * R5b: resolves text insertions and deletions in ONE folio session commit, the way folio's own acceptChange and
- * rejectChange resolve one (`prepareResolve` takes a list of revision ids; the public methods pass one). Every
- * `acceptChange` / `rejectChange` is a pass over the whole document, so 60 of them cost 60 passes. Only plain text
- * revisions go this way (a section, table or paragraph-property change takes folio's own path); anything folio
- * leaves pending, or a reviewer without these internals, is left to the caller's one-by-one loop (false: nothing
- * was resolved here). The caller's post-condition checks the result from the saved bytes either way.
+ * R5b: resolves eligible main-body revisions (text insertions/deletions, paragraph marks, formatting and paragraph
+ * property changes) in ONE folio session commit, the way folio's own acceptChange and rejectChange resolve one
+ * (`prepareResolve` takes a list of revision ids; the public methods pass one). Every `acceptChange` / `rejectChange`
+ * is a pass over the whole document, so 200 of them cost 200 passes. Non-batchable types (such as section or table
+ * structural changes) are left to the caller's remaining-ids loop in the same commit; anything folio leaves pending,
+ * or a reviewer without these internals, is handled there too. The caller's post-condition checks the result from the
+ * saved bytes either way.
  */
 function resolveTogether(reviewer: FolioDocxReviewer, ids: readonly number[], action: 'accept' | 'reject'): boolean | string {
   const inner = reviewer as unknown as ReviewerResolveInternals;
   const session = inner.engine?.session;
   if (typeof session?.prepareResolve !== 'function' || typeof inner.resolveOnSession !== 'function') return false;
   const kinds = new Map(reviewer.getChanges().map((change) => [change.id, String(change.type)]));
-  if (!ids.every((id) => RESOLVE_TOGETHER.has(kinds.get(id) ?? ''))) return false;
+  const batchIds = ids.filter((id) => RESOLVE_TOGETHER.has(kinds.get(id) ?? ''));
+  if (batchIds.length < 2) return false;
   let prepared: { isErr(): boolean };
   try {
-    prepared = session.prepareResolve.call(session, inner.state, { revisionIds: [...ids], resolution: action, before: [] });
+    prepared = session.prepareResolve.call(session, inner.state, { revisionIds: batchIds, resolution: action, before: [] });
   } catch {
     // Nothing was changed yet: the one-by-one loop decides what is left and says why it could not.
     return false;
@@ -700,6 +891,21 @@ export class FolioEngineSession implements EngineSession {
     return keys;
   }
 
+  foreignChangeKeysByChange(changeIds: readonly string[]): Map<string, ForeignChangeKey[]> {
+    const byChange = foreignChangeKeysByChange(this.projection, changeIds);
+    if (changeIds.some((id) => id.startsWith('nested:'))) {
+      const authors = new Map(this.folioChanges().map((change) => [change.id, change.author]));
+      for (const changeId of changeIds) {
+        const match = /^nested:[^:]+:(w:(?:ins|del|moveFrom|moveTo)):(\d+):/.exec(changeId);
+        const author = match && authors.get(Number(match[2]));
+        if (match && author) {
+          byChange.get(changeId)!.push({ part: 'word/document.xml', name: match[1], revisionId: match[2], author });
+        }
+      }
+    }
+    return byChange;
+  }
+
   private block(anchorId: string): { id: string; text: string } | undefined {
     const id = this.anchorBlocks.get(anchorId);
     if (!id) return undefined;
@@ -739,15 +945,20 @@ export class FolioEngineSession implements EngineSession {
     run: (reviewer: FolioDocxReviewer) => string | null,
     scope: CommitScope,
     baseBytes?: Uint8Array,
+    isolateReviewer = false,
   ): Promise<string | null> {
+    const canFork = isolateReviewer && !baseBytes && author === ASSISTANT
+      && typeof (this.reviewer as { fork?: () => FolioDocxReviewer }).fork === 'function';
     const reviewer = baseBytes
       ? await this.openReviewer(baseBytes, author)
-      : author === ASSISTANT
-        ? this.reviewer
-        : await this.openReviewer(this.current, author);
+      : canFork
+        ? (this.reviewer as { fork: () => FolioDocxReviewer }).fork()
+        : author === ASSISTANT
+          ? this.reviewer
+          : await this.openReviewer(this.current, author);
     const beforeBlocks = new Set(this.blocksOf(reviewer).map((block) => block.id));
     try {
-      return await this.commitSteps(reviewer, run, scope, beforeBlocks);
+      return await this.commitSteps(reviewer, run, scope, beforeBlocks, canFork);
     } catch (error) {
       // Any failure (folio, the guard, the parser) returns the engine to the last good bytes before it goes on.
       try {
@@ -759,11 +970,20 @@ export class FolioEngineSession implements EngineSession {
     }
   }
 
+  /** Restores only `this.reviewer` after a refusal in `commitSteps` (projection/documentXml/current were never mutated). */
+  private async restoreReviewerOnRefusal(reviewer: FolioDocxReviewer): Promise<void> {
+    if (reviewer === this.reviewer) {
+      this.reviewer = await this.openReviewer(this.current, ASSISTANT);
+      this.readCache = undefined;
+    }
+  }
+
   private async commitSteps(
     reviewer: FolioDocxReviewer,
     run: (reviewer: FolioDocxReviewer) => string | null,
     scope: CommitScope,
     beforeBlocks: Set<string>,
+    adoptOnSuccess = false,
   ): Promise<string | null> {
     const beforeXml = scope.preserves || scope.post ? await documentXml(this.current) : '';
     const revisionsBefore = FolioEngineSession.revisions(this.changesOf(reviewer), scope.preserves && revisionOffsets(beforeXml), scope.preserves);
@@ -773,10 +993,10 @@ export class FolioEngineSession implements EngineSession {
       refused = run(reviewer);
     } finally {
       // R5b-B (nit): also when run throws, nothing read before it is served for the changed reviewer.
-      this.readCache = undefined;
+      if (reviewer === this.reviewer) this.readCache = undefined;
     }
     if (refused) {
-      await this.restore(this.current);
+      await this.restoreReviewerOnRefusal(reviewer);
       return refused;
     }
     let result = await reviewer.save({ repack: 'refuse' });
@@ -785,11 +1005,11 @@ export class FolioEngineSession implements EngineSession {
       result = await reviewer.save({ repack: 'allow' });
       repack = true;
     }
-    this.readCache = undefined;
+    if (reviewer === this.reviewer) this.readCache = undefined;
     // A refusal returns to the bytes before this step (not to the last saved file): earlier steps of the same
     // action (a bulk decision) stay as they are, so what the action reports as done is what the file will hold.
     if (result.type === 'repackRefused') {
-      await this.restore(this.current);
+      await this.restoreReviewerOnRefusal(reviewer);
       return REPACK_REFUSED;
     }
     const saved = await fromFolioView(new Uint8Array(result.buffer), this.utf16);
@@ -829,18 +1049,22 @@ export class FolioEngineSession implements EngineSession {
       repack,
     });
     if (violation) {
-      await this.restore(this.current);
+      await this.restoreReviewerOnRefusal(reviewer);
       return violation;
     }
     // R2g: the post-condition is read from the saved bytes with our own parser, whatever folio says about its ids.
     const broken = scope.post?.(beforeXml, bytes === saved ? savedXml : await documentXml(bytes));
     if (broken) {
-      await this.restore(this.current);
+      await this.restoreReviewerOnRefusal(reviewer);
       return broken;
     }
     this.lastSaveRepacked = repack;
-    if (reviewer !== this.reviewer || bytes !== saved) {
+    if (bytes !== saved) {
       this.reviewer = await this.openReviewer(bytes, ASSISTANT);
+      this.readCache = undefined;
+    } else if (reviewer !== this.reviewer) {
+      this.reviewer = adoptOnSuccess ? reviewer : await this.openReviewer(bytes, ASSISTANT);
+      this.readCache = undefined;
     }
     for (const revision of FolioEngineSession.revisions(this.folioChanges())) this.revisionIdsSeen.add(revision.id);
     this.current = bytes;
@@ -1668,11 +1892,69 @@ export class FolioEngineSession implements EngineSession {
    * The changes one proposal made, as recorded when it was made (`proposalChangeIds`), limited to the ones still in
    * the document. A change without that record (foreign, or from an older case file) stands alone.
    */
-  private operationGroup(changeId: string): string[] {
+  private operationGroup(changeId: string, live?: ReadonlySet<string>): string[] {
     const recorded = this.changeMeta.get(changeId)?.proposalChangeIds;
     if (!recorded) return [changeId];
-    const live = this.revisionSnapshot();
-    return [changeId, ...recorded.filter((id) => id !== changeId && live.has(id))];
+    const snapshot = live ?? this.revisionSnapshot();
+    return [changeId, ...recorded.filter((id) => id !== changeId && snapshot.has(id))];
+  }
+
+  private buildPlanContext(): {
+    known: Map<number, FolioReviewChange>;
+    blockOrder: string[];
+    blockIndex: Map<string, number>;
+    paraByBlockId: Map<string, ParagraphBlock>;
+    revisionIdsByChangeId: Map<string, number[]>;
+    liveSnapshot: Set<string>;
+  } {
+    const changes = this.folioChanges();
+    const known = new Map(changes.map((change) => [change.id, change]));
+    const blockOrder = this.folioBlocks().map((block) => block.id);
+    const blockIndex = new Map(blockOrder.map((id, idx) => [id, idx]));
+    const paraByBlockId = new Map<string, ParagraphBlock>();
+    const idSets = new Map<string, Set<number>>();
+    const liveSnapshot = new Set<string>(changes.map((change) => `chg_${change.id}`));
+    for (const para of paragraphsOf(this.projection)) {
+      const blockId = this.anchorBlocks.get(para.anchorId);
+      if (blockId && !paraByBlockId.has(blockId)) paraByBlockId.set(blockId, para);
+      for (const seg of para.segments) {
+        if (seg.type === 'text' || !seg.changeId) continue;
+        liveSnapshot.add(seg.changeId);
+        if (seg.ooxmlId && /^\d+$/.test(seg.ooxmlId)) {
+          let set = idSets.get(seg.changeId);
+          if (!set) {
+            set = new Set();
+            idSets.set(seg.changeId, set);
+          }
+          set.add(Number(seg.ooxmlId));
+        }
+      }
+      if (para.trackedChangeId) {
+        liveSnapshot.add(para.trackedChangeId);
+        const id = /^chg_(\d+)$/.exec(para.trackedChangeId)?.[1];
+        if (id) {
+          let set = idSets.get(para.trackedChangeId);
+          if (!set) {
+            set = new Set();
+            idSets.set(para.trackedChangeId, set);
+          }
+          set.add(Number(id));
+        }
+      }
+    }
+    const revisionIdsByChangeId = new Map<string, number[]>();
+    for (const [k, v] of idSets) revisionIdsByChangeId.set(k, [...v]);
+    return { known, blockOrder, blockIndex, paraByBlockId, revisionIdsByChangeId, liveSnapshot };
+  }
+
+  private revisionIdsInContext(changeId: string, ctx?: ReturnType<FolioEngineSession['buildPlanContext']>): number[] {
+    if (!ctx) return this.revisionIds(changeId);
+    const direct = ctx.revisionIdsByChangeId.get(changeId);
+    if (direct && direct.length > 0) return direct;
+    const id = /^chg_(\d+)$/.exec(changeId)?.[1]
+      ?? /^part:word\/document\.xml:w:(?:ins|del|moveFrom|moveTo):(\d+)$/.exec(changeId)?.[1]
+      ?? /^nested:[^:]+:w:(?:ins|del|moveFrom|moveTo):(\d+):/.exec(changeId)?.[1];
+    return id ? [Number(id)] : [];
   }
 
   /**
@@ -1687,10 +1969,13 @@ export class FolioEngineSession implements EngineSession {
     allowedIds: ReadonlySet<number>,
     /** A single decision: also the revisions of the same author that hold no text at all (only a comment reference or marker). */
     textless = false,
+    paraByBlockId?: ReadonlyMap<string, ParagraphBlock>,
   ): { ids: number[]; changeIds: string[] } {
     const segKind = /insert|moveTo/i.test(String(change.type)) ? 'ins' : /delet|moveFrom/i.test(String(change.type)) ? 'del' : undefined;
     if (!segKind || !change.blockId || typeof change.text !== 'string') return { ids: [], changeIds: [] };
-    const para = paragraphsOf(this.projection).find((p) => this.anchorBlocks.get(p.anchorId) === change.blockId);
+    const para = paraByBlockId
+      ? paraByBlockId.get(change.blockId)
+      : paragraphsOf(this.projection).find((p) => this.anchorBlocks.get(p.anchorId) === change.blockId);
     if (!para) return { ids: [], changeIds: [] };
     const anchorIdx = para.segments.findIndex((seg) => seg.type === segKind && seg.ooxmlId === String(change.id));
     if (anchorIdx < 0) return { ids: [], changeIds: [] };
@@ -1725,10 +2010,14 @@ export class FolioEngineSession implements EngineSession {
    * What deciding one listed change means: its proposal's group, the XML w:ids behind it, the ones folio lists, and the
    * paragraphs the decision may touch. A sentence when it cannot be decided here.
    */
-  private planDecision(changeId: string, allowedCoalescedIds?: ReadonlySet<number>): DecisionPlan | string {
-    const group = [...this.operationGroup(changeId)];
-    const ids = [...new Set(group.flatMap((id) => this.revisionIds(id)))];
-    const known = new Map(this.folioChanges().map((change) => [change.id, change]));
+  private planDecision(
+    changeId: string,
+    allowedCoalescedIds?: ReadonlySet<number>,
+    ctx?: ReturnType<FolioEngineSession['buildPlanContext']>,
+  ): DecisionPlan | string {
+    const group = [...this.operationGroup(changeId, ctx?.liveSnapshot)];
+    const ids = [...new Set(group.flatMap((id) => this.revisionIdsInContext(id, ctx)))];
+    const known = ctx?.known ?? new Map(this.folioChanges().map((change) => [change.id, change]));
     const targets = ids.filter((id) => known.has(id));
     if (targets.length === 0 && changeId.startsWith('part:')) {
       return `nie zastosowano: zmiany ${changeId} poza treścią główną nie można rozstrzygnąć pojedynczo w TropWord — rozstrzygnij ją w zewnętrznym edytorze (np. Word lub WordCraft); decyzji nie zapisano.`;
@@ -1753,18 +2042,19 @@ export class FolioEngineSession implements EngineSession {
     // markers; folio decides them with the neighbour that holds the text. Such an insertion that holds no text (only the
     // comment reference) goes with it also in a single decision: it changes no text, and the guard is told it was decided.
     for (const id of targets) {
-      const coalesced = this.coalescedRevisions(known.get(id)!, known, allowedCoalescedIds ?? new Set(), true);
+      const coalesced = this.coalescedRevisions(known.get(id)!, known, allowedCoalescedIds ?? new Set(), true, ctx?.paraByBlockId);
       for (const extraId of coalesced.ids) if (!ids.includes(extraId)) ids.push(extraId);
       for (const extraChangeId of coalesced.changeIds) if (!group.includes(extraChangeId)) group.push(extraChangeId);
     }
     const blocks = [...new Set(targets.map((id) => known.get(id)!.blockId).filter((id): id is string => Boolean(id)))];
     // R2h (finding 1): deciding a paragraph mark joins its paragraph with the next one, so that one is in scope too.
-    const order = this.folioBlocks().map((block) => block.id);
+    const order = ctx?.blockOrder ?? this.folioBlocks().map((block) => block.id);
     for (const id of targets) {
       const change = known.get(id)!;
       if (!/^paragraphMark/.test(String(change.type)) || !change.blockId) continue;
-      const next = order[order.indexOf(change.blockId) + 1];
-      if (next && order.indexOf(change.blockId) >= 0) blocks.push(next);
+      const idx = ctx ? (ctx.blockIndex.get(change.blockId) ?? -1) : order.indexOf(change.blockId);
+      const next = idx >= 0 ? order[idx + 1] : undefined;
+      if (next) blocks.push(next);
     }
     return { changeId, group, ids, targets, blocks };
   }
@@ -1774,8 +2064,12 @@ export class FolioEngineSession implements EngineSession {
    * post-condition that the document is the one before with exactly all their w:ids decided (R5b: a bulk decision is
    * one step instead of one per change; deciding a set at once and one by one give the same document).
    */
-  private async commitDecisions(plans: readonly DecisionPlan[], action: 'accept' | 'reject'): Promise<string | null> {
-    const refusal = await this.commitDecisionsOnce(plans, action);
+  private async commitDecisions(
+    plans: readonly DecisionPlan[],
+    action: 'accept' | 'reject',
+    isolateReviewer = false,
+  ): Promise<string | null> {
+    const refusal = await this.commitDecisionsOnce(plans, action, isolateReviewer);
     // folio drops a comment together with the text when that text is the whole range of the comment (an accepted
     // deletion, a rejected insertion); the scope guard refuses it, and this says why instead of naming a package part.
     if (refusal && /zmieniłaby część pakietu word\/comments\.xml,/.test(refusal)) {
@@ -1784,7 +2078,11 @@ export class FolioEngineSession implements EngineSession {
     return refusal;
   }
 
-  private commitDecisionsOnce(plans: readonly DecisionPlan[], action: 'accept' | 'reject'): Promise<string | null> {
+  private commitDecisionsOnce(
+    plans: readonly DecisionPlan[],
+    action: 'accept' | 'reject',
+    isolateReviewer = false,
+  ): Promise<string | null> {
     const ids = [...new Set(plans.flatMap((plan) => plan.ids))];
     const label = plans.map((plan) => plan.changeId).join(', ');
     return this.commit(ASSISTANT, (reviewer) => {
@@ -1816,7 +2114,7 @@ export class FolioEngineSession implements EngineSession {
           : 'zbiór pozostałych nierozstrzygniętych zmian (rodzaj, autor, tekst, miejsce)';
         return `nie zastosowano: po ${action === 'accept' ? 'przyjęciu' : 'odrzuceniu'} ${plans.length === 1 ? 'zmiany' : 'zmian'} ${label} ${what} nie zgadzałby się z dokumentem sprzed decyzji, w którym rozstrzygnięto dokładnie w:id ${ids.join(', ')} (oba odczytano własnym parserem z word/document.xml); przywrócono stan sprzed decyzji i decyzji nie zapisano.`;
       },
-    });
+    }, undefined, isolateReviewer);
   }
 
   /**
@@ -1890,6 +2188,7 @@ export class FolioEngineSession implements EngineSession {
     action: 'accept' | 'reject',
     lawyerAuthor: string,
     allowedCoalescedIds?: ReadonlySet<number>,
+    isolateReviewer = false,
   ): Promise<ApplyResult> {
     if (STORY_PART_CHANGE_ID.test(changeId)) {
       return this.decideStoryPart(changeId, action, lawyerAuthor);
@@ -1897,7 +2196,7 @@ export class FolioEngineSession implements EngineSession {
     void lawyerAuthor;
     const plan = this.planDecision(changeId, allowedCoalescedIds);
     if (typeof plan === 'string') return refusal(plan);
-    const refused = await this.commitDecisions([plan], action);
+    const refused = await this.commitDecisions([plan], action, isolateReviewer);
     if (refused) return refusal(refused);
     for (const id of plan.group) this.changeMeta.delete(id);
     this.projection.docRevision += 1;
@@ -1925,26 +2224,29 @@ export class FolioEngineSession implements EngineSession {
     if (flaggedChangeIds.length > 0) return { targets, changeIds: [], flaggedChangeIds };
     // R2h (finding 4): a listed change counts as resolved when every w:id behind it left folio's list of changes, so
     // one listed under two names (chg_1 in a proposal's group, part:…:w:ins:1 in the list) is counted once and right.
-    const idsOf = new Map(targets.map(({ changeId }) => [changeId, this.revisionIds(changeId)]));
+    const initialCtx = this.buildPlanContext();
+    const idsOf = new Map(targets.map(({ changeId }) => [changeId, this.revisionIdsInContext(changeId, initialCtx)]));
     const allowedTargetIds = new Set(targets.flatMap(({ changeId }) => idsOf.get(changeId)!));
     const open = () => new Set(this.folioChanges().map((change) => change.id));
     // R5b-H: the revisions open before this bulk decision, by w:id (kind and author kept to attribute survivors).
     const openBefore = new Map(this.folioChanges().map((change) => [change.id, change]));
     const resolvedGroupIds = new Set<string>();
-    // R5b: first every change that can be planned, in one step. When that step is refused (a nested change that only
-    // resolves after its outer one, a guard), nothing of it stays and the changes are decided one by one below.
-    const plans: DecisionPlan[] = [];
-    const planned = new Set<number>();
-    const live = open();
-    for (const { changeId } of targets) {
-      if (!idsOf.get(changeId)!.some((id) => live.has(id))) continue;
-      const plan = this.planDecision(changeId, allowedTargetIds);
-      if (typeof plan === 'string' || plan.targets.some((id) => planned.has(id))) continue;
-      for (const id of plan.targets) planned.add(id);
-      plans.push(plan);
-    }
-    const batchable = plans.length > 1 || plans.some((plan) => plan.ids.length > plan.targets.length);
-    if (batchable && !await this.commitDecisions(plans, action)) {
+    const buildPlans = (
+      candidateChangeIds: readonly string[],
+      ctx = this.buildPlanContext(),
+    ): DecisionPlan[] => {
+      const plans: DecisionPlan[] = [];
+      const planned = new Set<number>();
+      for (const changeId of candidateChangeIds) {
+        if (!idsOf.get(changeId)!.some((id) => ctx.known.has(id))) continue;
+        const plan = this.planDecision(changeId, allowedTargetIds, ctx);
+        if (typeof plan === 'string' || plan.targets.some((id) => planned.has(id))) continue;
+        for (const id of plan.targets) planned.add(id);
+        plans.push(plan);
+      }
+      return plans;
+    };
+    const markResolved = (plans: readonly DecisionPlan[]) => {
       for (const plan of plans) {
         for (const id of plan.group) {
           this.changeMeta.delete(id);
@@ -1952,19 +2254,69 @@ export class FolioEngineSession implements EngineSession {
         }
         this.projection.docRevision += 1;
       }
+    };
+    // R5b + bulk perf: resolve all eligible changes in one folio batch (or a few large batches via type-split /
+    // bisection) so a single unsafe change (e.g. comment-whole-range or a paragraph mark next to a table/SDT) does
+    // not force an O(N) one-by-one fallback over hundreds of safe changes. Every batch runs through the exact same
+    // guards (scope guard, decisionMismatch, stableRevisionBytes). Small failed batches (<= BISECT_THRESHOLD) drop
+    // directly to the one-by-one loop below.
+    const BISECT_THRESHOLD = 4;
+    const resolveBatch = async (
+      candidateChangeIds: readonly string[],
+      allowTypeSplit: boolean,
+      preplanned?: DecisionPlan[],
+      isolateReviewer = false,
+    ): Promise<void> => {
+      const plans = preplanned ?? buildPlans(candidateChangeIds);
+      const batchable = plans.length > 1 || plans.some((plan) => plan.ids.length > plan.targets.length);
+      if (!batchable) return;
+      const refused = await this.commitDecisions(plans, action, isolateReviewer);
+      if (!refused) {
+        markResolved(plans);
+        return;
+      }
+      if (allowTypeSplit && plans.length > BISECT_THRESHOLD) {
+        const kinds = new Map(this.folioChanges().map((change) => [change.id, String(change.type)]));
+        const isParaMarkPlan = (plan: DecisionPlan) =>
+          plan.targets.some((id) => /^paragraphMark/.test(kinds.get(id) ?? ''));
+        const inlineIds = plans.filter((plan) => !isParaMarkPlan(plan)).map((plan) => plan.changeId);
+        const paraMarkIds = plans.filter(isParaMarkPlan).map((plan) => plan.changeId);
+        if (inlineIds.length > 0 && paraMarkIds.length > 0) {
+          await resolveBatch(inlineIds, false, undefined, true);
+          await resolveBatch(paraMarkIds, false, undefined, true);
+          return;
+        }
+      }
+      if (plans.length > BISECT_THRESHOLD) {
+        const mid = Math.ceil(plans.length / 2);
+        await resolveBatch(plans.slice(0, mid).map((plan) => plan.changeId), false, undefined, true);
+        await resolveBatch(plans.slice(mid).map((plan) => plan.changeId), false, undefined, true);
+      }
+    };
+    const initialPlans = buildPlans(targets.map(({ changeId }) => changeId), initialCtx);
+    const initialIdSet = new Set(initialPlans.flatMap((plan) => plan.ids));
+    const deferredRiskIds = commentWholeRangeRiskIds(this.documentXml, initialIdSet, action);
+    if (action === 'reject') {
+      for (const id of blockSdtInsertedMarkIds(this.documentXml, initialIdSet)) deferredRiskIds.add(id);
     }
+    const primaryPlans = deferredRiskIds.size > 0
+      ? initialPlans.filter((plan) => !plan.ids.some((id) => deferredRiskIds.has(id)))
+      : initialPlans;
+    await resolveBatch(primaryPlans.map((plan) => plan.changeId), true, primaryPlans);
     // R2h (finding 2): a change nested in another one may be decidable only after the outer one; passes repeat while
-    // one of them resolves something.
+    // one of them resolves something. Any deferred risk plan or small refused sub-batch is decided here one by one
+    // using an isolated forked reviewer so refusals never have to re-parse the whole package from bytes.
     for (let progress = true; progress;) {
       progress = false;
+      let live = open();
       for (const { changeId } of targets) {
-        const live = open();
         if (!idsOf.get(changeId)!.some((id) => live.has(id))) continue;
-        const result = await this.decide(changeId, action, lawyerAuthor, allowedTargetIds);
+        const result = await this.decide(changeId, action, lawyerAuthor, allowedTargetIds, true);
         if (result.status === 'applied') {
           progress = true;
           resolvedGroupIds.add(changeId);
           for (const rel of result.relatedChangeIds ?? []) resolvedGroupIds.add(rel);
+          live = open();
         }
       }
     }

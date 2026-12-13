@@ -123,6 +123,8 @@ export interface EngineSession {
   snapshot(lawyerAuthor: string, options?: SnapshotOptions): Promise<DocumentSnapshot>;
   /** Identity of the foreign (other authors') elements behind these changes, for the guard. */
   foreignChangeKeys(changeIds: readonly string[]): ForeignChangeKey[];
+  /** Same keys as `foreignChangeKeys([id])` for each id, computed in one pass over the projection. */
+  foreignChangeKeysByChange?(changeIds: readonly string[]): Map<string, ForeignChangeKey[]>;
 
   proposeEdit(command: ValidatedEditCommand): Promise<ApplyResult>;
   proposeInsertParagraph(command: ValidatedInsertParagraphCommand): Promise<ApplyResult>;

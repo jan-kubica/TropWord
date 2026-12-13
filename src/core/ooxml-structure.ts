@@ -546,6 +546,52 @@ export interface ForeignChangeKey {
   author: string;
 }
 
+/** Element identities removed or rewritten per change id, computed in one scan of paragraphs and story parts. */
+export function foreignChangeKeysByChange(
+  model: DocumentModel,
+  changeIds: readonly string[],
+): Map<string, ForeignChangeKey[]> {
+  const byChange = new Map<string, ForeignChangeKey[]>();
+  for (const id of changeIds) {
+    if (!byChange.has(id)) byChange.set(id, []);
+  }
+  const paragraphs = model.blocks.flatMap((block) =>
+    block.kind === 'paragraph' ? [block] : block.rows.flatMap((row) => row.cells.flatMap((cell) => cell.paragraphs)));
+  for (const paragraph of paragraphs) {
+    for (const segment of paragraph.segments) {
+      const changeId = segment.changeId || segment.id;
+      if (!changeId || !byChange.has(changeId) || !segment.ooxmlId || !segment.author) continue;
+      if (segmentRevisionAuthorIssue(segment)) continue;
+      const name = segment.moveRevision
+        ? (segment.type === 'del' ? 'w:moveFrom' : 'w:moveTo')
+        : (segment.type === 'del' ? 'w:del' : 'w:ins');
+      byChange.get(changeId)!.push({ part: bodyPartName, name, revisionId: segment.ooxmlId, author: segment.author });
+    }
+  }
+  // R5b: every change getStoryChanges lists is named `part:<file>:…` (indexStoryChanges, collectStructureChanges);
+  // without such an id among the wanted ones the scan of every story part cannot add a key, so it is skipped.
+  const storyChanges = changeIds.some((id) => id.startsWith('part:')) ? getStoryChanges(model) : [];
+  for (const change of storyChanges) {
+    const bucket = byChange.get(change.summary.changeId);
+    if (!bucket || !change.summary.partName) continue;
+    const { xml } = change.part;
+    const part = change.summary.partName;
+    for (const revision of change.revisions) {
+      const open = xml.slice(revision.span.start, revision.span.openEnd);
+      const revisionId = getAttr(open, 'w:id');
+      const authored = readRevisionAuthor(open);
+      if (revisionId && authored) bucket.push({ part, name: revision.span.name, revisionId, author: authored });
+    }
+    for (const marker of change.markers) {
+      const open = xml.slice(marker.start, marker.openEnd);
+      const revisionId = getAttr(open, 'w:id');
+      const author = readRevisionAuthor(open);
+      if (revisionId && author) bucket.push({ part, name: marker.name, revisionId, author });
+    }
+  }
+  return byChange;
+}
+
 /** Element identities removed or rewritten when these change ids are resolved. */
 export function foreignChangeKeys(model: DocumentModel, changeIds: readonly string[]): ForeignChangeKey[] {
   const wanted = new Set(changeIds);

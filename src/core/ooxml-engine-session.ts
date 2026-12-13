@@ -13,6 +13,7 @@ import type {
 import { editorAdapter } from './editor-adapter';
 import {
   foreignChangeKeys,
+  foreignChangeKeysByChange,
   parseDocxBuffer,
   rebaseStoryParts,
   restoreStoryParts,
@@ -231,6 +232,10 @@ export class OoxmlEngineSession implements EngineSession {
 
   foreignChangeKeys(changeIds: readonly string[]): ForeignChangeKey[] {
     return foreignChangeKeys(this.projection, changeIds);
+  }
+
+  foreignChangeKeysByChange(changeIds: readonly string[]): Map<string, ForeignChangeKey[]> {
+    return foreignChangeKeysByChange(this.projection, changeIds);
   }
 
   proposeEdit(command: ValidatedEditCommand): Promise<ApplyResult> {
