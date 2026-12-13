@@ -4264,7 +4264,23 @@ export class LexDocxHubService {
       next.restorePersisted({ docRevision: model.docRevision + 1, mode: model.mode, metadata: session.exportMetadata() });
       // R3b: identity of every pending change first (decided, moved, or typed over), then the remaining checks.
       const [beforeChanges, afterChanges] = await Promise.all([changeIdentities(before), changeIdentities(bytes)]);
-      const { refusal: identity, splits, addedForeign, retainedInsertedMarkIds } = analyzeIdentity(beforeChanges, afterChanges, this.defaultAuthor, model.mode === 'review');
+      // QA R4: an own-side change the lawyer accepted (kept tracked) may be refined in the window like the lawyer's own.
+      const approvedNow = this.approvedChanges.get(docId);
+      // The XML w:id of every element of an accepted change (the card id is not the w:id; revisionIds are).
+      const approvedWids = new Set<string>();
+      if (approvedNow && approvedNow.size > 0) {
+        for (const change of (await session.snapshot(this.defaultAuthor, { exportBlockers: false })).trackedChanges) {
+          if (!approvedNow.has(change.changeId)) continue;
+          for (const id of change.revisionIds ?? []) approvedWids.add(String(id));
+          const wid = /:w:(?:ins|del):(\d+)$/.exec(change.changeId)?.[1];
+          if (wid) approvedWids.add(wid);
+        }
+      }
+      const ownSide = this.ownAuthors(docId);
+      const { refusal: identity, splits, addedForeign, retainedInsertedMarkIds, editableParts } = analyzeIdentity(
+        beforeChanges, afterChanges, this.defaultAuthor, model.mode === 'review',
+        (change) => ownSide.has(change.author) && change.id !== undefined && approvedWids.has(change.id),
+      );
       if (identity) return refuse(identity);
       // R3k D2 / R3l: every part of a change split by the lawyer's typing keeps that change's reason and verification
       // flag ("do sprawdzenia"); the parts are found by position (analyzeIdentity), mapped to changeIds by w:id.
@@ -4332,6 +4348,25 @@ export class LexDocxHubService {
         status: 'applied',
         summary: `Zapisano poprawki prawnika z okna (rev.${next.projection.docRevision}).`,
       });
+      // QA R4: the parts of a refined accepted change stay accepted (bound to their new content).
+      // folio renumbers the parts, so they are found by place: in a paragraph that held an accepted change, an own-side
+      // change of the assistant that is new after this save (or the accepted one itself) is what is left of it; the parts of
+      // a split change that was not accepted (splits) never count.
+      if (editableParts.length > 0 && approvedNow && approvedNow.size > 0) {
+        const beforeRaw = await snapshotBefore();
+        const afterRaw = await next.snapshot(this.defaultAuthor, { exportBlockers: false });
+        const beforeIds = new Set(beforeRaw.trackedChanges.map((change) => change.changeId));
+        const approvedAnchors = new Set(beforeRaw.trackedChanges.filter((change) => approvedNow.has(change.changeId)).map((change) => change.anchorId));
+        const notAccepted = new Set(splits.flatMap((split) => split.partIds).filter((id): id is string => id !== undefined));
+        for (const change of afterRaw.trackedChanges) {
+          const wid = /(\d+)$/.exec(change.changeId)?.[1];
+          if (change.author === this.defaultAuthor || !ownSide.has(change.author) || !approvedAnchors.has(change.anchorId)) continue;
+          if (wid !== undefined && notAccepted.has(wid)) continue;
+          if (beforeIds.has(change.changeId) && !approvedNow.has(change.changeId)) continue;
+          approvedNow.set(change.changeId, LexDocxHubService.approvalFingerprint(change));
+        }
+        this.persistSession(next);
+      }
       const snapshot = await this.snapshotOf(next);
       const audit = this.auditFor(docId, next.projection);
       this.audits.set(docId, audit);

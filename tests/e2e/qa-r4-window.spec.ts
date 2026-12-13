@@ -132,3 +132,58 @@ test('QA R4 F4: a sent version (.klient.docx) is offered as Wersja A only, right
     await hub.stop();
   }
 });
+
+async function caretInside(page: Page, needle: string, offset: number): Promise<void> {
+  const ok = await page.evaluate(({ needle, offset }) => {
+    const p = [...document.querySelectorAll('.ProseMirror p[data-para-id]')].find((el) => (el.textContent ?? '').includes(needle));
+    if (!p) return false;
+    (p.closest('.ProseMirror') as HTMLElement).focus();
+    let target = (p.textContent ?? '').indexOf(needle) + offset;
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (target <= node.data.length) {
+        const range = document.createRange();
+        range.setStart(node, target);
+        range.collapse(true);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+        return true;
+      }
+      target -= node.data.length;
+    }
+    return false;
+  }, { needle, offset });
+  expect(ok).toBe(true);
+  await page.waitForTimeout(50);
+}
+
+test('QA R4 real: the lawyer can refine an accepted Assistant insertion (insert and replace inside it); the approval stays', async ({ page }) => {
+  const hub = await startHub(['umowa-lo']);
+  try {
+    const docId = await open(page, hub, 'umowa-lo.docx', 'Umowę sporządzono');
+    const inspected = await inspect(hub, docId);
+    const target = inspected.anchors.find((a) => a.visibleText.includes('Umowę sporządzono'))!;
+    const proposed = await mcp<{ status: string; changeId: string }>(hub, 'propose_edit', { docId, anchorId: target.anchorId, oldText: 'dwóch', newText: 'PIĘCIU', reason: 'Test.' });
+    expect(proposed.status).toBe('applied');
+    await expect(page.locator('.ProseMirror').getByText('PIĘCIU')).toBeAttached({ timeout: 20_000 });
+    const approved = await api<{ result: { status: string } }>(hub, 'POST', `/api/documents/${encodeURIComponent(docId)}/changes/${encodeURIComponent(proposed.changeId)}/approve`);
+    expect(approved.result.status).toBe('applied');
+    await page.waitForTimeout(1_500);
+    // Insert inside the accepted insertion.
+    await caretInside(page, 'PIĘCIU', 3);
+    await page.keyboard.type('X');
+    const assistantOpen = async () => (await mcp<{ trackedChanges: Array<{ author: string; approved?: boolean }> }>(hub, 'inspect_document', { docId })).trackedChanges.filter((c) => c.author === 'Asystent' && !c.approved).length;
+    await expect.poll(async () => (await inspect(hub, docId)).anchors.some((a) => a.visibleText.includes('PIĘXCIU')), { timeout: 20_000 }).toBe(true);
+    expect(await assistantOpen(), 'the accepted proposal stays accepted after typing inside it').toBe(0);
+    // Replace a character inside it (delete + type).
+    await caretInside(page, 'PIĘXCIU', 7);
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('Ą');
+    await expect.poll(async () => (await inspect(hub, docId)).anchors.some((a) => a.visibleText.includes('PIĘXCIĄ')), { timeout: 20_000 }).toBe(true);
+    await expect(page.getByText(/Nie zapisano poprawek z okna/)).toHaveCount(0);
+    expect(await assistantOpen()).toBe(0);
+  } finally {
+    await hub.stop();
+  }
+});

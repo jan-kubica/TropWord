@@ -102,7 +102,8 @@ export async function changeIdentities(bytes: Uint8Array): Promise<DocumentChang
         const text = token[5] !== undefined ? unescapeXml(token[5]) : token[6] !== undefined ? unescapeXml(token[6]) : token[0].startsWith('<w:tab') ? '\t' : '';
         const current = stack[stack.length - 1];
         if (current) current.text += text;
-        if (!current || current.kind === 'del') rText += text;
+        // QA R4: text deleted inside an insertion (a refinement of a proposal) was never in the text before changes.
+        if (!current || (current.kind === 'del' && !stack.some((open) => open.kind === 'ins'))) rText += text;
       }
     }
     if (markIns) out.push({ author: authorOf(markIns[1]), kind: 'para-ins', text: '', index, offset: rText.length, id: idOf(markIns[1]) });
@@ -247,7 +248,10 @@ export function analyzeIdentity(
   afterDoc: DocumentChanges,
   lawyer: string,
   withOffset: boolean,
-): { refusal: string | null; splits: SplitChange[]; addedForeign: number; retainedInsertedMarkIds: string[] } {
+  // QA R4 (real contracts): changes of the lawyer's own side the lawyer already accepted in the window (kept tracked for
+  // the client); the lawyer may refine them (type, delete, replace inside). Their remaining parts are reported back.
+  editable: (change: { author: string; id?: string }) => boolean = () => false,
+): { refusal: string | null; splits: SplitChange[]; addedForeign: number; retainedInsertedMarkIds: string[]; editableParts: string[] } {
   const known = new Set(beforeDoc.paragraphs.map((paragraph) => paragraph.paraId));
   const before = placed(beforeDoc, known).changes;
   const after = placed(afterDoc, known).changes;
@@ -282,7 +286,22 @@ export function analyzeIdentity(
     return runs;
   };
   const missing: Placed[] = [];
+  const editedAuthors = new Set<string>();
+  const editableParts: string[] = [];
   for (const change of missingAll) {
+    if (editable(change)) {
+      // An accepted own-side change the lawyer refined: a clean split keeps its parts; anything else is allowed too.
+      const runs = change.kind === 'ins' ? runsFor(change) : [];
+      if (runs.length === 1) {
+        for (const part of runs[0]) {
+          free.delete(part);
+          if (part.id !== undefined) editableParts.push(part.id);
+        }
+      } else {
+        editedAuthors.add(`${change.author}\0${change.key}`);
+      }
+      continue;
+    }
     if (change.kind !== 'ins' || !typedAt(change)) {
       missing.push(change);
       continue;
@@ -295,6 +314,20 @@ export function analyzeIdentity(
       for (const part of parts) free.delete(part);
       splitParts.set(change, parts);
       splits.push({ author: change.author, originalId: change.id, partIds: parts.map((part) => part.id), partTexts: parts.map((part) => part.text) });
+    }
+  }
+  // An accepted change that kept its w:id while the lawyer typed inside it (folio keeps the id on one half): its kept
+  // half and every new part of the same author in its paragraph are what is left of it, not a new foreign change.
+  for (const [original, kept] of matched) {
+    if (!editable(original)) continue;
+    editedAuthors.add(`${original.author}\0${original.key}`);
+    if (kept.id !== undefined) editableParts.push(kept.id);
+  }
+  // What is left of a refined accepted change (same author, same paragraph) is that change, not a new foreign one.
+  for (const part of [...free]) {
+    if (editedAuthors.has(`${part.author}\0${part.key}`)) {
+      free.delete(part);
+      if (part.id !== undefined) editableParts.push(part.id);
     }
   }
   // Changes of other authors in the saved XML that are neither kept nor parts of a split change: new ones.
@@ -312,7 +345,7 @@ export function analyzeIdentity(
       }
     }
   }
-  return { refusal, splits, addedForeign, retainedInsertedMarkIds };
+  return { refusal, splits, addedForeign, retainedInsertedMarkIds, editableParts };
 }
 
 /** Compare other authors' insertions in document order within each position in the original text. */
