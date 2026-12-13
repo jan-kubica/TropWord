@@ -57,7 +57,7 @@
 1. Kliknij **„Porównaj wersje”**:
    - Wersja A: plik, który ostatnio wysłałeś (np. `umowa-najmu-v1.final.docx` — na liście w grupie **„Wersje wysłane”**),
    - Wersja B: to, co przyszło (`umowa-najmu-v2.docx`).
-2. Program zapisze `umowa-najmu-v2.redline.docx`: każda różnica jest w nim zmianą śledzoną, także te, o których klient nie wspomniał.
+2. Program zapisze `umowa-najmu-v2.redline.docx`: każda różnica jest w nim zmianą śledzoną, także te, o których klient nie wspomniał. Jeśli przysłany plik ma zmiany śledzone, wybierz „odrzuć je”, aby zobaczyć tylko zmiany wprowadzone bez śledzenia; same zmiany śledzone rozstrzygnij po otwarciu pliku (Wariant B).
 3. Po zakończeniu możesz od razu kliknąć **„Otwórz podgląd w oknie”** (albo wrócić do tego pliku później przez listę dokumentów — sekcja **„Porównania (.redline.docx) — podgląd tylko do odczytu”**): zobaczysz dokument z naniesionymi różnicami oraz klikalną listę różnic w prawym panelu (skróty `J` / `K`), bez tworzenia kopii roboczej ani ryzyka przypadkowej edycji. Przycisk **„Wróć do dokumentu roboczego”** wraca do aktywnej umowy.
 4. Jeśli któraś wersja ma nierozstrzygnięte zmiany, których nie da się bezpiecznie rozstrzygnąć automatycznie, program odmówi porównania i powie dlaczego.
 5. Jeśli chcesz nanosić własne poprawki, wróć do dokumentu roboczego i pracuj jak w wariancie B (albo pobierz `.redline.docx`).

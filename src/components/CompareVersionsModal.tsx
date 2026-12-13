@@ -250,6 +250,10 @@ export function CompareVersionsModal({
 
                 {showOpenChangesChoices && (
                   <div className="space-y-3">
+                    {/* QA R4 round 3: tracked changes are already the differences; the comparison is for silent ones. */}
+                    <p data-testid="compare-open-changes-hint" className="text-label text-muted">
+                      Zmiany śledzone drugiej strony najwygodniej rozstrzygnąć po otwarciu jej pliku (panel zmian). Porównanie służy do wykrycia zmian wprowadzonych bez śledzenia: wybierz „odrzuć je”, aby zobaczyć tylko takie ciche zmiany, albo „przyjmij je”, aby porównać tekst po ich przyjęciu.
+                    </p>
                     {hasLeftOpenChanges && (
                       <fieldset className="p-3.5 border border-edge rounded-ui space-y-2 text-label">
                         <legend className="px-1 font-medium text-ink">

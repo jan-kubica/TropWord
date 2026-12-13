@@ -3640,6 +3640,9 @@ export class LexDocxHubService {
       // A20 / PROP-11: the agent never chooses `draft`. The document opens in review, or in the mode the lawyer
       // chose earlier (kept in the case file or in memory).
       const opened = await this.openDocument(filePath, 'review');
+      // QA R4 round 3: the windows learn that the agent opened a document (every window, not only the one on it), so the
+      // window shows it as the tool promises (instrukcja §5); the window switches the way the document list does.
+      this.emit({ type: 'doc:opened', payload: { docId: opened.docId, fileName: opened.fileName, relativePath: path.relative(this.realWorkspaceDir, this.sessions.get(opened.docId)?.projection.originalPath ?? opened.fileName) } });
       const modeNotice = args.mode === 'draft' && opened.mode !== 'draft'
         ? `Nie zmieniono trybu: tryb „draft” (bez śledzenia zmian) włącza wyłącznie prawnik w oknie TropWord; dokument jest w trybie „${opened.mode}”.`
         : undefined;

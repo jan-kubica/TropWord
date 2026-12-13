@@ -188,3 +188,17 @@ test('QA R4 real: the lawyer can refine an accepted Assistant insertion (insert 
   }
 });
 
+
+test('QA R4 round 3: when the agent opens another document over MCP, the window follows it', async ({ page }) => {
+  const hub = await startHub(['umowa-lo', 'recenzja-lo']);
+  try {
+    await page.goto(hub.launchUrl);
+    await expect(page.getByTestId('folio-view')).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('header')).toContainText('recenzja-lo.docx', { timeout: 30_000 });
+    const opened = await mcp<{ docId: string; fileName: string }>(hub, 'open_document', { filePath: 'umowa-lo.docx' });
+    expect(opened.fileName).toBe('umowa-lo.docx');
+    await expect(page.locator('header')).toContainText('umowa-lo.docx', { timeout: 20_000 });
+  } finally {
+    await hub.stop();
+  }
+});

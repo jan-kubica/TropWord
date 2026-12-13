@@ -458,6 +458,9 @@ export default function App() {
       } else if (event.type === 'doc:external_change') {
         const info = event.payload as ExternalChangeNotice | null;
         if (info?.message) setExternalChange(info);
+      } else if (event.type === 'doc:opened') {
+        const opened = event.payload as { docId?: string; fileName?: string; relativePath?: string } | null;
+        if (opened?.docId && opened.relativePath) handleAgentOpenedDocument(opened.docId, opened.relativePath, opened.fileName ?? opened.relativePath);
       }
     });
 
@@ -659,6 +662,19 @@ export default function App() {
     if (refused > 0) setSwitchDropped((count) => count + refused);
     apply(out);
   };
+
+  // QA R4 round 3: the agent opened another document over MCP: the window follows it (saving the lawyer's edits first,
+  // exactly like choosing a document in the list); a preview of a comparison is left as it is.
+  const handleAgentOpenedDocument = useStableHandler((docId: string, relativePath: string, fileName: string) => {
+    if (!model || model.docId === docId || redlinePreview) return;
+    void switchDocument(() => hubClient.openDocument(relativePath, 'review'), (opened) => {
+      setExternalChange(opened.externalChange ?? null);
+      applyDocState(opened);
+      setLogs(opened.logs ?? []);
+      setActiveChangeId(null);
+      notify(`Asystent otworzył dokument: ${fileName}`);
+    });
+  });
 
   const handleJumpToAnchor = useStableHandler((anchorId: string, changeId?: string, options?: { silent?: boolean }) => {
     if (ui === 'folio' && model) {

@@ -89,7 +89,7 @@ export interface CommentIdentity {
 }
 
 export interface HubEvent {
-  type: 'doc:state' | 'audit:report' | 'session:log' | 'clients:count' | 'doc:revision' | 'editor:flush' | 'editor:release' | 'doc:external_change';
+  type: 'doc:state' | 'audit:report' | 'session:log' | 'clients:count' | 'doc:revision' | 'editor:flush' | 'editor:release' | 'doc:external_change' | 'doc:opened';
   docId?: string;
   /** PR4: per-document monotonic sequence number of a `doc:state` event (envelope only, never in the payload). */
   stateSeq?: number;
