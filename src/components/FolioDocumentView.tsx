@@ -41,6 +41,7 @@ import { Eye, EyeOff, MessageSquare, X } from 'lucide-react';
 import { IntlProvider } from 'use-intl';
 import { TextSelection } from 'prosemirror-state';
 import { DocxEditor, type DocxEditorRef } from '@stll/folio-react';
+import { FOLIO_SELECT_PL } from './folio-select-pl';
 import { messages as plMessages } from '@stll/folio-react/messages/pl';
 import '@stll/folio-react/editor.css';
 import { hubClient, type HubWsEvent } from '../api/hub-client';
@@ -1210,6 +1211,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
           <DocxEditor
             ref={editorRef}
             accessibleName="Dokument w edycji"
+            components={{ Select: FOLIO_SELECT_PL }}
             documentBuffer={initial}
             author={lawyerAuthor}
             mode={mode === 'draft' ? 'editing' : 'suggesting'}

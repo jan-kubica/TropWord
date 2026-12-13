@@ -51,12 +51,15 @@ test('R6 B3 window offers Heading 1/2/3 on a file without heading styles and sav
     await expect(styleTrigger).toBeVisible({ timeout: 10_000 });
     await styleTrigger.click();
 
-    const h1 = page.getByRole('option', { name: /^heading 1$/i });
-    const h2 = page.getByRole('option', { name: /^heading 2$/i });
-    const h3 = page.getByRole('option', { name: /^heading 3$/i });
+    const h1 = page.getByRole('option', { name: /^Nagłówek 1$/ });
+    const h2 = page.getByRole('option', { name: /^Nagłówek 2$/ });
+    const h3 = page.getByRole('option', { name: /^Nagłówek 3$/ });
     await expect(h1).toBeVisible({ timeout: 5_000 });
     await expect(h2).toBeVisible({ timeout: 5_000 });
     await expect(h3).toBeVisible({ timeout: 5_000 });
+    // Polish labels only: no English style names in the list, and the font-size picker is untouched.
+    await expect(page.getByRole('option', { name: /^heading \d$/i })).toHaveCount(0);
+    await expect(page.getByRole('option', { name: /^(normal|list paragraph)$/i })).toHaveCount(0);
 
     // Apply Heading 1 and wait for the window's editor-save POST to succeed.
     const savePromise = page.waitForResponse(
@@ -77,6 +80,30 @@ test('R6 B3 window offers Heading 1/2/3 on a file without heading styles and sav
     expect(docXml).toMatch(/<w:pStyle\s+w:val="Heading1"\s*\/>/);
     expect(stylesXml).toMatch(/w:styleId="Heading1"/);
     expect(stylesXml).toMatch(/<w:name\s+w:val="heading 1"\s*\/>/i);
+
+    // The closed picker shows the Polish label, never the raw id.
+    await expect(styleTrigger).toContainText('Nagłówek 1');
+    await expect(styleTrigger).not.toContainText(/Heading/i);
+
+    // Other pickers on the bar (font, size, zoom) keep their own values, not style labels.
+    const others = await page.locator('[role="toolbar"] button[role="combobox"]').allTextContents();
+    expect(others).toContain('100%');
+    expect(others).toContain('Liberation Serif');
+    expect(others.filter((t) => /Nagłówek|Normalny/.test(t))).toHaveLength(1);
+
+    // Choosing „Nagłówek 2” still stores the unchanged style id Heading2.
+    await styleTrigger.click();
+    const save2 = page.waitForResponse(
+      (res) => res.url().includes('/editor-save') && res.request().method() === 'POST',
+      { timeout: 15_000 },
+    );
+    await page.getByRole('option', { name: /^Nagłówek 2$/ }).click();
+    expect((await save2).status()).toBe(200);
+    await expect(styleTrigger).toContainText('Nagłówek 2');
+    const zip2 = await JSZip.loadAsync(fs.readFileSync(workingPath));
+    const docXml2 = await zip2.file('word/document.xml')!.async('string');
+    expect(docXml2).toMatch(/<w:pStyle\s+w:val="Heading2"\s*\/>/);
+    expect(docXml2).not.toMatch(/w:val="Nagłówek/);
   } finally {
     await hub.stop();
     fs.rmSync(workspace, { recursive: true, force: true });

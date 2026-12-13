@@ -4,7 +4,7 @@
 
 > **Dokument żywy.** Opisuje to, co program robi naprawdę dziś. Każda zmiana w projekcie, która zmienia sposób pracy (nowy przycisk, nowy plik wynikowy, nowa blokada, nowa runda z listy „Czego jeszcze nie ma”), musi w tym samym commicie poprawić tę ściągę. Zasada jest zapisana w `AGENTS.md`.
 >
-> Ostatnia aktualizacja: 2026-12-12 (poprawki po 1. i 2. rundzie audytu QA: brak fikcyjnego domyślnego autora — bez `--author`/`LEX_AUTHOR` program pyta o imię i nazwisko przy pierwszym eksporcie i zapamiętuje je lokalnie; blokada ukrytych znaków kierunkowych bidi/Trojan-Source w MCP i ostrzeżenie w audycie `pre_send`; bezpieczniejsze **„Przeładuj z dysku”** ostrzegające również o niezapisanych poprawkach prawnika w oknie; automatyczne odzyskiwanie kartki A4 po zerwaniu WebSocketu i po restarcie Huba ze statusem „Brak sesji w Hubie”; dokładniejszy audyt prawniczy dla definicji, odesłań ustawowych `art. 483 § 1 k.c.` i cytowań `RODO`/`NSA`; uczciwe odróżnianie zmian własnych prawnika od „zmian innych autorów” oraz `--print-url` bez otwierania przeglądarki).
+> Ostatnia aktualizacja: 2026-12-13 (znany problem wydajności przy bardzo dużych umowach dopisany do listy „Czego jeszcze nie ma”; wcześniej: poprawki po 1. i 2. rundzie audytu QA: brak fikcyjnego domyślnego autora — bez `--author`/`LEX_AUTHOR` program pyta o imię i nazwisko przy pierwszym eksporcie i zapamiętuje je lokalnie; blokada ukrytych znaków kierunkowych bidi/Trojan-Source w MCP i ostrzeżenie w audycie `pre_send`; bezpieczniejsze **„Przeładuj z dysku”** ostrzegające również o niezapisanych poprawkach prawnika w oknie; automatyczne odzyskiwanie kartki A4 po zerwaniu WebSocketu i po restarcie Huba ze statusem „Brak sesji w Hubie”; dokładniejszy audyt prawniczy dla definicji, odesłań ustawowych `art. 483 § 1 k.c.` i cytowań `RODO`/`NSA`; uczciwe odróżnianie zmian własnych prawnika od „zmian innych autorów” oraz `--print-url` bez otwierania przeglądarki).
 
 ## Zanim zaczniesz: jedna sprawa, jeden folder, numerowane wersje
 
@@ -134,4 +134,5 @@ Zanim wyeksportujesz `X.klient.docx`, `X.final.docx` albo `X.final.pdf` (szczeg�
 
 ## Czego jeszcze nie ma (aktualizuj, gdy się pojawi)
 
+- **Szybka edycja Asystenta w bardzo dużych umowach.** Przy umowach z ok. 3 000 akapitów edycja Asystenta pojawia się na kartce po ok. 4 s, a zapis z okna trwa ok. 2–3 s. Przyczyna: okno po każdej edycji wczytuje cały dokument ponownie, a ok. 0,9 s zużywa biblioteka edytora (`@stll/folio`). To znany problem do rozwiązania (częściowe przeładowanie akapitu); przy typowych umowach nie występuje.
 - Edycja i rozstrzyganie zmian bezpośrednio wewnątrz pliku `X.redline.docx` (obecnie `X.redline.docx` otwiera się w oknie w trybie **podglądu tylko do odczytu**, bez tworzenia kopii roboczej; do dalszej edycji używaj pliku roboczego umowy lub pobierz `.redline.docx`).

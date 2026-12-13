@@ -37,6 +37,7 @@
     "test:e2e": "npm run build && playwright test"
   },
   "dependencies": {
+    "@base-ui/react": "1.9.0",
     "@fontsource/source-serif-4": "^5.3.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@stll/folio-core": "0.89.0",
