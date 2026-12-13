@@ -900,10 +900,11 @@ function cleanXmlPart(
   /** The cleaned content of a paragraph holds nothing but its properties (no run, field, bookmark, drawing…). */
   function paragraphLeftEmpty(content: string): boolean {
     const withoutProps = content.replace(/<w:pPr\b[\s\S]*?<\/w:pPr>|<w:pPr\b[^>]*\/>/, '');
-    return !/<w:(?!proofErr\b)[A-Za-z]/.test(withoutProps);
+    // Any element counts as content (also m:oMath, mc:AlternateContent), except a proofing mark.
+    return !/<(?![/!?])(?!w:proofErr\b)[A-Za-z_]/.test(withoutProps);
   }
 
-  const cleaned = repairParagraphContainers(cleanRange(0, xml.length, roots));
+  const cleaned = repairParagraphContainers(cleanRange(0, xml.length, roots), { stories: true });
   if (!isWordXml && cleaned !== xml && !explained.length && !unresolved && !foreign) {
     try {
       new SaxesParser({ xmlns: true }).write(cleaned).close();

@@ -880,8 +880,14 @@ export default function App() {
 
   const handleResolveComment = useStableHandler(async (commentId: string, resolved: boolean) => {
     if (!model) return;
-    const out = await hubClient.resolveComment(model.docId, commentId, resolved);
-    applyDocState(out);
+    // QA R4 (real contracts): a refusal (e.g. another author's thread, which TropWord does not change) is said, never silent.
+    try {
+      const out = await hubClient.resolveComment(model.docId, commentId, resolved);
+      applyDocState(out);
+      notify(resolved ? 'Oznaczono wątek jako rozwiązany.' : 'Przywrócono wątek do otwartych.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się zmienić stanu wątku.', 'error');
+    }
   });
 
   // R4g D9: the whole thread of the assistant goes after the lawyer confirms the numbers the hub counted in the file.
@@ -964,7 +970,7 @@ export default function App() {
     const target = snapshot?.trackedChanges.find((change) => change.changeId === changeId);
     const ownSide = new Set(['Asystent', defaultAuthor || 'Prawnik', ...(snapshot?.confirmedAuthorAliases ?? [])]);
     const approve = Boolean(target && ownSide.has(target.author));
-    if (target?.approved) {
+    if (approve && target?.approved) {
       reviewFlow.cancelPendingDecision();
       if (!options?.silent) notify('Ta zmiana jest już przyjęta: w wersji dla klienta będzie widoczna jako Twoja zmiana śledzona.');
       return { applied: true, message: '' };
@@ -1063,7 +1069,7 @@ export default function App() {
     if (sidebarOpenRef.current) {
       setInspectorTab('changes');
     }
-    if (matched.author !== 'Asystent' && reviewScope === 'assistant') {
+    if ((matched.author !== 'Asystent' || matched.approved) && reviewScope === 'assistant') {
       onChangeReviewScope('all');
     }
   });

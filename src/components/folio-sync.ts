@@ -376,7 +376,7 @@ export class FolioSync {
       this.publish();
       // A revision announced while the refusal was shown is loaded now that the window holds the hub's content again.
       if (!this.dirty() && this.wanted > this.revision) {
-        void this.onRevision(this.wanted);
+        await this.onRevision(this.wanted);
         return;
       }
     }

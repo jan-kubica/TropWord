@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { assertSafeDocxZipSize, assertWellFormedDocxXml } from './docx-validation';
-import { isCleanExportBlockedByChange } from '../core/types';
+import { isChangeActionAvailable, isCleanExportBlockedByChange } from '../core/types';
 import type {
   ApplyResult,
   AuditCheckType,
@@ -1188,7 +1188,9 @@ export class LexDocxHubService {
       }
       const approved = !reset && Array.isArray(raw.approvedChangeIds) ? raw.approvedChangeIds.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
       const prints = raw.approvedFingerprints && typeof raw.approvedFingerprints === 'object' ? raw.approvedFingerprints : {};
-      if (approved.length > 0) this.approvedChanges.set(docId, new Map(approved.map((id) => [id, typeof prints[id] === 'string' ? prints[id] : ''])));
+      // An approval without a valid content fingerprint is dropped (fail closed: the change is an open proposal again).
+      const bound = approved.filter((id) => Object.hasOwn(prints, id) && typeof prints[id] === 'string' && /^[0-9a-f]{64}$/.test(prints[id]));
+      if (bound.length > 0) this.approvedChanges.set(docId, new Map(bound.map((id) => [id, prints[id]])));
       else this.approvedChanges.delete(docId);
 
       if (warning) {
@@ -1907,12 +1909,8 @@ export class LexDocxHubService {
     const approved = this.approvedChanges.get(docId);
     const bound = approved?.get(change.changeId);
     if (bound === undefined) return false;
-    const now = LexDocxHubService.approvalFingerprint(change);
-    if (bound === '') {
-      approved!.set(change.changeId, now);
-      return true;
-    }
-    if (bound === now) return true;
+    // Only a change of the lawyer's own side can be approved (an alias taken back or another --author: no longer).
+    if (bound === LexDocxHubService.approvalFingerprint(change) && this.ownAuthors(docId).has(change.author)) return true;
     approved!.delete(change.changeId);
     return false;
   }
@@ -1945,6 +1943,8 @@ export class LexDocxHubService {
         result = { status: 'rejected', reason: 'Nie znaleziono zmiany w dokumencie.' };
       } else if (!this.ownAuthors(docId).has(target.author)) {
         result = { status: 'rejected', reason: `Zmianę autora „${target.author}” przyjmujesz w treści dokumentu (przycisk „Przyjmij” przy zmianie drugiej strony).` };
+      } else if (changeId.startsWith('pkg:') || !isChangeActionAvailable(target, 'accept')) {
+        result = { status: 'rejected', reason: target.resolutionMessage ?? 'Tej zmiany nie można przyjąć w TropWord.' };
       } else {
         const listed = new Set(before.trackedChanges.map((change) => change.changeId));
         const siblings = session.exportMetadata().changeReasons[changeId]?.proposalChangeIds ?? [];
@@ -2037,6 +2037,8 @@ export class LexDocxHubService {
 
       let decision: LawyerDecisionRecord | undefined;
       if (count > 0 && !blocked) {
+        const approvedNow = this.approvedChanges.get(docId);
+        if (approvedNow) for (const id of committedIds) approvedNow.delete(id);
         decision = this.appendDecision(docId, {
           decidedBy: this.defaultAuthor,
           action: accepted ? 'accept_all_by_author' : 'reject_all_by_author',

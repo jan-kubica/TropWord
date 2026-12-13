@@ -2,7 +2,7 @@ import { humanLocationLabel, useAnchorLabeler } from '../para-label';
 import { memo } from 'react';
 import { AlertTriangle, ArrowUpRight, Check, X } from 'lucide-react';
 import { isChangeActionAvailable, type TrackedChangeSummary } from '../../core/types';
-import { formatVerificationDisplay, trackedChangePlaceholder } from '../../core/legal-audit';
+import { emptyChangeDescription, formatVerificationDisplay, trackedChangePlaceholder } from '../../core/legal-audit';
 
 interface ChangeCardProps {
   change: TrackedChangeSummary;
@@ -23,7 +23,7 @@ function ChangeCardImpl({
 }: ChangeCardProps) {
   const anchorLabel = useAnchorLabeler();
   const isAssistant = change.author === 'Asystent';
-  const placeholder = trackedChangePlaceholder(change);
+  const placeholder = trackedChangePlaceholder(change) ?? emptyChangeDescription(change);
   return (
                   <div
                     data-change-id={change.changeId}

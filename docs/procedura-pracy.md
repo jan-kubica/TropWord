@@ -134,5 +134,6 @@ Zanim wyeksportujesz `X.klient.docx`, `X.final.docx` albo `X.final.pdf` (szczeg�
 
 ## Czego jeszcze nie ma (aktualizuj, gdy się pojawi)
 
+- **Redline wyeksportowany z Google Docs.** Google Docs nadaje wszystkim zmianom śledzonym ten sam numer i zostawia puste znaczniki zmian. TropWord pokazuje takie zmiany i pozwala wysłać `X.klient.docx`, ale edycja w oknie, propozycje Asystenta i decyzje w części akapitów są odrzucane, żeby nie naruszyć cudzych zmian. Na razie: przyjmij lub odrzuć zmiany drugiej strony w Google Docs albo Wordzie i otwórz plik ponownie. Rozwiązanie czeka na decyzję właściciela.
 - **Szybka edycja Asystenta w bardzo dużych umowach.** Przy umowach z ok. 3 000 akapitów edycja Asystenta pojawia się na kartce po ok. 4 s, a zapis z okna trwa ok. 2–3 s. Przyczyna: okno po każdej edycji wczytuje cały dokument ponownie, a ok. 0,9 s zużywa biblioteka edytora (`@stll/folio`). To znany problem do rozwiązania (częściowe przeładowanie akapitu); przy typowych umowach nie występuje.
 - Edycja i rozstrzyganie zmian bezpośrednio wewnątrz pliku `X.redline.docx` (obecnie `X.redline.docx` otwiera się w oknie w trybie **podglądu tylko do odczytu**, bez tworzenia kopii roboczej; do dalszej edycji używaj pliku roboczego umowy lub pobierz `.redline.docx`).

@@ -608,6 +608,20 @@ export function trackedChangePlaceholder(change: {
 }
 
 /**
+ * QA R4 (real Word files): what a change with no text at all is, so the lawyer never decides on an empty card
+ * (a paragraph mark, a comment reference, a picture or a field inside an insertion or deletion).
+ */
+export function emptyChangeDescription(change: { kind: string; oldText: string; newText: string; changeId: string }): string | undefined {
+  if (change.oldText || change.newText) return undefined;
+  if (/:w:ins:\d+$/.test(change.changeId)) return 'Wstawienie znaku końca akapitu (podział akapitu), bez tekstu';
+  if (/:w:del:\d+$/.test(change.changeId)) return 'Usunięcie znaku końca akapitu (połączenie z następnym akapitem), bez tekstu';
+  if (change.kind === 'insert_paragraph') return 'Wstawienie pustego akapitu';
+  return change.kind === 'delete'
+    ? 'Usunięcie elementu bez tekstu (np. odwołania do komentarza, obrazu lub pola)'
+    : 'Wstawienie elementu bez tekstu (np. odwołania do komentarza, obrazu lub pola)';
+}
+
+/**
  * ADR-043 Cross-Reference Audit (PRD review pkt 3B):
  * Distinguishes plain-text numbered sections from Word auto-numbered sections (<w:numPr>).
  * Never fabricates false "broken reference" errors when a section/ustęp is auto-numbered by Word;

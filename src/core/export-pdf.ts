@@ -197,8 +197,11 @@ export interface PdfLineSegment {
  * and normalizes Unicode NFC so comparisons are whitespace-insensitive and handle tabs / line wraps.
  */
 export function normalizeForPdfMatch(text: string): string {
+  // QA R4 (real contracts): letter case is not compared — a title formatted with w:caps (small/all caps) is stored in
+  // mixed case but drawn in capitals, which is not missing text.
   return text
     .normalize('NFC')
+    .toLocaleLowerCase('pl')
     .replace(/[\s\u00A0\u1680\u2000-\u200D\u202F\u205F\u3000\uFEFF\u00AD]+/g, '')
     .replace(/\u2011/g, '-');
 }

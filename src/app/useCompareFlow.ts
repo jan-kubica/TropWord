@@ -76,8 +76,10 @@ export function useCompareFlow({
         const leftValid = compareLeft && (paths.has(compareLeft) || (ws.sentFiles ?? []).some((f) => f.relativePath === compareLeft));
         const rightValid = compareRight && paths.has(compareRight);
         if (!leftValid || !rightValid) {
-          setCompareLeft(ws.files[0]?.relativePath ?? '');
-          setCompareRight(ws.files[1]?.relativePath ?? '');
+          // With one original and a sent version: the sent one is Wersja A, the original Wersja B (variant C).
+          const onlyOne = ws.files.length === 1 && (ws.sentFiles?.length ?? 0) > 0;
+          setCompareLeft(onlyOne ? ws.sentFiles![0].relativePath : ws.files[0]?.relativePath ?? '');
+          setCompareRight(onlyOne ? ws.files[0].relativePath : ws.files[1]?.relativePath ?? '');
           resetCompareOutcome();
         }
       }

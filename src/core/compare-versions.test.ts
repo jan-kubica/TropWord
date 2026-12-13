@@ -1400,3 +1400,16 @@ test('QA R4 review: rejecting a paragraph formatting change whose record holds t
   const accepted = resolveFormattingChanges(nested, 'accept');
   assert.equal(accepted, '<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t>y</w:t></w:r></w:p>');
 });
+
+test('QA R4 review: reject keeps a tracked paragraph-mark deletion and resolves a nested mark rPrChange', async () => {
+  const { resolveFormattingChanges } = await import('./compare-versions');
+  const withMarkDel = '<w:p><w:pPr><w:jc w:val="center"/><w:rPr><w:del w:id="5" w:author="A"/><w:b/></w:rPr>'
+    + '<w:pPrChange w:id="1" w:author="A"><w:pPr><w:jc w:val="left"/><w:rPr><w:i/></w:rPr></w:pPr></w:pPrChange></w:pPr><w:r><w:t>x</w:t></w:r></w:p>';
+  const rejected = resolveFormattingChanges(withMarkDel, 'reject');
+  assert.match(rejected, /<w:pPr><w:jc w:val="left"\/><w:rPr><w:i\/><w:del w:id="5" w:author="A"\/><\/w:rPr><\/w:pPr>/);
+  const nested = '<w:p><w:pPr><w:jc w:val="center"/><w:rPr><w:b/><w:rPrChange w:id="2" w:author="A"><w:rPr><w:u w:val="single"/></w:rPr></w:rPrChange></w:rPr>'
+    + '<w:pPrChange w:id="1" w:author="A"><w:pPr/></w:pPrChange></w:pPr><w:r><w:t>y</w:t></w:r></w:p>';
+  const r2 = resolveFormattingChanges(nested, 'reject');
+  assert.doesNotMatch(r2, /PrChange/);
+  assert.match(r2, /<w:pPr><w:rPr><w:u w:val="single"\/><\/w:rPr><\/w:pPr>/);
+});

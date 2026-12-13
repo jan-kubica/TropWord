@@ -880,12 +880,26 @@ export function resolveFormattingChanges(xml: string, action: 'accept' | 'reject
         edits.push({ start: change.start, end: change.end, text: '' });
       } else {
         const old = change.children.find((child) => child.name === span.name);
-        const oldInner = old && old.closeStart !== old.end ? xml.slice(old.openEnd, old.closeStart) : '';
+        let oldInner = old && old.closeStart !== old.end ? xml.slice(old.openEnd, old.closeStart) : '';
+        // A paragraph mark that is itself a tracked insertion/deletion keeps that revision when the old run properties
+        // of the mark come from the record (it is resolved by the ins/del pass, not lost here).
+        const currentMarkRPr = span.name === 'w:pPr' ? span.children.find((child) => child.name === 'w:rPr') : undefined;
+        const markRevisions = currentMarkRPr?.children.filter((child) => /^w:(?:ins|del|moveFrom|moveTo)$/.test(child.name)).map((child) => xml.slice(child.start, child.end)).join('') ?? '';
+        const oldMarkRPr = old?.children.find((child) => child.name === 'w:rPr');
+        if (markRevisions && oldMarkRPr) {
+          const relStart = oldMarkRPr.start - old!.openEnd;
+          const relClose = (oldMarkRPr.closeStart === oldMarkRPr.end ? oldMarkRPr.end : oldMarkRPr.closeStart) - old!.openEnd;
+          oldInner = oldMarkRPr.closeStart === oldMarkRPr.end
+            ? `${oldInner.slice(0, relStart)}<w:rPr>${markRevisions}</w:rPr>${oldInner.slice(relClose)}`
+            : `${oldInner.slice(0, relClose)}${markRevisions}${oldInner.slice(relClose)}`;
+        }
         // The mark's run properties and the section break stay as they are, unless the record itself holds them
         // (some producers store the old mark rPr inside w:pPrChange): then they are not added twice.
         const oldHas = (name: string) => Boolean(old?.children.some((child) => child.name === name));
         const kept = span.name === 'w:pPr'
-          ? span.children.filter((child) => (child.name === 'w:rPr' || child.name === 'w:sectPr') && !oldHas(child.name)).map((child) => xml.slice(child.start, child.end)).join('')
+          ? span.children.filter((child) => (child.name === 'w:rPr' || child.name === 'w:sectPr') && !oldHas(child.name))
+            // a kept mark rPr may hold its own w:rPrChange: resolve it the same way
+            .map((child) => (child.name === 'w:rPr' ? resolveFormattingChanges(xml.slice(child.start, child.end), action) : xml.slice(child.start, child.end))).join('')
           : '';
         const open = xml.slice(span.start, span.openEnd).replace(/\/>$/, '>');
         edits.push({ start: span.start, end: span.end, text: `${open}${oldInner}${kept}</${span.name}>` });

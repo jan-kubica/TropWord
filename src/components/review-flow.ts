@@ -293,6 +293,8 @@ export function collectReviewAuthors(
 }
 
 const BODY_INSERTED_MARK_RE = /^part:word\/document\.xml:w:ins:\d+$/;
+/** QA R4: any empty paragraph-mark card owned by a listed change (an inserted or a deleted paragraph). */
+const BODY_MARK_RE = /^part:word\/document\.xml:w:(?:ins|del):\d+$/;
 
 /**
  * Hides redundant empty paragraph-mark cards (`part:word/document.xml:w:ins:<id>`) when
@@ -307,18 +309,18 @@ export function collapseCompanionParagraphMarks(
   const insertedParagraphKeys = new Set<string>();
   const companionIds = new Set<string>();
   for (const ch of changes) {
-    if (ch.kind === 'insert_paragraph' && !ch.changeId.startsWith('part:')) {
-      if (ch.anchorId) insertedParagraphKeys.add(`${ch.anchorId}\0${ch.author}`);
-      if (ch.companionChangeIds) {
-        for (const cid of ch.companionChangeIds) companionIds.add(cid);
-      }
+    if (ch.changeId.startsWith('part:')) continue;
+    if (ch.kind === 'insert_paragraph' && ch.anchorId) insertedParagraphKeys.add(`${ch.anchorId}\0${ch.author}`);
+    if (ch.companionChangeIds) {
+      for (const cid of ch.companionChangeIds) companionIds.add(cid);
     }
   }
   if (insertedParagraphKeys.size === 0 && companionIds.size === 0) return [...changes];
   return changes.filter((ch) => {
-    if (!BODY_INSERTED_MARK_RE.test(ch.changeId)) return true;
+    if (!BODY_MARK_RE.test(ch.changeId)) return true;
     if (ch.oldText.trim() || ch.newText.trim() || ch.resolutionMessage) return true;
     if (companionIds.has(ch.changeId)) return false;
+    if (!BODY_INSERTED_MARK_RE.test(ch.changeId)) return true;
     return !insertedParagraphKeys.has(`${ch.anchorId}\0${ch.author}`);
   });
 }

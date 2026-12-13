@@ -85,7 +85,7 @@ export function CompareVersionsModal({
   const sameFileSelected = diskCompare === null && left.length > 0 && left === right;
   const canSubmit =
     !isComparing &&
-    (diskCompare !== null || (files.length >= 2 && left.length > 0 && right.length > 0 && !sameFileSelected)) &&
+    (diskCompare !== null || (files.length + sentFiles.length >= 2 && files.length >= 1 && left.length > 0 && right.length > 0 && !sameFileSelected)) &&
     (!showOpenChangesChoices || ((!hasLeftOpenChanges || leftPolicy !== null) && (!hasRightOpenChanges || rightPolicy !== null))) &&
     (!needsOverwrite || overwrite);
 
@@ -149,7 +149,7 @@ export function CompareVersionsModal({
                   </p>
                 )}
               </div>
-            ) : files.length < 2 ? (
+            ) : files.length === 0 || files.length + sentFiles.length < 2 ? (
               <p className="text-label text-muted">
                 W katalogu roboczym potrzebne są co najmniej dwa oryginalne pliki .docx do porównania.
               </p>

@@ -600,7 +600,8 @@ export class FolioEngineSession implements EngineSession {
         const markMatch = /^part:word\/document\.xml:w:(?:ins|del):(\d+)$/.exec(change.changeId);
         const flaggedCompanion = Boolean(markMatch && flaggedCompanionIds.has(markMatch[1]));
         let companionChangeIds: string[] | undefined;
-        if (change.kind === 'insert_paragraph' && !isSpecialChange) {
+        // QA R4 review: also a whole-paragraph deletion owns the deleted paragraph mark (`part:…:w:del:<id>`).
+        if ((change.kind === 'insert_paragraph' || change.kind === 'delete' || change.kind === 'edit') && !isSpecialChange) {
           const proposalIds = this.changeMeta.get(change.changeId)?.proposalChangeIds;
           if (proposalIds && proposalIds.length > 1) {
             const companions: string[] = [];
@@ -1073,7 +1074,18 @@ export class FolioEngineSession implements EngineSession {
     const prefixes = w14Prefixes(xml);
     const place = documentParagraphPlaces(xml).find((p) => paraIdAt(xml, p.start, prefixes) === blockId.toUpperCase());
     if (!place) return true;
-    return /<w:(?:sectPr|commentRangeStart|commentRangeEnd|commentReference|bookmarkStart|bookmarkEnd|fldChar|fldSimple|footnoteReference|endnoteReference)\b/.test(xml.slice(place.start, place.end));
+    const paragraph = xml.slice(place.start, place.end);
+    // Allow-list (QA R4 review): besides its properties the paragraph may hold only plain runs of text. Anything else
+    // (a drawing, a formula, a field, a bookmark, a comment, a content control, hidden text, another revision, a page
+    // break, a section break…) means its text is deleted and the paragraph stays.
+    const body = paragraph
+      .replace(/^<w:p\b[^>]*>/, '').replace(/<\/w:p>$/, '')
+      .replace(/<w:pPr\b[\s\S]*?<\/w:pPr>|<w:pPr\b[^>]*\/>/, '')
+      .replace(/<w:rPr\b[\s\S]*?<\/w:rPr>|<w:rPr\b[^>]*\/>/g, (rPr) => (/<w:(?:vanish|specVanish|webHidden)\b/.test(rPr) ? '<HIDDEN/>' : ''));
+    for (const tag of body.matchAll(/<(?![/!?])([A-Za-z_][\w.-]*:?[\w.-]*)/g)) {
+      if (!/^w:(?:r|t|proofErr|lastRenderedPageBreak|softHyphen|noBreakHyphen|tab)$/.test(tag[1])) return true;
+    }
+    return false;
   }
 
   /** The `w:pStyle` of the body paragraph that folio knows as `blockId` (undefined: no explicit style, i.e. default). */

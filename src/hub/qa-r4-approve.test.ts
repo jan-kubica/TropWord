@@ -11,6 +11,8 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
 import { pinnedEngine } from '../../tests/helpers/engine-pin';
+import { buildDeterministicDocx } from '../../tests/helpers/r-tc-fixtures';
+import { collapseCompanionParagraphMarks } from '../components/review-flow';
 
 const LAWYER = 'r.pr. Testowa Prawniczka';
 
@@ -237,6 +239,61 @@ test('QA R4 verify: comparing a sent .final.docx with a file holding a formattin
       assert.match(out, /<w:del\b[^>]*>(?:(?!<\/w:del>).)*MARKERKLAW/s, `${mode}: Wersja A's word is a deletion`);
       assert.match(out, /<w:ins\b[^>]*>(?:(?!<\/w:ins>).)*dzieła/s, `${mode}: Wersja B's word is an insertion`);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+async function syntheticDoc(paragraphs: string[]): Promise<Buffer> {
+  return buildDeterministicDocx({
+    parts: {
+      'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W_NS}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"><w:body>${paragraphs.join('')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>`,
+    },
+  });
+}
+
+test('QA R4 review: a paragraph holding a formula is never deleted whole; only its text is a tracked deletion', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'folio engine only' : false }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-math-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'umowa.docx'), await syntheticDoc([
+      '<w:p w14:paraId="10000001" w14:textId="77777777"><w:r><w:t>Strony zawierają umowę.</w:t></w:r></w:p>',
+      '<w:p w14:paraId="10000002" w14:textId="77777777"><w:r><w:t xml:space="preserve">Wzór kary: </w:t></w:r><m:oMath><m:r><m:t>k=0,1</m:t></m:r></m:oMath></w:p>',
+      '<w:p w14:paraId="10000003" w14:textId="77777777"><w:r><w:t>Koniec.</w:t></w:r></w:p>',
+    ]));
+    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const opened = await hub.openDocument('umowa.docx', 'review');
+    const inspected = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as { anchors: Array<{ anchorId: string; visibleText: string }> };
+    const target = inspected.anchors.find((a) => a.visibleText.startsWith('Wzór kary'))!;
+    const out = await hub.executeMcpTool('propose_edit', { docId: opened.docId, anchorId: target.anchorId, oldText: target.visibleText, newText: '', reason: 'Test.', legalBasis: [] }) as { status: string; reason?: string };
+    if (out.status === 'applied') {
+      const xml = await documentXml(opened.model.workingPath);
+      const para = xml.split('</w:p>').find((p) => p.includes('k=0,1'))!;
+      assert.ok(para, 'the formula is still in the document');
+      assert.doesNotMatch(para, /<w:pPr>(?:(?!<\/w:pPr>).)*<w:rPr>(?:(?!<\/w:rPr>).)*<w:del\b/s, 'the paragraph mark is not deleted');
+    } else {
+      assert.match(out.reason ?? '', /nie zastosowano/); // refusing is also safe; deleting the formula silently is not
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('QA R4 review: a whole-paragraph deletion leaves no empty ghost card, and its approval covers the paragraph mark', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'folio engine only' : false }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-ghost-'));
+  try {
+    fs.copyFileSync(path.resolve(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', 'umowa-lo.docx'), path.join(dir, 'umowa-lo.docx'));
+    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const opened = await hub.openDocument('umowa-lo.docx', 'review');
+    const inspected = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as { anchors: Array<{ anchorId: string; visibleText: string }> };
+    const target = inspected.anchors.find((a) => a.visibleText.startsWith('przekazania dokumentacji'))!;
+    const out = await hub.executeMcpTool('propose_edit', { docId: opened.docId, anchorId: target.anchorId, oldText: target.visibleText, newText: '', reason: 'Test.', legalBasis: [] }) as { status: string; changeId?: string };
+    assert.equal(out.status, 'applied');
+    const approved = await hub.approveChange(opened.docId, out.changeId!);
+    const visible = collapseCompanionParagraphMarks(approved.snapshot.trackedChanges);
+    assert.equal(visible.some((c) => /^part:word\/document\.xml:w:del:/.test(c.changeId)), false, 'no empty paragraph-mark card');
+    const open = approved.snapshot.trackedChanges.filter((c) => c.author === 'Asystent' && !c.approved);
+    assert.deepEqual(open.map((c) => c.changeId), [], 'nothing of the deletion stays open');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

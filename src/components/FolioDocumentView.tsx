@@ -666,6 +666,8 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
     const onPaste = (event: ClipboardEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target?.closest('.ProseMirror') || !wrapper.current?.contains(target)) return;
+      // Only where a paste really goes in (not while input is refused, not into a header, footer or note).
+      if (inputBlocked.current || frozen.current || isNonBody(target)) return;
       const data = event.clipboardData;
       if (!data || data.types.includes('text/html')) return;
       const text = data.getData('text/plain');

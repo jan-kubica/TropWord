@@ -871,10 +871,16 @@ export function paragraphContainerViolation(xml: string): string | undefined {
   return paragraphContainerViolations(xml)[0];
 }
 
-export function repairParagraphContainers(xml: string): string {
+const PARAGRAPH_CONTAINERS = new Set(['w:body', 'w:tc']);
+const STORY_CONTAINERS = new Set(['w:body', 'w:tc', 'w:hdr', 'w:ftr', 'w:footnote', 'w:endnote', 'w:txbxContent']);
+
+/** `stories` (QA R4, clean export): also headers, footers, notes and text boxes get back a paragraph if emptied. */
+export function repairParagraphContainers(xml: string, options: { stories?: boolean } = {}): string {
+  const containers = options.stories ? STORY_CONTAINERS : PARAGRAPH_CONTAINERS;
   const edits: XmlEdit[] = [];
   const visit = (element: XmlElementSpan) => {
-    if ((element.name === 'w:body' || element.name === 'w:tc') && element.closeStart < element.end) {
+    // QA R4: headers, footers, notes and text boxes need a paragraph too (the clean export may empty them).
+    if (containers.has(element.name) && element.closeStart < element.end) {
       const blocks = containerBlocks(element);
       const paragraphs = blocks.filter((block) => block.name === 'w:p');
       if (paragraphs.length === 0) {
