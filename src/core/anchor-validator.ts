@@ -572,6 +572,7 @@ export function validateInsertParagraph(
       afterAnchorId: input.afterAnchorId,
       text: input.text.trim(),
       style,
+      styleGiven: input.style !== undefined,
       reason: input.reason.trim(),
       legalBasis,
       author: input.author?.trim() || 'Asystent',

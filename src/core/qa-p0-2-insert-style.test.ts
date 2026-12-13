@@ -126,3 +126,35 @@ test('QA P0-2: style omitted right after a heading gives the default paragraph s
   const xml = await (await JSZip.loadAsync(fs.readFileSync(workingPath))).file('word/document.xml')!.async('string');
   assert.equal(styleOfParagraphWith(xml, 'Akapit po nagłówku.'), 'Standard');
 });
+
+test('QA R4 (real contracts): style omitted after a custom body style ("Ustep") keeps that style, so justification stays', async (t) => {
+  const para = (id: string, text: string, style?: string) =>
+    `<w:p w14:paraId="${id}" w14:textId="77777777">${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const body = [
+    para('10000001', 'Umowa', 'Heading1'),
+    para('10000002', 'Najemca płaci czynsz do dziesiątego dnia miesiąca.', 'Ustep'),
+    para('10000003', 'Kaucja wynosi trzy czynsze.', 'Ustep'),
+  ].join('');
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="${W}">`
+    + '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+    + '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+    + '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Ustep"><w:name w:val="Ustep"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="both"/></w:pPr></w:style>'
+    + '</w:styles>';
+  const bytes = await buildDeterministicDocx({
+    parts: {
+      'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}" xmlns:w14="${W14}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>`,
+      'word/styles.xml': styles,
+    },
+  });
+  for (const mode of ['review', 'draft'] as const) {
+    const { hub, docId, workingPath } = await open(t, bytes, mode);
+    const result = await hub.executeMcpTool('propose_insert_paragraph', { docId, afterAnchorId: 'p_002', text: 'Nowy ustęp o odsetkach.', reason: 'Test.' }) as { status: string; reason?: string };
+    assert.equal(result.status, 'applied', result.reason);
+    // An agent that says "Normal" (plain contract text) also keeps the document's body style.
+    const explicit = await hub.executeMcpTool('propose_insert_paragraph', { docId, afterAnchorId: 'p_002', text: 'Drugi nowy ustęp.', style: 'Normal', reason: 'Test.' }) as { status: string; reason?: string };
+    assert.equal(explicit.status, 'applied', explicit.reason);
+    const xml = await (await JSZip.loadAsync(fs.readFileSync(workingPath))).file('word/document.xml')!.async('string');
+    assert.equal(styleOfParagraphWith(xml, 'Nowy ustęp o odsetkach.'), 'Ustep', mode);
+    assert.equal(styleOfParagraphWith(xml, 'Drugi nowy ustęp.'), 'Ustep', mode);
+  }
+});

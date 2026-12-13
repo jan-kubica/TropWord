@@ -490,6 +490,8 @@ export interface ValidatedInsertParagraphCommand {
   afterAnchorId: string;
   text: string;
   style: ParagraphStyle;
+  /** QA R4: false when the agent gave no style (then `style` is "Normal" and the neighbour's body style is kept). */
+  styleGiven?: boolean;
   reason: string;
   legalBasis: string[];
   author: string;

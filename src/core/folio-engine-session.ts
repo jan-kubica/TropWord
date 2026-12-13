@@ -1091,11 +1091,16 @@ export class FolioEngineSession implements EngineSession {
    * paragraph already has the default paragraph style; after a heading or any other styled paragraph it names the
    * template's default paragraph style, so the new paragraph never silently inherits `Heading1`/`Heading2` (QA P0-2).
    */
-  private styleIdFor(style: ValidatedInsertParagraphCommand['style'], neighbourBlockId?: string): string | null | undefined {
+  private styleIdFor(style: ValidatedInsertParagraphCommand['style'], neighbourBlockId?: string, styleGiven = true): string | null | undefined {
     if (style === 'Normal') {
       const normal = this.defaultParagraphStyleId();
       const neighbour = neighbourBlockId ? this.paragraphStyleOf(neighbourBlockId) : undefined;
-      return neighbour === undefined || neighbour === normal ? undefined : normal;
+      // QA R4 (real contracts): after a body style of the template ("Ustep", "Tekst umowy") the new clause keeps that
+      // style (justification, indents); only after a heading or title it gets the default paragraph style (QA P0-2).
+      // An explicit "Normal" also leaves a list (ListParagraph); an omitted style stays in it.
+      const leaves = this.isHeadingLikeStyle(neighbour ?? '') || (styleGiven && /^listparagraph$/i.test(neighbour ?? ''));
+      if (neighbour === undefined || neighbour === normal || !leaves) return undefined;
+      return normal;
     }
     const names: Record<string, string> = { Heading1: 'heading1', Heading2: 'heading2', ListParagraph: 'listparagraph' };
     const stylesXml = this.stylesXml();
@@ -1104,6 +1109,21 @@ export class FolioEngineSession implements EngineSession {
       if (matched) return matched;
     }
     return style;
+  }
+
+  /** A heading or title style of the template: it has an outline level, or its name or id says heading/title (also by basedOn). */
+  private isHeadingLikeStyle(styleId: string, depth = 0): boolean {
+    if (/^(?:heading|title|subtitle|nag(?:ł|l)?(?:o|ó)wek|tytu(?:ł|l))/i.test(styleId)) return true;
+    const stylesXml = this.stylesXml();
+    if (!stylesXml || depth > 4) return false;
+    const escaped = styleId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const def = new RegExp(`<w:style\\b[^>]*w:styleId="${escaped}"[^>]*>([\\s\\S]*?)</w:style>`).exec(stylesXml)?.[1];
+    if (!def) return false;
+    if (/<w:outlineLvl\b/.test(def)) return true;
+    const name = /<w:name\s+w:val="([^"]+)"/.exec(def)?.[1] ?? '';
+    if (/^(?:heading|title|subtitle|nag(?:ł|l)?(?:o|ó)wek|tytu(?:ł|l))/i.test(name)) return true;
+    const basedOn = /<w:basedOn\s+w:val="([^"]+)"/.exec(def)?.[1];
+    return basedOn ? this.isHeadingLikeStyle(basedOn, depth + 1) : false;
   }
 
   private findParagraphStyleInXml(stylesXml: string, style: string, normalizedName: string): string | undefined {
@@ -1164,7 +1184,7 @@ export class FolioEngineSession implements EngineSession {
     }
     const before = this.revisionSnapshot();
     const blocksBefore = new Set(this.folioBlocks().map((b) => b.id));
-    const styleId = this.styleIdFor(command.style, block.id);
+    const styleId = this.styleIdFor(command.style, block.id, command.styleGiven !== false);
     const preparedBytes = command.style === 'ListParagraph' && styleId === 'ListParagraph'
       ? await this.ensureListParagraphStyleBytes(this.current)
       : undefined;
