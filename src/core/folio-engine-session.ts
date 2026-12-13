@@ -311,6 +311,8 @@ interface CommitScope {
   paragraphs: (blocks: readonly FolioBlock[], before: Set<string>) => Set<string>;
   preserves?: 'R' | 'A';
   post?: (beforeXml: string, afterXml: string) => string | null;
+  /** QA R4: a last change to word/document.xml before the checks (still checked by every guard). */
+  transform?: (beforeXml: string, afterXml: string) => string;
   /**
    * R5b-F (F2), R5b-G: a decision and the w:ids it decides: an insertion that only lost text (a deletion nested in it
    * decided) keeps its w:id when that is unambiguous.
@@ -323,6 +325,36 @@ interface CommitScope {
  * new array), so the same instance always decodes to the same XML; repeated calls skip the unzip.
  */
 const documentXmlCache = new WeakMap<Uint8Array, Promise<string>>();
+
+/**
+ * QA R4 (real contracts): folio gives an inserted paragraph the neighbour's paragraph properties but writes its text in a
+ * run without run properties, so a clause between Arial or Cambria paragraphs came out in the style's font (Courier New,
+ * Calibri). The new paragraph's runs without properties get the run properties of the neighbour's first text run
+ * (revision marks left out). Only the paragraph that is new after the operation and holds the inserted text is touched.
+ */
+export function inheritRunFormatting(beforeXml: string, afterXml: string, neighbourParaId: string, text: string): string {
+  const paragraphs = [...afterXml.matchAll(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)];
+  const idOf = (p: string) => /\sw14:paraId="([0-9A-Fa-f]+)"/.exec(/^<w:p\b[^>]*>/.exec(p)?.[0] ?? '')?.[1]?.toUpperCase();
+  const neighbour = paragraphs.find((m) => idOf(m[0]) === neighbourParaId.toUpperCase())?.[0];
+  if (!neighbour) return afterXml;
+  const body = neighbour.replace(/<w:pPr\b[\s\S]*?<\/w:pPr>/, '');
+  const run = [...body.matchAll(/<w:r\b[^>]*>([\s\S]*?)<\/w:r>/g)].find((m) => /<w:t\b/.test(m[1]));
+  const rPr = run ? /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(run[1])?.[0] : undefined;
+  if (!rPr) return afterXml;
+  const clean = rPr.replace(/<w:rPrChange\b[\s\S]*?<\/w:rPrChange>/g, '').replace(/<w:(?:ins|del|moveFrom|moveTo)\b[^>]*\/>/g, '');
+  if (clean === '<w:rPr></w:rPr>') return afterXml;
+  const beforeIds = new Set([...beforeXml.matchAll(/<w:p\b[^>]*\sw14:paraId="([0-9A-Fa-f]+)"/g)].map((m) => m[1].toUpperCase()));
+  const target = paragraphs.find((m) => {
+    const id = idOf(m[0]);
+    if (!id || beforeIds.has(id)) return false;
+    const plain = [...m[0].matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>/g)].map((t) => t[1]).join('');
+    return plain.includes(text.slice(0, 40).replace(/&/g, '&amp;').replace(/</g, '&lt;'));
+  });
+  if (!target) return afterXml;
+  const fixed = target[0].replace(/(<w:pPr\b[\s\S]*?<\/w:pPr>)?([\s\S]*)/, (_all, pPr: string | undefined, rest: string) =>
+    (pPr ?? '') + rest.replace(/<w:r>(?!\s*<w:rPr>)/g, `<w:r>${clean}`).replace(/<w:r( [^>]*)>(?!\s*<w:rPr>)/g, `<w:r$1>${clean}`));
+  return afterXml.slice(0, target.index!) + fixed + afterXml.slice(target.index! + target[0].length);
+}
 
 export function documentXml(bytes: Uint8Array): Promise<string> {
   let cached = documentXmlCache.get(bytes);
@@ -749,7 +781,19 @@ export class FolioEngineSession implements EngineSession {
         sameParagraphs: blocksAfter.length === beforeBlocks.size && blocksAfter.every((id) => beforeBlocks.has(id)),
       },
       shortened);
-    const bytes = await this.stripSynthesizedTrailingParagraphs(stableBytes, scopeParagraphs, beforeXml || undefined);
+    let bytes = await this.stripSynthesizedTrailingParagraphs(stableBytes, scopeParagraphs, beforeXml || undefined);
+    if (scope.transform) {
+      const zip = await JSZip.loadAsync(bytes);
+      const entry = zip.file('word/document.xml');
+      if (entry) {
+        const xml = decodeXmlBytes(await entry.async('uint8array'), false);
+        const changed = scope.transform(beforeXml || await documentXml(this.current), xml);
+        if (changed !== xml) {
+          zip.file('word/document.xml', declaredAsUtf8(changed));
+          bytes = await fromFolioView(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), this.utf16);
+        }
+      }
+    }
     const violation = await describeScopeViolation(this.current, bytes, {
       parts: [...scope.parts, 'word/document.xml'],
       paragraphs: scopeParagraphs,
@@ -1216,6 +1260,7 @@ export class FolioEngineSession implements EngineSession {
       parts: styleId !== undefined ? ['word/styles.xml'] : [],
       paragraphs: FolioEngineSession.touched([block.id]),
       ...this.proposalCheck(),
+      transform: (beforeXml, afterXml) => inheritRunFormatting(beforeXml, afterXml, block.id, command.text),
     }, preparedBytes);
     if (refused && !beforeBlock && this.projection.mode === 'review' && refused.includes('pendingParagraphPropertyChange')) {
       const carried = await this.proposeInsertAfterPendingStyledTail(block, command, styleId, before, blocksBefore, preparedBytes);

@@ -105,6 +105,8 @@ export interface CompareReport {
   left: SideOpenChangesReport;
   right: SideOpenChangesReport;
   summary: string[];
+  /** QA R4 (additive): set when the window cannot open the result for preview (the file is still written). */
+  previewUnavailable?: string;
   checks: CompareChecksReport;
 }
 
@@ -1651,10 +1653,11 @@ export async function compareVersionsWith(
   if (!loadedOut.ok) {
     return { ok: false, code: 'invalid_output_package', reason: loadedOut.reason };
   }
+  // QA R4 (real contracts): a result folio cannot open (e.g. a comment range Word allows where folio's editing model
+  // does not) is still a valid package for Word; it is written, only the preview in the window is unavailable.
   const folioOpen = await verifyPackageOpensInFolio(outputBytes, author);
-  if (!folioOpen.ok) {
-    return { ok: false, code: 'invalid_output_package', reason: folioOpen.reason };
-  }
+  const previewUnavailable = folioOpen.ok ? undefined
+    : 'Podglądu tego porównania nie da się otworzyć w oknie TropWord (układ komentarzy w pliku jest poza tym, co obsługuje edytor). Plik .redline.docx zapisano — otwórz go w Wordzie lub pobierz.';
 
   // 8. Post-check 2: every preserved input open change is present in output
   const outputRevs = listAllOpenRevisions(loadedOut.pkg);
@@ -1765,7 +1768,7 @@ export async function compareVersionsWith(
     },
   };
 
-  return { ok: true, bytes: outputBytes, report };
+  return { ok: true, bytes: outputBytes, report: previewUnavailable ? { ...report, previewUnavailable } : report };
 }
 
 /**

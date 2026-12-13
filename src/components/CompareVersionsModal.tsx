@@ -330,7 +330,10 @@ export function CompareVersionsModal({
                 </div>
 
                 <div className="pt-1 flex flex-wrap items-center gap-2">
-                  {onOpenRedlinePreview && (
+                  {result.report.previewUnavailable && (
+                    <p role="status" data-testid="redline-preview-unavailable" className="w-full text-label text-check">{result.report.previewUnavailable}</p>
+                  )}
+                  {onOpenRedlinePreview && !result.report.previewUnavailable && (
                     <button
                       type="button"
                       disabled={isOpeningRedline}

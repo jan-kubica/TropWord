@@ -158,3 +158,28 @@ test('QA R4 (real contracts): style omitted after a custom body style ("Ustep") 
     assert.equal(styleOfParagraphWith(xml, 'Drugi nowy ustęp.'), 'Ustep', mode);
   }
 });
+
+test('QA R4 (real contracts): an inserted clause takes the neighbour run font, not the style font', async (t) => {
+  const para = (id: string, text: string) =>
+    `<w:p w14:paraId="${id}" w14:textId="77777777"><w:pPr><w:pStyle w:val="Plain"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="${W}">`
+    + '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+    + '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Plain"><w:name w:val="Plain Text"/><w:basedOn w:val="Normal"/><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:style>'
+    + '</w:styles>';
+  const bytes = await buildDeterministicDocx({
+    parts: {
+      'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}" xmlns:w14="${W14}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"><w:body>${para('10000001', 'The Lessee pays the rent monthly.')}${para('10000002', 'The deposit equals three rents.')}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>`,
+      'word/styles.xml': styles,
+    },
+  });
+  for (const mode of ['review', 'draft'] as const) {
+    const { hub, docId, workingPath } = await open(t, bytes, mode);
+    const result = await hub.executeMcpTool('propose_insert_paragraph', { docId, afterAnchorId: 'p_001', text: 'Interest accrues daily.', reason: 'Test.' }) as { status: string; reason?: string };
+    assert.equal(result.status, 'applied', result.reason);
+    const xml = await (await JSZip.loadAsync(fs.readFileSync(workingPath))).file('word/document.xml')!.async('string');
+    const at = xml.indexOf('Interest accrues daily.');
+    const run = xml.slice(xml.lastIndexOf('<w:r', at), at);
+    assert.match(run, /<w:rFonts w:ascii="Arial"/, `${mode}: the new run has the neighbour's font`);
+    assert.match(run, /<w:sz w:val="20"\/>/, `${mode}: and its size`);
+  }
+});

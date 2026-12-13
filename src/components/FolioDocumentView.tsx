@@ -726,6 +726,9 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
         for (const id of ids) {
           const matches = root.querySelectorAll<HTMLElement>(`.layout-page [data-revision-id="${id}"]`);
           for (const el of matches) {
+            // QA R4 (real contracts): skip a measuring copy placed far off screen (table cells); the paragraph scroll below finds the visible one.
+            const box = el.getBoundingClientRect();
+            if (box.right < -1000 || box.width === 0 && box.height === 0) continue;
             if (!isNonBody(el)) {
               el.scrollIntoView({ block: 'center', behavior: 'smooth' });
               // QA R4: with markup shown the jump goes by revision id; flash the paragraph that holds the change.

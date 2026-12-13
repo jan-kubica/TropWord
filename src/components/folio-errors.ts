@@ -4,7 +4,8 @@
  */
 export function polishFolioError(message: string): { message: string; kind: 'info' | 'error' } {
   if (/fidelity fallback/i.test(message)) {
-    return { message: 'Wklejoną treść (np. tabelę lub obraz) zapisano w trybie zgodności. Sprawdź jej wygląd w dokumencie.', kind: 'info' };
+    // Not only a paste: any edit folio could not write by its narrow path (QA R4 round 2).
+    return { message: 'Zmianę zapisano w trybie zgodności (edytor przepisał większą część pliku). Treść jest zachowana; sprawdź wygląd zmienionego fragmentu.', kind: 'info' };
   }
   if (/unsupported canonical story content/i.test(message)) {
     return { message: 'Edytor nie potrafi zapisać tej zmiany (nieobsługiwana treść). Wklej ją jako zwykły tekst albo wpisz ręcznie.', kind: 'error' };

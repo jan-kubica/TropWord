@@ -81,7 +81,7 @@ export function CommentsSummary({
                               ? `Odpowiedzi: ${comment.replies.length}`
                               : comment.needsVerification
                                 ? 'Cytowanie: do sprawdzenia'
-                                : 'Wątek otwarty'}
+                                : comment.resolved ? 'Wątek rozwiązany' : 'Wątek otwarty'}
                           </span>
                           <button
                             type="button"
