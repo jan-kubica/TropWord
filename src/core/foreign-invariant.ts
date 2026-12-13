@@ -26,7 +26,7 @@ export interface ForeignElement {
    * characters before it in that paragraph (text, tabs, breaks), each with the nearest insertion and deletion around
    * it (own = not foreign; key = the revision, so a change this action resolves is known).
    */
-  markerPosition?: { paraId?: string; before: RangeNode[]; after?: RangeNode[]; stream?: RangeStream };
+  markerPosition?: { paraId?: string; before: RangeNode[]; after?: RangeNode[]; stream?: RangeStream; markChange?: RangeRevision };
   /** Foreign ancestors, outermost first. An ancestor does not exempt this element. */
   coveredBy: Array<{ part: string; name: string; revisionId: string; author: string }>;
 }
@@ -288,7 +288,11 @@ export function collectForeignElements(
       if (element.name === 'w:p') {
         const done = paragraphs.pop()!;
         for (const id of openRanges) stream.paragraphs[done.index].comments.add(id);
-        for (const { position, at } of done.markers) position.after = done.nodes.slice(at);
+        for (const { position, at } of done.markers) {
+          position.after = done.nodes.slice(at);
+          // The change on the mark that ends this paragraph: deciding it joins the paragraph with the next one.
+          position.markChange = done.markDel ?? done.markIns;
+        }
         // The paragraph's tokens, then its mark (where the paragraph ends, in which container). A paragraph whose every
         // character is an own insertion and whose mark carries no change of its own, after a paragraph whose mark is not
         // an own insertion either (the ooxml engine writes a proposed paragraph so; folio marks the mark before it), may
@@ -550,21 +554,21 @@ function describeViolation(
       // (deleted text counted), the invariant checks every other paragraph, the counts and the own insertions.
       const exact = compareBags(before, after, resolved, options, 'edit');
       return (exact && markerCrossedByEdit(before, after, options.edit)) ?? exact ??
-        rangeInvariant(before, after, resolved, dropComments, options.edit) ?? markerMovedToAnotherParagraph(before, after, dropComments);
+        rangeInvariant(before, after, resolved, dropComments, options.edit) ?? markerMovedToAnotherParagraph(before, after, dropComments, resolved);
     }
     return compareBags(before, after, resolved, options, 'plain') ??
-      rangeInvariant(before, after, resolved, dropComments) ?? markerMovedToAnotherParagraph(before, after, dropComments);
+      rangeInvariant(before, after, resolved, dropComments) ?? markerMovedToAnotherParagraph(before, after, dropComments, resolved);
   }
   if (options.edit) {
     const exact = compareBags(before, after, resolved, options, 'edit');
     return (exact && markerCrossedByEdit(before, after, options.edit)) ??
-      exact ?? markerMovedToAnotherParagraph(before, after, options.dropComments === true);
+      exact ?? markerMovedToAnotherParagraph(before, after, options.dropComments === true, resolved);
   }
   const first = compareBags(before, after, resolved, options, 'before');
   const bags = !first || !after.some((element) => element.markerPosition)
     ? first
     : compareBags(before, after, resolved, options, 'after') === null ? null : first;
-  return bags ?? markerMovedToAnotherParagraph(before, after, options.dropComments === true);
+  return bags ?? markerMovedToAnotherParagraph(before, after, options.dropComments === true, resolved);
 }
 
 type View = 'before' | 'after' | 'edit' | 'plain';
@@ -728,12 +732,21 @@ function sameRanges(
     const included = stream.paragraphs.map((paragraph) => [...paragraph.comments].some((id) => known.has(id)));
     // R5b-E (E2): the untracked paragraph a draft-mode operation added (after it only).
     const added = edit?.newParagraph && side === 'after' && stream.part === 'word/document.xml' ? edit.anchorId : undefined;
+    // The container of every paragraph's own mark: a deleted mark joins its paragraph only with one in the same container.
+    const containerOfMark = new Map(stream.tokens.filter((token) => token.kind === 'mark').map((token) => [token.paragraph, token.text]));
+    // A paragraph mark this operation resolves (a deleted mark accepted, a proposed one rejected) joins its paragraph with the next
+    // one, whose text then stands in the paragraph that holds the comment markers (`joining`: the container the mark ends).
+    let joining: string | undefined;
     for (const token of stream.tokens) {
       if (token.kind === 'marker') {
         if (token.commentId && known.has(token.commentId)) units.push({ symbol: `m${token.text}`, status: 'fixed', text: '', group: '', marker: true });
         continue;
       }
-      if (token.kind === 'text' && !included[token.paragraph]) continue;
+      // The text of the paragraph that follows such a mark, which holds no marker of its own: it is the joined text after the
+      // operation (present, in the paragraph with the markers) or stays in its own paragraph (not part of the stream).
+      const joined = side === 'before' && joining !== undefined && !included[token.paragraph] && containerOfMark.get(token.paragraph) === joining;
+      if (token.kind === 'text' && !included[token.paragraph] && !joined) continue;
+      if (joined) included[token.paragraph] = true;
       let status: Status = 'fixed';
       let group = '';
       let ownId: string | undefined;
@@ -764,6 +777,11 @@ function sameRanges(
         status = 'skip';
       }
       if (added !== undefined && stream.paragraphs[token.paragraph]?.place === added) status = 'skip';
+      if (joined && token.kind === 'text' && status === 'fixed') {
+        status = 'optional';
+        group = `join:${token.paragraph}`;
+      }
+      if (token.kind === 'mark') joining = side === 'before' && included[token.paragraph] && (isResolved(token.ins) || isResolved(token.del)) ? token.text : undefined;
       if (token.kind === 'mark') units.push({ symbol: `p${token.text}`, status, text: '\u2029', group, ownId, paragraphEnd: true });
       // F3: a typography pass replaces plain characters one for one: a plain character matches any plain character.
       else if (edit?.substitutions && status === 'fixed' && !token.del && !token.ins) for (const character of token.text) units.push({ symbol: 'c', status, text: character, group, ownId, mayGo });
@@ -865,7 +883,7 @@ function sameRanges(
 }
 
 /** A foreign comment marker that stands in a paragraph with another w14:paraId than before (both sides have one). */
-function markerMovedToAnotherParagraph(before: readonly ForeignElement[], after: readonly ForeignElement[], dropComments: boolean): string | null {
+function markerMovedToAnotherParagraph(before: readonly ForeignElement[], after: readonly ForeignElement[], dropComments: boolean, resolved: readonly ForeignChangeKey[] = []): string | null {
   if (dropComments) return null;
   const key = (element: ForeignElement) => `${element.part}\0${canonicalForeignXmlIn(element.outerXml, element.namespaces)}`;
   const afterParagraphs = new Map<string, Set<string | undefined>>();
@@ -878,6 +896,10 @@ function markerMovedToAnotherParagraph(before: readonly ForeignElement[], after:
   for (const element of before) {
     const paraId = element.markerPosition?.paraId;
     if (element.kind !== 'comment-marker' || !paraId) continue;
+    // The mark of its paragraph is a change this action resolves: the paragraph is joined with the next one (accepted
+    // deleted mark, rejected proposed one), whose id the joined paragraph keeps. The range checks place the marker.
+    const markChange = element.markerPosition?.markChange;
+    if (markChange && resolved.some((key) => keyMatches(markChange.key, key))) continue;
     const now = afterParagraphs.get(key(element));
     if (now && !now.has(paraId) && ![...now].includes(undefined)) return foreignInvariantSentence(element.author, element.place);
   }

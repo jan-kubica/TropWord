@@ -197,10 +197,14 @@ function parseParagraphXml(
     }
     return runs;
   }
+  /** The comments whose range starts inside this XML belong to this paragraph (even when a revision wraps the marker). */
+  function commentRangesIn(xml: string): string[] {
+    const ids = [...xml.matchAll(/<w:commentRangeStart\b[^>]*>/g)].flatMap(([tag]) => getAttr(tag, 'w:id') ?? []);
+    for (const id of ids) commentAnchorMap.set(id, anchorId);
+    return ids;
+  }
   function appendOpaque(xml: string, rawInlineKind?: TextSegment['rawInlineKind'], text = '', inlineElementName?: string) {
-    const commentRangeIds = [...xml.matchAll(/<w:commentRangeStart\b[^>]*>/g)]
-      .flatMap(([tag]) => getAttr(tag, 'w:id') ?? []);
-    for (const id of commentRangeIds) commentAnchorMap.set(id, anchorId);
+    const commentRangeIds = commentRangesIn(xml);
     segments.push({ id: nextId(), type: 'text', text, rawInlineXml: xml, rawInlineKind, inlineElementName, commentRangeIds });
   }
   function isTextBox(element: XmlElementSpan): boolean {
@@ -258,6 +262,7 @@ function parseParagraphXml(
     }
     if (tag === 'w:moveFrom' || tag === 'w:moveTo') {
       const deleted = tag === 'w:moveFrom';
+      const commentRangeIds = commentRangesIn(raw(element));
       segments.push({
         id: nextId(),
         type: deleted ? 'del' : 'ins',
@@ -267,11 +272,13 @@ function parseParagraphXml(
         ooxmlId: getAttr(attrs, 'w:id'),
         rawRevisionXml: raw(element),
         moveRevision: true,
+        ...(commentRangeIds.length ? { commentRangeIds } : {}),
       });
       return;
     }
 
     if (tag === 'w:ins') {
+      const commentRangeIds = commentRangesIn(raw(element));
       const text = revisionText(element, 'w:t');
       const ooxmlId = getAttr(attrs, 'w:id');
       const id = ooxmlId || `ins_${anchorId}_${segCounter}`;
@@ -297,8 +304,10 @@ function parseParagraphXml(
         needsVerification: verifications.length > 0,
         detectedCitations,
         verifications,
+        ...(commentRangeIds.length ? { commentRangeIds } : {}),
       });
     } else if (tag === 'w:del') {
+      const commentRangeIds = commentRangesIn(raw(element));
       const text = revisionText(element, 'w:delText');
       const ooxmlId = getAttr(attrs, 'w:id');
       const id = ooxmlId || `del_${anchorId}_${segCounter}`;
@@ -316,6 +325,7 @@ function parseParagraphXml(
         author,
         date,
         changeId: `chg_${id}`,
+        ...(commentRangeIds.length ? { commentRangeIds } : {}),
       });
     } else if (tag === 'w:r') {
       const properties = element.children[0]?.name === 'w:rPr' ? element.children[0] : undefined;
@@ -1660,7 +1670,7 @@ function newCommentRanges(
 ) {
   const existing = new Set(para.segments.flatMap((segment) => [
     ...(segment.commentRangeIds ?? []),
-    ...([...(segment.rawInlineXml ?? '').matchAll(/<w:commentReference\b[^>]*>/g)]
+    ...([...`${segment.rawInlineXml ?? ''}${segment.rawRevisionXml ?? ''}`.matchAll(/<w:commentReference\b[^>]*>/g)]
       .flatMap(([tag]) => getAttr(tag, 'w:id') ?? [])),
   ]));
   // R5b-6: a comment the file has without a range (only a reference) stays without one; its anchor is only a fallback.

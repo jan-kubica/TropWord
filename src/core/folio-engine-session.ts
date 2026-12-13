@@ -1585,6 +1585,8 @@ export class FolioEngineSession implements EngineSession {
     change: FolioReviewChange,
     known: ReadonlyMap<number, FolioReviewChange>,
     allowedIds: ReadonlySet<number>,
+    /** A single decision: also the revisions of the same author that hold no text at all (only a comment reference or marker). */
+    textless = false,
   ): { ids: number[]; changeIds: string[] } {
     const segKind = /insert|moveTo/i.test(String(change.type)) ? 'ins' : /delet|moveFrom/i.test(String(change.type)) ? 'del' : undefined;
     if (!segKind || !change.blockId || typeof change.text !== 'string') return { ids: [], changeIds: [] };
@@ -1597,7 +1599,7 @@ export class FolioEngineSession implements EngineSession {
       seg.type === segKind
       && seg.author === change.author
       && Boolean(seg.ooxmlId && /^\d+$/.test(seg.ooxmlId))
-      && (Number(seg.ooxmlId) === change.id || (!known.has(Number(seg.ooxmlId)) && allowedIds.has(Number(seg.ooxmlId))));
+      && (Number(seg.ooxmlId) === change.id || (!known.has(Number(seg.ooxmlId)) && (allowedIds.has(Number(seg.ooxmlId)) || (textless && seg.text === ''))));
     let lo = anchorIdx;
     for (let i = anchorIdx - 1; i >= 0; i -= 1) {
       const seg = para.segments[i]!;
@@ -1647,12 +1649,13 @@ export class FolioEngineSession implements EngineSession {
         left.splice(index, 1);
       }
     }
-    if (allowedCoalescedIds && allowedCoalescedIds.size > 0) {
-      for (const id of targets) {
-        const coalesced = this.coalescedRevisions(known.get(id)!, known, allowedCoalescedIds);
-        for (const extraId of coalesced.ids) if (!ids.includes(extraId)) ids.push(extraId);
-        for (const extraChangeId of coalesced.changeIds) if (!group.includes(extraChangeId)) group.push(extraChangeId);
-      }
+    // A comment Word anchors in a tracked insertion is written as separate insertions of the same author around its
+    // markers; folio decides them with the neighbour that holds the text. Such an insertion that holds no text (only the
+    // comment reference) goes with it also in a single decision: it changes no text, and the guard is told it was decided.
+    for (const id of targets) {
+      const coalesced = this.coalescedRevisions(known.get(id)!, known, allowedCoalescedIds ?? new Set(), true);
+      for (const extraId of coalesced.ids) if (!ids.includes(extraId)) ids.push(extraId);
+      for (const extraChangeId of coalesced.changeIds) if (!group.includes(extraChangeId)) group.push(extraChangeId);
     }
     const blocks = [...new Set(targets.map((id) => known.get(id)!.blockId).filter((id): id is string => Boolean(id)))];
     // R2h (finding 1): deciding a paragraph mark joins its paragraph with the next one, so that one is in scope too.
@@ -1671,7 +1674,17 @@ export class FolioEngineSession implements EngineSession {
    * post-condition that the document is the one before with exactly all their w:ids decided (R5b: a bulk decision is
    * one step instead of one per change; deciding a set at once and one by one give the same document).
    */
-  private commitDecisions(plans: readonly DecisionPlan[], action: 'accept' | 'reject'): Promise<string | null> {
+  private async commitDecisions(plans: readonly DecisionPlan[], action: 'accept' | 'reject'): Promise<string | null> {
+    const refusal = await this.commitDecisionsOnce(plans, action);
+    // folio drops a comment together with the text when that text is the whole range of the comment (an accepted
+    // deletion, a rejected insertion); the scope guard refuses it, and this says why instead of naming a package part.
+    if (refusal && /zmieniłaby część pakietu word\/comments\.xml,/.test(refusal)) {
+      return `nie zastosowano: ${action === 'accept' ? 'przyjęcie' : 'odrzucenie'} ${plans.length === 1 ? 'tej zmiany' : 'tych zmian'} usunęłoby razem z tekstem komentarz, którego cały zakres ten tekst stanowi (silnik folio nie zachowuje takiego komentarza); komentarz i zmiana zostają bez zmian. Rozstrzygnij ${plans.length === 1 ? 'ją' : 'je'} w Wordzie albo uruchom program z silnikiem ooxml (LEXDOCX_ENGINE=ooxml).`;
+    }
+    return refusal;
+  }
+
+  private commitDecisionsOnce(plans: readonly DecisionPlan[], action: 'accept' | 'reject'): Promise<string | null> {
     const ids = [...new Set(plans.flatMap((plan) => plan.ids))];
     const label = plans.map((plan) => plan.changeId).join(', ');
     return this.commit(ASSISTANT, (reviewer) => {

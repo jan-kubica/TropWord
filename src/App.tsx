@@ -1090,15 +1090,15 @@ export default function App() {
     [snapshot, audit?.summary.openVerificationFlags],
   );
 
+  // The only caller is the export window, which shows an error thrown here inside itself (a toast would stand behind the
+  // window): a bulk decision that left changes unresolved reports why, in the dialog, after the document state is applied.
   const handleAcceptAllByAuthor = async (author: string) => {
     if (!model) return;
     const out = await hubClient.acceptAllChanges(model.docId, author);
     applyDocState(out);
     setActiveChangeId(null);
-    notify(
-      out.decisionMessage,
-      out.unresolved.length > 0 || (out.listedCount > 0 && out.acceptedCount === 0) ? 'error' : 'info',
-    );
+    if (out.unresolved.length > 0 || (out.listedCount > 0 && out.acceptedCount === 0)) throw new Error(out.decisionMessage);
+    notify(out.decisionMessage, 'info');
   };
 
   const handleRejectAllByAuthor = async (author: string) => {
@@ -1106,10 +1106,8 @@ export default function App() {
     const out = await hubClient.rejectAllChanges(model.docId, author);
     applyDocState(out);
     setActiveChangeId(null);
-    notify(
-      out.decisionMessage,
-      out.unresolved.length > 0 || (out.listedCount > 0 && out.rejectedCount === 0) ? 'error' : 'info',
-    );
+    if (out.unresolved.length > 0 || (out.listedCount > 0 && out.rejectedCount === 0)) throw new Error(out.decisionMessage);
+    notify(out.decisionMessage, 'info');
   };
 
   const handleAcceptAllAi = useStableHandler(async (changeIds: string[]) => {
