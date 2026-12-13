@@ -187,12 +187,18 @@ test('R6b-03 compareWorkspaceDocuments refuses same file, derived files, missing
     ['v1.redline.docx', '.redline.docx', 'porównanie wersji (redline)'],
   ] as const) {
     const leftDerived = await hub.compareWorkspaceDocuments({ left: derivedName, right: 'v2.docx' });
-    assert.equal(leftDerived.ok, false);
-    assert.equal(leftDerived.code, 'derived_file');
-    assert.equal(
-      leftDerived.reason,
-      `Wersja A („${derivedName}”) kończy się na „${ending}” (${role}). Do porównania wybierz wyłącznie oryginalny plik .docx.`,
-    );
+    // QA R4 F4: what the lawyer sent (.final / .klient) may be Wersja A (procedure, variant C).
+    if (ending === '.final.docx' || ending === '.klient.docx') {
+      assert.notEqual(leftDerived.ok === false ? leftDerived.code : undefined, 'derived_file');
+      await fs.rm(path.join(workspace, 'v2.redline.docx'), { force: true }); // an allowed comparison writes its result
+    } else {
+      assert.equal(leftDerived.ok, false);
+      assert.equal(leftDerived.code, 'derived_file');
+      assert.equal(
+        leftDerived.reason,
+        `Wersja A („${derivedName}”) kończy się na „${ending}” (${role}). Do porównania wybierz wyłącznie oryginalny plik .docx.`,
+      );
+    }
 
     const rightDerived = await hub.compareWorkspaceDocuments({ left: 'v1.docx', right: derivedName });
     assert.equal(rightDerived.ok, false);

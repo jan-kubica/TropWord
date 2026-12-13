@@ -247,7 +247,9 @@ export class CompareService {
         };
       }
       const derived = derivedArtifactEnding(fileName);
-      if (derived) {
+      // QA R4 F4: what the lawyer sent (`.final.docx`, `.klient.docx`) may be Wersja A (procedure, variant C); it is only read.
+      const sentVersion = sideLabel === 'Wersja A' && derived && /^\.(?:final|klient)\.docx$/i.test(derived.actual);
+      if (derived && !sentVersion) {
         return {
           ok: false,
           code: 'derived_file',

@@ -126,10 +126,11 @@ async function main() {
 
   server.tool(
     'propose_insert_paragraph',
-    'Wstawia nowy akapit / klauzulę po wskazanej kotwicy afterAnchorId w trybie Track Changes autora Asystent. Style szablonu TropWord Legal Design: Heading1 = tytuł dokumentu (z dolną linią), Heading2 = tytuł paragrafu „§ X. Nazwa” (z dolną linią), ListParagraph = ustępy/punkty numerowane, Normal = treść zwykła. Nie wstawiaj emoji.',
+    'Wstawia nowy akapit / klauzulę po wskazanej kotwicy afterAnchorId w trybie Track Changes autora Asystent. Style szablonu TropWord Legal Design: Heading1 = tytuł dokumentu (z dolną linią), Heading2 = tytuł paragrafu „§ X. Nazwa” (z dolną linią), ListParagraph = ustępy/punkty numerowane, Normal = treść zwykła. Nie wstawiaj emoji. Uwaga: kotwice p_NNN wynikają z kolejności akapitów, więc po każdym wstawionym akapicie kotwice poniżej przesuwają się o jeden — przy kilku wstawieniach podawaj afterText albo wywołuj inspect_document przed każdym kolejnym.',
     {
       docId: z.string(),
       afterAnchorId: z.string(),
+      afterText: z.string().optional().describe('Opcjonalnie (zalecane): fragment tekstu akapitu afterAnchorId; gdy akapit go nie zawiera (kotwica się przesunęła), wstawienie jest odrzucane'),
       text: z.string(),
       style: z.enum(['Normal', 'Heading1', 'Heading2', 'ListParagraph']).optional(),
       reason: z.string(),

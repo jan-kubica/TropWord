@@ -15,6 +15,8 @@ export interface DiskCompareContext {
 
 export interface CompareVersionsModalProps {
   files: WorkspaceFileSummary[];
+  /** QA R4 F4: versions the lawyer sent (`.final.docx`, `.klient.docx`), offered only as Wersja A. */
+  sentFiles?: WorkspaceFileSummary[];
   left: string;
   right: string;
   leftPolicy: OpenChangesChoice | null;
@@ -43,6 +45,7 @@ const OPEN_CHANGE_CHOICES: Array<{ value: OpenChangesChoice; label: string }> = 
 
 export function CompareVersionsModal({
   files,
+  sentFiles = [],
   left,
   right,
   leftPolicy,
@@ -169,6 +172,15 @@ export function CompareVersionsModal({
                         {f.fileName}
                       </option>
                     ))}
+                    {sentFiles.length > 0 && (
+                      <optgroup label="Wersje wysłane (.final / .klient)">
+                        {sentFiles.map((f) => (
+                          <option key={f.relativePath} value={f.relativePath}>
+                            {f.fileName}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 </div>
 

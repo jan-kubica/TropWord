@@ -10,7 +10,8 @@ import { createContext, useContext } from 'react';
  * of headers, footers and notes (`footnotes_n2_p_001`) are not body paragraphs at all.
  */
 const STORY_ID = /^(header|footer)(\d*)_p_\d+$|^(footnotes|endnotes)_n(\d+)_p_\d+$/i;
-const TABLE_CELL_ID = /\.r_(\d+)\.c_(\d+)$/;
+// A table cell paragraph: `tbl_1.r_1.c_1.p_0` (also nested tables and the bare cell id `tbl_1.r_1.c_1`).
+const TABLE_CELL_ID = /^(tbl_(\d+)|p_\d+)\.r_(\d+)\.c_(\d+)/;
 const ID_IN_LABEL = /\b(?:(?:header|footer)\d*_|(?:footnotes|endnotes)_n\d+_)?p_\d+(?:\.r_\d+\.c_\d+)?\b/gi;
 
 export type AnchorLabeler = (anchorId: string) => string;
@@ -20,7 +21,7 @@ export function makeAnchorLabeler(order?: readonly string[] | null): AnchorLabel
   const ordinal = new Map<string, number>();
   if (order) {
     let n = 0;
-    for (const id of order) if (!TABLE_CELL_ID.test(id)) ordinal.set(id, ++n);
+    for (const id of order) if (!TABLE_CELL_ID.test(id) && !id.startsWith('tbl_')) ordinal.set(id, ++n);
   }
   return (anchorId: string) => {
     const story = anchorId.match(STORY_ID);
@@ -29,7 +30,7 @@ export function makeAnchorLabeler(order?: readonly string[] | null): AnchorLabel
       return `${/^footnotes/i.test(story[3]) ? 'Przypis' : 'Przypis końcowy'} ${story[4]}`;
     }
     const cell = anchorId.match(TABLE_CELL_ID);
-    if (cell) return `tabela, wiersz ${Number(cell[1]) + 1}, kolumna ${Number(cell[2]) + 1}`;
+    if (cell) return `${cell[2] !== undefined ? `tabela ${Number(cell[2]) + 1}, ` : 'tabela, '}wiersz ${Number(cell[3]) + 1}, kolumna ${Number(cell[4]) + 1}`;
     const known = ordinal.get(anchorId);
     if (known !== undefined) return `akapit ${known}`;
     // No order known (a freshly parsed preview, whose ids follow the paragraphs): the digits are the place.

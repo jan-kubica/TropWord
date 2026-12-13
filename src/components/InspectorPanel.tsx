@@ -231,7 +231,7 @@ function InspectorPanelImpl({
     [scope, author, search],
   );
 
-  const assistantChanges = trackedChanges.filter((c) => c.author === 'Asystent');
+  const assistantChanges = trackedChanges.filter((c) => c.author === 'Asystent' && !c.approved);
   const eligibleAssistantIds = [...new Set(assistantChanges
     .filter((change) => !change.needsVerification && isChangeActionAvailable(change, 'accept'))
     .map((change) => change.changeId))];

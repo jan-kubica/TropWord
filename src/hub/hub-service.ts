@@ -312,6 +312,8 @@ export class LexDocxHubService {
   private externalWorkingCopyWarnings = new Map<string, ExternalWorkingCopyWarning>();
   /** R-WC5 (G4): per-document author aliases explicitly confirmed by the lawyer as their own, persisted in X.asystent.session.json. */
   private confirmedAuthorAliases = new Map<string, string[]>();
+  /** QA R4 P0: per document, the own-side changes the lawyer approved in the window (kept tracked; see approveChange). */
+  private approvedChanges = new Map<string, Set<string>>();
   private docQueues = new Map<string, Promise<unknown>>();
   private activeDocId: string | null = null;
   private listeners = new Set<(event: HubEvent) => void>();
@@ -670,6 +672,20 @@ export class LexDocxHubService {
         hasWorkingCopy: fs.existsSync(workingPath),
         modifiedAt: stat.mtime.toISOString(),
       });
+    }
+    return files.sort((a, b) => a.fileName.localeCompare(b.fileName, 'pl'));
+  }
+
+  /**
+   * QA R4 F4 (additive): the versions the lawyer sent (`X.final.docx`, `X.klient.docx`) in the workspace root, offered only
+   * as "Wersja A" of a comparison (procedure, variant C: what you sent against what came back). Never opened for editing.
+   */
+  listSentFiles(): WorkspaceFileSummary[] {
+    const files: WorkspaceFileSummary[] = [];
+    for (const entry of fs.readdirSync(this.realWorkspaceDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(?:final|klient)\.docx$/i.test(entry.name)) continue;
+      const stat = fs.statSync(path.join(this.realWorkspaceDir, entry.name));
+      files.push({ fileName: entry.name, relativePath: entry.name, sizeBytes: stat.size, hasWorkingCopy: false, modifiedAt: stat.mtime.toISOString() });
     }
     return files.sort((a, b) => a.fileName.localeCompare(b.fileName, 'pl'));
   }
@@ -1089,6 +1105,7 @@ export class LexDocxHubService {
     if (reset || !raw) {
       this.workingSidecarSha256.delete(docId);
       this.confirmedAuthorAliases.delete(docId);
+      this.approvedChanges.delete(docId);
       if (!raw) return;
     }
 
@@ -1164,6 +1181,9 @@ export class LexDocxHubService {
       } else {
         this.confirmedAuthorAliases.delete(docId);
       }
+      const approved = !reset && Array.isArray(raw.approvedChangeIds) ? raw.approvedChangeIds.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+      if (approved.length > 0) this.approvedChanges.set(docId, new Set(approved));
+      else this.approvedChanges.delete(docId);
 
       if (warning) {
         this.externalWorkingCopyWarnings.set(docId, warning);
@@ -1203,6 +1223,7 @@ export class LexDocxHubService {
       ...((this.internalComments.get(model.docId)?.length ?? 0) > 0 ? { internalComments: this.internalComments.get(model.docId) } : {}),
       ...((this.identities.get(model.docId)?.length ?? 0) > 0 && (this.internalComments.get(model.docId)?.length ?? 0) > 0 ? { commentIdentities: this.identities.get(model.docId) } : {}),
       ...(confirmedAliases.length > 0 ? { confirmedAuthorAliases: confirmedAliases } : {}),
+      ...((this.approvedChanges.get(model.docId)?.size ?? 0) > 0 ? { approvedChangeIds: [...this.approvedChanges.get(model.docId)!] } : {}),
     };
 
     if (model.sessionPath) {
@@ -1250,7 +1271,15 @@ export class LexDocxHubService {
             ? { ...change, canAcceptOnCleanExport: true }
             : change;
         return { ...adjusted, fingerprint: changeFingerprint(adjusted) };
-      });
+      })
+      .map((change) => (this.isApproved(docId, change.changeId) ? { ...change, approved: true } : change));
+    // QA R4 P0: an approval whose change is gone (rejected, merged by the clean export, re-keyed by the old engine on reopen)
+    // is forgotten; a re-keyed change is then shown as an open proposal again (still tracked: the safe side).
+    const approvedSet = this.approvedChanges.get(docId);
+    if (approvedSet && lists !== 'none') {
+      const present = new Set(raw.trackedChanges.map((change) => change.changeId));
+      for (const id of approvedSet) if (!present.has(id)) approvedSet.delete(id);
+    }
     const comments = await this.decorateComments(session, raw.comments);
     const namespaceWarning = this.namespaceWarnings.get(docId);
     const externalWorkingCopyWarning = this.externalWorkingCopyWarnings.get(docId);
@@ -1685,6 +1714,7 @@ export class LexDocxHubService {
         this.externalWorkingCopyWarnings.delete(docId);
         this.workingSidecarSha256.delete(docId);
         this.confirmedAuthorAliases.delete(docId);
+        this.approvedChanges.delete(docId);
         this.decisions.delete(docId);
         this.internalComments.delete(docId);
         this.identities.delete(docId);
@@ -1840,6 +1870,8 @@ export class LexDocxHubService {
             summary: `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę ${changeId} (${targetAuthor})`,
             decision,
           });
+          const approved = this.approvedChanges.get(docId);
+          if (approved) for (const id of changeIds) approved.delete(id);
           this.persistSession(session);
         }
       }
@@ -1854,6 +1886,75 @@ export class LexDocxHubService {
         ? `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę i zapisano decyzję w .session.json.`
         : [res.reason, place && !reasonNamesPlace ? `Miejsce zmiany ${place}.` : undefined].filter(Boolean).join(' ');
       return { result: res, decision, decisionMessage, model, snapshot, audit };
+    });
+  }
+
+  private isApproved(docId: string, changeId: string): boolean {
+    return this.approvedChanges.get(docId)?.has(changeId) ?? false;
+  }
+
+  /**
+   * QA R4 P0: "Przyjmij" in the window on a change of the lawyer's own side (Asystent or the lawyer and the confirmed aliases)
+   * approves it without resolving it. The change stays a tracked change in the working copy, so `.klient.docx` shows it to the
+   * other side under the lawyer's name (as the procedure promises) instead of as silently changed text; the clean export
+   * accepts it as before, and "Odrzuć" still rejects it. Nothing in the docx changes; the approval is kept additively in the
+   * session file (`approvedChangeIds`) and logged as an `accept` with `context: "tracked_for_client"`. A change of another
+   * author is refused here (the window decides it with resolveChange, as in Word).
+   */
+  async approveChange(docId: string, changeId: string): Promise<{
+    result: ApplyResult;
+    decision?: LawyerDecisionRecord;
+    decisionMessage: string;
+    model: DocumentModel;
+    snapshot: DocumentSnapshot;
+    audit: LegalAuditReport;
+  }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const model = session.projection;
+      const before = await this.snapshotOf(session, 'none');
+      const target = before.trackedChanges.find((change) => change.changeId === changeId);
+      let result: ApplyResult;
+      let decision: LawyerDecisionRecord | undefined;
+      if (!target) {
+        result = { status: 'rejected', reason: 'Nie znaleziono zmiany w dokumencie.' };
+      } else if (!this.ownAuthors(docId).has(target.author)) {
+        result = { status: 'rejected', reason: `Zmianę autora „${target.author}” przyjmujesz w treści dokumentu (przycisk „Przyjmij” przy zmianie drugiej strony).` };
+      } else {
+        const listed = new Set(before.trackedChanges.map((change) => change.changeId));
+        const siblings = session.exportMetadata().changeReasons[changeId]?.proposalChangeIds ?? [];
+        const companions = (target as { companionChangeIds?: string[] }).companionChangeIds ?? [];
+        const changeIds = [...new Set([changeId, ...siblings, ...companions])].filter((id) => listed.has(id));
+        const approved = this.approvedChanges.get(docId) ?? new Set<string>();
+        for (const id of changeIds) approved.add(id);
+        this.approvedChanges.set(docId, approved);
+        decision = this.appendDecision(docId, {
+          decidedBy: this.defaultAuthor,
+          action: 'accept',
+          targetAuthor: target.author,
+          count: changeIds.length,
+          changeIds,
+          context: 'tracked_for_client',
+        });
+        this.appendLog(docId, {
+          tool: 'accept_change',
+          status: 'applied',
+          anchorId: target.anchorId,
+          summary: `Przyjęto zmianę ${changeId} (${target.author}); pozostaje zmianą śledzoną w wersji dla klienta`,
+          decision,
+        });
+        this.persistSession(session);
+        result = { status: 'applied', changeId, relatedChangeIds: changeIds.filter((id) => id !== changeId) } as ApplyResult;
+      }
+      const snapshot = await this.snapshotOf(session);
+      const audit = this.auditFor(docId, model);
+      this.audits.set(docId, audit);
+      this.emitState(docId, model, snapshot, audit);
+      const decisionMessage = decision
+        ? 'Przyjęto zmianę. W wersji dla klienta będzie widoczna jako Twoja zmiana śledzona; w wersji czystej zostanie wprowadzona do tekstu.'
+        : result.reason ?? 'Nie przyjęto zmiany.';
+      return { result, decision, decisionMessage, model, snapshot, audit };
     });
   }
 
@@ -3730,6 +3831,7 @@ export class LexDocxHubService {
             ? (args.verifications as CitationVerification[])
             : undefined,
           author,
+          ...(typeof args.afterText === 'string' ? { afterText: args.afterText } : {}),
         };
 
         const validation = validateInsertParagraph(model, input);

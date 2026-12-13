@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
+import { useModalFocus } from './useModalFocus';
 import { Keyboard, X } from 'lucide-react';
 
 interface ShortcutsHelpModalProps {
@@ -21,17 +22,12 @@ const SHORTCUT_ROWS = [
 
 export function ShortcutsHelpModal({ onClose }: ShortcutsHelpModalProps) {
   const closeBtnRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeBtnRef.current?.focus();
-    return () => {
-      previouslyFocused?.focus?.();
-    };
-  }, []);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, closeBtnRef);
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="shortcuts-help-title"

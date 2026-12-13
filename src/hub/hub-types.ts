@@ -57,6 +57,8 @@ export interface PersistedSessionSidecar {
   commentIdentities?: CommentIdentity[];
   /** R-WC5 (G4, additive): author aliases explicitly confirmed by the lawyer as their own for this document. Absent when empty. */
   confirmedAuthorAliases?: string[];
+  /** QA R4 P0 (additive): changes of the lawyer's own side approved in the window and kept tracked for `.klient.docx`. */
+  approvedChangeIds?: string[];
 }
 
 /**

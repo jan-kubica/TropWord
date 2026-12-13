@@ -11,6 +11,7 @@ export function registerWorkspaceRoutes({ app, hub, requireAuth, withStateStamp 
       activeDocId: hub.getActiveDocId(),
       files: hub.listWorkspaceFiles(),
       redlineFiles: hub.listRedlineFiles(),
+      sentFiles: hub.listSentFiles(),
     });
   });
 

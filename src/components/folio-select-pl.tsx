@@ -3,7 +3,7 @@
  * (same @base-ui/react parts, same `folio-default-select-*` classes; Folio does not export its defaults) except
  * that built-in paragraph style names are shown in Polish. Other pickers (font, size, zoom) render as before.
  */
-import { cloneElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { cloneElement, createContext, isValidElement, useContext, type ReactElement, type ReactNode } from 'react';
 import { Select } from '@base-ui/react/select';
 import type { FolioUIComponents } from '@stll/folio-react';
 import { POLISH_STYLE_ITEMS, polishStyleName } from './style-names-pl';
@@ -28,17 +28,35 @@ function translateChildren(value: string, children: ReactNode): ReactNode {
   return children;
 }
 
+/**
+ * QA R4 F8: folio's formatting-bar pickers have no accessible name. The name is guessed from the picker's value (the
+ * pickers share one Select): a style id, an alignment, a zoom factor, a font size or else a font name.
+ */
+export function pickerName(value: unknown, className?: string): string {
+  if (className?.includes('folio-style-picker') || (typeof value === 'string' && Object.hasOwn(POLISH_STYLE_ITEMS, value))) return 'Styl akapitu';
+  if (typeof value === 'string' && ['left', 'center', 'right', 'both', 'justify', 'start', 'end'].includes(value)) return 'Wyrównanie akapitu';
+  const number = typeof value === 'number' ? value : typeof value === 'string' && /^\d+(?:[.,]\d+)?(?:\s*pt)?$/.test(value) ? Number.parseFloat(value.replace(',', '.')) : NaN;
+  if (Number.isFinite(number)) return number <= 4 ? 'Powiększenie' : 'Rozmiar czcionki';
+  return 'Czcionka';
+}
+const PickerValue = createContext<unknown>(undefined);
+
 export const FOLIO_SELECT_PL: FolioSelect = {
   Root: ({ items, value, ...props }) => (
     // Style ids only: a selected id then shows its Polish label in the closed picker; font/size/zoom values never match.
-    <Select.Root
-      {...props}
-      value={value}
-      items={items ?? (typeof value === 'string' && Object.hasOwn(POLISH_STYLE_ITEMS, value) ? POLISH_STYLE_ITEMS : undefined)}
-    />
+    <PickerValue.Provider value={value}>
+      <Select.Root
+        {...props}
+        value={value}
+        items={items ?? (typeof value === 'string' && Object.hasOwn(POLISH_STYLE_ITEMS, value) ? POLISH_STYLE_ITEMS : undefined)}
+      />
+    </PickerValue.Provider>
   ),
-  Trigger: ({ className, children, size, ...props }) => (
-    <Select.Trigger className={cn('folio-default-select-trigger', className)} data-size={size} {...props}>
+  Trigger: function Trigger({ className, children, size, ...props }) {
+    const value = useContext(PickerValue);
+    const named = (props as { 'aria-label'?: string })['aria-label'];
+    return (
+    <Select.Trigger className={cn('folio-default-select-trigger', className)} data-size={size} aria-label={named ?? pickerName(value, className)} {...props}>
       {children}
       <Select.Icon className="folio-default-select-icon">
         <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="16" xmlns="http://www.w3.org/2000/svg">
@@ -46,7 +64,8 @@ export const FOLIO_SELECT_PL: FolioSelect = {
         </svg>
       </Select.Icon>
     </Select.Trigger>
-  ),
+    );
+  },
   Value: ({ className, ...props }) => <Select.Value className={cn('folio-default-select-value', className)} {...props} />,
   Popup: ({ className, children, ...props }) => (
     <Select.Portal>

@@ -215,7 +215,12 @@ test('R3c item 4: after a refused save in P1 and new typing in P2 before the deb
   h.editor.content = h.editor.content.replace('P2=w1', 'P2=w1 B');
   h.editor.pending = true;
   h.editor.cursor = 'P1';
-  await h.sync.onFlush('f1');
+  const flushing = h.sync.onFlush('f1');
+  await tick();
+  // QA R4: a refusal no longer blocks the window for good; the new content (P2) is sent again, and refused again here.
+  assert.equal(h.saves.length, 1, 'the new content is saved again after the refusal');
+  h.saves.shift()!.answer.resolve({ status: 'rejected', docRevision: 1, reason: 'odmowa' });
+  await flushing;
   assert.deepEqual(h.acks, [{ flushId: 'f1', pending: ['P1', 'P2'] }]);
 });
 
@@ -350,4 +355,32 @@ test('R3d flush: text after an inline text box in the same paragraph is seen by 
   };
   const dirty = await docxDirtyParagraphs(await pack(doc('po ramce zmienione')), await pack(doc('po ramce')));
   assert.deepEqual(dirty, ['1000000A']);
+});
+
+test('QA R4: after a refused save, returning to the hub content clears the refusal, and other content saves again', async () => {
+  const h = harness();
+  await h.start();
+  const original = h.editor.content;
+  h.type(' A', 'P1');
+  const saving = h.sync.save();
+  await tick();
+  h.saves.shift()!.answer.resolve({ status: 'rejected', docRevision: 1, reason: 'odmowa' });
+  await saving;
+  // The very content the hub refused is not resent.
+  await h.sync.save();
+  assert.equal(h.saves.length, 0, 'the refused content is not sent again');
+  // Undo back to the hub content: the refusal is gone and the status is saved.
+  h.editor.content = original;
+  await h.sync.save();
+  assert.equal(h.saves.length, 0);
+  assert.equal(h.view().conflict ?? null, null, 'no refusal left once the content equals the hub');
+  assert.equal(h.view().status, 'saved');
+  // New typing elsewhere is saved.
+  h.type(' B', 'P2');
+  const next = h.sync.save();
+  await tick();
+  assert.equal(h.saves.length, 1, 'new content goes to the hub');
+  h.saves.shift()!.answer.resolve({ status: 'applied', docRevision: 2 });
+  await next;
+  assert.equal(h.view().status, 'saved');
 });

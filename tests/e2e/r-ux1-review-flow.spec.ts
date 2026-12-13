@@ -102,7 +102,8 @@ test('R-UX1: pressing A accepts the selected Assistant change and auto-advances 
     // Press A -> accepts the last change -> existing empty state is shown
     await page.keyboard.press('A');
     await expect(cards).toHaveCount(0, { timeout: 15_000 });
-    await expect(page.getByText('Brak otwartych propozycji zmian')).toBeVisible();
+    // QA R4 P0: accepted (approved) changes stay tracked for the client, so the panel says no open Assistant changes are left.
+    await expect(page.getByText(/Brak otwartych (propozycji zmian|zmian Asystenta)/)).toBeVisible();
   } finally {
     await hub.stop();
   }

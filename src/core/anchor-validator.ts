@@ -510,6 +510,17 @@ export function validateInsertParagraph(
     };
   }
 
+  if (typeof input.afterText === 'string' && input.afterText.trim()) {
+    const after = model.blocks.find((b): b is ParagraphBlock => b.kind === 'paragraph' && b.anchorId === input.afterAnchorId);
+    const norm = (value: string) => value.replace(/\s+/g, ' ').trim();
+    if (after && !norm(getNormalizedParagraphText(after)).includes(norm(input.afterText))) {
+      return {
+        ok: false,
+        reason: `nie zastosowano: akapit ${input.afterAnchorId} nie zawiera tekstu afterText „${input.afterText.trim().slice(0, 80)}” — kotwice przesuwają się po każdym wstawionym akapicie; wywołaj ponownie inspect_document i podaj aktualną kotwicę`,
+      };
+    }
+  }
+
   if (typeof input.text !== 'string' || !input.text.trim()) {
     return { ok: false, reason: 'nie zastosowano: treść nowego akapitu (text) nie może być pusta' };
   }

@@ -1001,7 +1001,17 @@ export class FolioEngineSession implements EngineSession {
     const mismatch = rangeMismatch(command.anchorId, 'oldText', command.oldText, block.text, start, end);
     if (mismatch) return refusal(mismatch);
     const before = this.revisionSnapshot();
+    // QA R4 F2: deleting the whole text of a body paragraph deletes the paragraph itself (its mark too, as a tracked
+    // deletion), so accepting it leaves no empty numbered "3." behind. Table cells keep their paragraph (a cell needs one).
+    const wholeParagraph = command.newText === '' && start === 0 && end === block.text.length
+      && block.text.trim().length > 0 && /^p_\d+$/.test(command.anchorId);
     const refused = await this.commit(command.author, (reviewer) => {
+      if (wholeParagraph) {
+        return FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+          this.batch([{ id: 'edit', type: 'deleteBlock', blockId: block.id }]),
+          this.applyOptions(reviewer),
+        ));
+      }
       const range = this.rangeHandle({ blockId: block.id, text: block.text, startOffset: start, endOffset: end });
       if (!range) return NO_RANGE;
       return FolioEngineSession.skipped(reviewer.applyDocumentOperations(

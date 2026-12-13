@@ -36,6 +36,7 @@
  *   the new version and types the edits of paragraphs it did not change; the rest stays listed for retyping.
  */
 import { flashParagraph } from './para-jump-highlight';
+import { polishFolioError } from './folio-errors';
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, MessageSquare, X } from 'lucide-react';
 import { IntlProvider } from 'use-intl';
@@ -659,6 +660,27 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
       import('@stll/folio-core/docx/rezip'),
     ]).catch(() => undefined);
   }, []);
+  // QA R4 F3: folio cannot hold a tab character typed as text, so a plain-text paste with tabs used to fail with an
+  // English error and paste nothing. Such a paste is handed to folio again with each tab as a space, and the lawyer is told.
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target?.closest('.ProseMirror') || !wrapper.current?.contains(target)) return;
+      const data = event.clipboardData;
+      if (!data || data.types.includes('text/html')) return;
+      const text = data.getData('text/plain');
+      if (!text.includes('\t')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const replaced = new DataTransfer();
+      replaced.setData('text/plain', text.replace(/\t/g, ' '));
+      target.dispatchEvent(new ClipboardEvent('paste', { clipboardData: replaced, bubbles: true, cancelable: true }));
+      noticeRef.current('Wklejony tekst zawierał tabulatory; zamieniono je na spacje (edytor nie zapisuje tabulatora wklejonego jako tekst).');
+    };
+    window.addEventListener('paste', onPaste, true);
+    return () => window.removeEventListener('paste', onPaste, true);
+  }, []);
+
   /** R3o B1/B2: types the held input (set up with the editor); `leaving`: whatever cannot be typed now is reported. */
   const replayRef = useRef<(leaving?: boolean) => void>(() => undefined);
 
@@ -704,7 +726,9 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
           for (const el of matches) {
             if (!isNonBody(el)) {
               el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-              if (paraId) flashParagraph(root, paraId);
+              // QA R4: with markup shown the jump goes by revision id; flash the paragraph that holds the change.
+              const holder = el.closest<HTMLElement>('[data-para-id]')?.getAttribute('data-para-id');
+              if (holder || paraId) flashParagraph(root, holder ?? paraId);
               return true;
             }
           }
@@ -1235,7 +1259,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
               // comparing content (folio-sync.ts).
               if (editorRef.current?.hasPendingChanges()) sync.onEditorChange();
             }}
-            onError={(error) => onNotice(error.message, 'error')}
+            onError={(error) => { const polish = polishFolioError(error.message); onNotice(polish.message, polish.kind); }}
           />
         </IntlProvider>
 

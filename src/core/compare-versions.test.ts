@@ -878,7 +878,7 @@ test('R6a-25 Blocker 2: w:sectPrChange refuses under reject and accept (never dr
   }
 });
 
-test('R6a-26 Blocker 3: pPrChange, trPrChange and all *PrChange/tblGridChange refuse under accept and reject; preserve still works', async () => {
+test('R6a-26 Blocker 3: trPrChange and the other table/section *PrChange refuse under accept and reject (QA R4: rPrChange/pPrChange compare); preserve still works', async () => {
   const clean = await syntheticPackage(`<w:p><w:r><w:t>Tekst</w:t></w:r></w:p>${DEFAULT_SECT}`);
 
   const cases: Array<{ tag: string; body: string }> = [
@@ -926,6 +926,11 @@ test('R6a-26 Blocker 3: pPrChange, trPrChange and all *PrChange/tblGridChange re
     const doc = await syntheticPackage(item.body);
     for (const mode of ['accept', 'reject'] as const) {
       const res = await compareVersions(doc, clean, { author: 'Prawnik', openChanges: { left: mode } });
+      // QA R4 F5: run and paragraph formatting changes are resolved before the comparison (resolveFormattingChanges).
+      if (item.tag === 'w:rPrChange' || item.tag === 'w:pPrChange') {
+        assert.equal(res.ok, true, `${item.tag} with ${mode} must now compare: ${res.ok ? '' : res.reason}`);
+        continue;
+      }
       assert.equal(res.ok, false, `${item.tag} with ${mode} must refuse`);
       if (res.ok) continue;
       assert.equal('bytes' in res, false);
@@ -1367,4 +1372,19 @@ test('R6a-37 E: a dropped empty paragraph before a content control that keeps a 
   const right = await syntheticPackage(BODY_TEXT + SECT_WITH_HEADER, { 'word/header1.xml': headerXml(delMark + kept) });
   const r = await compareVersions(left, right, { author: 'Prawnik', openChanges: 'accept' });
   if (!r.ok) assert.notEqual(r.reason, EMPTY_STORY_SENTENCE('Wersji A', 'word/header1.xml', 'przyjąć'));
+});
+
+test('QA R4 F5: resolveFormattingChanges accepts (keeps current) and rejects (restores old) run and paragraph formatting, keeping the section break', async () => {
+  const { resolveFormattingChanges } = await import('./compare-versions');
+  const xml = '<w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:b/></w:rPr><w:sectPr><w:pgSz w:w="1"/></w:sectPr>'
+    + '<w:pPrChange w:id="1" w:author="A"><w:pPr><w:pStyle w:val="Normal"/></w:pPr></w:pPrChange></w:pPr>'
+    + '<w:r><w:rPr><w:i/><w:rPrChange w:id="2" w:author="A"><w:rPr><w:u w:val="single"/></w:rPr></w:rPrChange></w:rPr><w:t>x</w:t></w:r></w:p></w:body>';
+  const accepted = resolveFormattingChanges(xml, 'accept');
+  assert.doesNotMatch(accepted, /PrChange/);
+  assert.match(accepted, /<w:pStyle w:val="Heading1"\/>/);
+  assert.match(accepted, /<w:i\/>/);
+  const rejected = resolveFormattingChanges(xml, 'reject');
+  assert.doesNotMatch(rejected, /PrChange/);
+  assert.match(rejected, /<w:pPr><w:pStyle w:val="Normal"\/><w:rPr><w:b\/><\/w:rPr><w:sectPr><w:pgSz w:w="1"\/><\/w:sectPr><\/w:pPr>/);
+  assert.match(rejected, /<w:r><w:rPr><w:u w:val="single"\/><\/w:rPr><w:t>x<\/w:t><\/w:r>/);
 });

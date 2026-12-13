@@ -273,14 +273,16 @@ test('R-UX2 #5: Footnote and header cards in folio mode are actionable, included
     await expect(footnoteCard).toHaveCount(0, { timeout: 15_000 });
 
     // Switching to Wszystkie shows the foreign header card with active Przyjmij / Odrzuć buttons and rejects cleanly
-    await page.getByRole('button', { name: /Wszystkie \(2\)/ }).click();
+    // (QA R4 P0: the approved footnote stays a tracked change for the client, so it is still counted in Wszystkie.)
+    await page.getByRole('button', { name: /Wszystkie \(3\)/ }).click();
     const headerCard = page.locator('[data-change-id]').filter({ hasText: 'Nagłówek' });
     await expect(headerCard).toHaveCount(1);
     await headerCard.getByRole('button', { name: 'Odrzuć' }).click();
     await expect(headerCard).toHaveCount(0, { timeout: 15_000 });
 
     // Direct hub refusal from resolveChange (accept/reject) must render as ERROR banner (bg-danger-soft), never green
-    await page.route('**/api/documents/*/changes/*/accept', async (route) => {
+    // QA R4 P0: "Przyjmij" on an Assistant change calls `approve` (kept tracked for the client).
+    await page.route('**/api/documents/*/changes/*/approve', async (route) => {
       const { active } = await api<{ active: { model: unknown; snapshot: unknown; audit: unknown } }>(
         hub,
         'GET',

@@ -135,8 +135,10 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
 
   app.post('/api/documents/:docId/changes/:changeId/:action', requireAuth, async (req, res) => {
     try {
-      const action = req.params.action === 'reject' ? 'reject' : 'accept';
-      const out = await hub.resolveChange(req.params.docId, req.params.changeId, action);
+      // QA R4 P0 (additive): `approve` keeps an own-side change tracked for `.klient.docx` (see hub.approveChange).
+      const out = req.params.action === 'approve'
+        ? await hub.approveChange(req.params.docId, req.params.changeId)
+        : await hub.resolveChange(req.params.docId, req.params.changeId, req.params.action === 'reject' ? 'reject' : 'accept');
       res.json(withStateStamp(out));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd obsługi zmiany.' });

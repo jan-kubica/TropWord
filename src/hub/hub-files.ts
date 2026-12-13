@@ -18,6 +18,8 @@ export function readSessionSidecar(file: string): PersistedSessionSidecar | unde
       (data.workingSha256 !== undefined && typeof data.workingSha256 !== 'string') ||
       (data.confirmedAuthorAliases !== undefined &&
         (!Array.isArray(data.confirmedAuthorAliases) || !data.confirmedAuthorAliases.every((a) => typeof a === 'string'))) ||
+      (data.approvedChangeIds !== undefined &&
+        (!Array.isArray(data.approvedChangeIds) || !data.approvedChangeIds.every((a) => typeof a === 'string'))) ||
       (data.decisions !== undefined && !Array.isArray(data.decisions)) ||
       (data.log !== undefined && !Array.isArray(data.log))
     ) {

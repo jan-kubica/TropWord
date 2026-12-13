@@ -311,6 +311,12 @@ export interface TrackedChangeSummary {
   needsVerification: boolean;
   detectedCitations: string[];
   verifications: CitationVerification[];
+  /**
+   * QA R4 P0 (additive): the lawyer approved this change of their own side (Asystent or the lawyer) in the window. It stays a
+   * tracked change in the working copy, so `.klient.docx` shows it to the other side under the lawyer's name; the clean
+   * export accepts it as before. Absent: not approved (an open proposal).
+   */
+  approved?: boolean;
   /** R4c: SHA-256 of the content of the change (the hub attaches it); the export confirmation is bound to it. */
   fingerprint?: string;
   /** Stage 3 #1a (additive): numeric OOXML w:id values in word/document.xml belonging to this change (e.g. [delId, insId] for a replacement). */
@@ -471,6 +477,12 @@ export interface ProposeInsertParagraphInput {
   legalBasis?: string[];
   verifications?: CitationVerification[];
   author?: string;
+  /**
+   * QA R4 F3 (additive, optional): a piece of the text of the paragraph `afterAnchorId` names. Anchors follow the order of
+   * the paragraphs, so after an insert the ones below it move by one; with `afterText` an insert aimed at a paragraph
+   * that has moved is refused (re-run inspect_document) instead of landing in the wrong place.
+   */
+  afterText?: string;
 }
 
 export interface ValidatedInsertParagraphCommand {
@@ -538,9 +550,11 @@ export interface LawyerDecisionRecord {
   changeIds: string[];
   /**
    * R4g D7 (Trop contract, additive): `clean_export` marks an entry written by the clean export (a change accepted there,
-   * not by a single decision of the lawyer). Absent on every other entry. No new `action` value.
+   * not by a single decision of the lawyer). QA R4 P0 (additive): `tracked_for_client` marks an `accept` of the lawyer's own
+   * side that was approved but kept as a tracked change (it reaches `.klient.docx` under the lawyer's name). Absent on every
+   * other entry. No new `action` value.
    */
-  context?: 'clean_export';
+  context?: 'clean_export' | 'tracked_for_client';
 }
 
 export interface SessionLogEntry {

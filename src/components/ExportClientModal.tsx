@@ -1,6 +1,7 @@
 import { humanLocationLabel, useAnchorLabeler } from './para-label';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatLocalDateTime } from './format-local-date';
+import { useModalFocus } from './useModalFocus';
 import {
   AlertTriangle,
   Check,
@@ -157,6 +158,8 @@ export function ExportClientModal({
   initialDocxExistsRevision,
 }: ExportClientModalProps) {
   const anchorLabel = useAnchorLabeler();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef);
   const [mode, setMode] = useState<ExportMode>(initialMode);
   const effectiveAuthorConfigured = authorConfigured ?? defaultAuthor.trim().length > 0;
   const [lawyerAuthor, setLawyerAuthor] = useState(effectiveAuthorConfigured ? defaultAuthor : '');
@@ -428,6 +431,7 @@ export function ExportClientModal({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-modal-title"

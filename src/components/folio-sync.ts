@@ -172,7 +172,12 @@ export class FolioSync {
   private loading = 0;
   /** Newest revision announced by the hub. */
   private wanted = 0;
-  private conflict: { reason: string } | null = null;
+  /**
+   * `rejectedSnap` (QA R4): set when the hub refused the content itself (422, not a newer revision). Such a refusal no
+   * longer blocks the window for good: it clears when the content is back to what the hub holds, and other content is
+   * sent again; the very content the hub refused is not resent.
+   */
+  private conflict: { reason: string; rejectedSnap?: unknown } | null = null;
   /** R3h: the last save was refused by the part check; shown, but the next save is attempted. */
   private refusal: { reason: string } | null = null;
   /** R3h: failed saves in a row (5xx, network, timeout); reset by a successful save. */
@@ -364,6 +369,12 @@ export class FolioSync {
       else await this.loads;
     }
     if (!this.editor) return;
+    if (this.conflict?.rejectedSnap !== undefined) {
+      const live = this.live();
+      if (this.dirty() && live !== null && live !== undefined && this.editor.same(live, this.conflict.rejectedSnap)) return;
+      this.conflict = null; // back to the hub's content, or new content: try again
+      this.publish();
+    }
     if (!this.dirty()) {
       if (!this.conflict && this.status !== 'saved') {
         this.status = 'saved';
@@ -460,7 +471,7 @@ export class FolioSync {
         if (this.status === 'dirty') this.scheduleSave();
       } else {
         // Nothing is dropped: the window keeps its content; the download takes the editor state at click time.
-        this.conflict = { reason: 'reason' in res ? res.reason : '' };
+        this.conflict = { reason: 'reason' in res ? res.reason : '', ...(res.status === 'rejected' ? { rejectedSnap: snap } : {}) };
         this.status = 'dirty';
       }
       this.publish();

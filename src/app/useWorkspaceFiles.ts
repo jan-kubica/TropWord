@@ -7,17 +7,19 @@ export function useWorkspaceFiles() {
   const [workspaceDir, setWorkspaceDir] = useState('');
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileSummary[]>([]);
   const [redlineFiles, setRedlineFiles] = useState<RedlineFileSummary[]>([]);
+  const [sentFiles, setSentFiles] = useState<WorkspaceFileSummary[]>([]);
 
   const refreshWorkspaceList = useCallback(async () => {
     try {
       const ws = await hubClient.listWorkspaceFiles();
       setWorkspaceFiles(ws.files);
       setRedlineFiles(ws.redlineFiles ?? []);
+      setSentFiles(ws.sentFiles ?? []);
       setWorkspaceDir(ws.workspaceDir);
     } catch {
       // Ignore transient refresh error
     }
   }, []);
 
-  return { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, refreshWorkspaceList };
+  return { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, sentFiles, refreshWorkspaceList };
 }

@@ -231,6 +231,7 @@ export function resolveReviewShortcut(
  * - Any open change carrying an open verification flag (`needsVerification === true`)
  */
 export function isChangeNeedsAttention(change: TrackedChangeSummary): boolean {
+  if (change.approved) return false; // QA R4 P0: approved by the lawyer, kept tracked for the client
   return change.author === 'Asystent' || Boolean(change.needsVerification);
 }
 
@@ -327,7 +328,7 @@ export function filterTrackedChanges(
 ): TrackedChangeSummary[] {
   const needle = normalizeSearchQuery(options.query);
   return collapseCompanionParagraphMarks(changes).filter((change) => {
-    if (options.scope === 'assistant' && change.author !== 'Asystent') return false;
+    if (options.scope === 'assistant' && (change.author !== 'Asystent' || change.approved)) return false;
     if (options.scope === 'needs_attention' && !isChangeNeedsAttention(change)) return false;
     if (options.author && change.author !== options.author) return false;
     if (!needle) return true;

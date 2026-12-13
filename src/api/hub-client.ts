@@ -440,6 +440,8 @@ class HubApiClient {
     activeDocId: string | null;
     files: WorkspaceFileSummary[];
     redlineFiles?: RedlineFileSummary[];
+    /** QA R4 F4 (additive): `.final.docx` / `.klient.docx` the lawyer sent, offered as "Wersja A" of a comparison. */
+    sentFiles?: WorkspaceFileSummary[];
   }> {
     const res = await fetch('/api/workspace/files', {
       headers: this.headers(),
@@ -550,7 +552,7 @@ class HubApiClient {
   async resolveChange(
     docId: string,
     changeId: string,
-    action: 'accept' | 'reject'
+    action: 'accept' | 'reject' | 'approve'
   ): Promise<RevisionResponse & { result: ApplyResult }> {
     const res = await fetch(
       `/api/documents/${encodeURIComponent(docId)}/changes/${encodeURIComponent(changeId)}/${action}`,

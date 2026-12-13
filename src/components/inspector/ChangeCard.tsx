@@ -61,6 +61,19 @@ function ChangeCardImpl({
                           <span className={isAssistant ? 'text-check font-medium' : ''}>
                             {change.author}
                           </span>
+                          {change.approved && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                data-testid="change-approved"
+                                title="Przyjęta przez Ciebie. W wersji dla klienta zostaje zmianą śledzoną pod Twoim nazwiskiem; w wersji czystej trafi do tekstu."
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ui bg-selected text-ink border border-rule font-medium"
+                              >
+                                <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                przyjęta · trafi do klienta jako zmiana
+                              </span>
+                            </>
+                          )}
                           {change.needsVerification && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -146,7 +159,7 @@ function ChangeCardImpl({
                     ) : isSelected ? (
                       <>
                         <div className="mt-2.5 flex items-center gap-1.5">
-                          {isChangeActionAvailable(change, 'accept') && (
+                          {!change.approved && isChangeActionAvailable(change, 'accept') && (
                             <button
                               type="button"
                               onClick={() => onAcceptChange(change.changeId)}
@@ -180,7 +193,7 @@ function ChangeCardImpl({
                       </>
                     ) : (
                       <div className="mt-2 flex items-center gap-2 pt-0.5">
-                        {isChangeActionAvailable(change, 'accept') && (
+                        {!change.approved && isChangeActionAvailable(change, 'accept') && (
                           <button
                             type="button"
                             onClick={() => onAcceptChange(change.changeId)}

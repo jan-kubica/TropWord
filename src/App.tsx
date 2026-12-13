@@ -143,7 +143,7 @@ export default function App() {
   const [connectingDropped, setConnectingDropped] = useState(0);
   const shownDocId = useRef<string | null>(null);
 
-  const { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, refreshWorkspaceList } = useWorkspaceFiles();
+  const { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, sentFiles, refreshWorkspaceList } = useWorkspaceFiles();
   const [defaultAuthor, setDefaultAuthor] = useState('');
   const [authorConfigured, setAuthorConfigured] = useState(false);
 
@@ -183,7 +183,7 @@ export default function App() {
     openExportModal, openMcpModal, openCommandPalette,
   } = useModalFlags();
   const hasOpenAssistantChanges = useMemo(
-    () => Boolean(snapshot?.trackedChanges.some((c) => c.author === 'Asystent')),
+    () => Boolean(snapshot?.trackedChanges.some((c) => c.author === 'Asystent' && !c.approved)),
     [snapshot?.trackedChanges],
   );
   // EKS-08 + Stage 3 #3: a snapshot sent after an operation does not carry the lists of what blocks each export.
@@ -959,15 +959,25 @@ export default function App() {
   const acceptChange = useStableHandler(async (changeId: string, options?: { skipAutoAdvance?: boolean; silent?: boolean }): Promise<{ applied: boolean; message: string }> => {
     if (!model) return { applied: false, message: 'Brak aktywnego dokumentu.' };
     const beforeVisible = reviewFlow.beginChangeDecision(changeId);
+    // QA R4 P0: an own-side change (Asystent, the lawyer, a confirmed alias) is approved, not merged into the text, so the
+    // other side still sees it as a tracked change in `.klient.docx`; another author's change is accepted as in Word.
+    const target = snapshot?.trackedChanges.find((change) => change.changeId === changeId);
+    const ownSide = new Set(['Asystent', defaultAuthor || 'Prawnik', ...(snapshot?.confirmedAuthorAliases ?? [])]);
+    const approve = Boolean(target && ownSide.has(target.author));
+    if (target?.approved) {
+      reviewFlow.cancelPendingDecision();
+      if (!options?.silent) notify('Ta zmiana jest już przyjęta: w wersji dla klienta będzie widoczna jako Twoja zmiana śledzona.');
+      return { applied: true, message: '' };
+    }
     try {
-      const out = await hubClient.resolveChange(model.docId, changeId, 'accept');
+      const out = await hubClient.resolveChange(model.docId, changeId, approve ? 'approve' : 'accept');
       applyDocState(out);
       reviewFlow.afterChangeDecision(changeId, out.result.status, beforeVisible, out.snapshot.trackedChanges, options);
       const applied = out.result.status === 'applied';
       if (options?.silent) return { applied, message: out.decisionMessage };
       notify(
         out.result.status === 'applied'
-          ? 'Przyjęto zmianę. Decyzja została zapisana w historii dokumentu.'
+          ? approve ? out.decisionMessage : 'Przyjęto zmianę. Decyzja została zapisana w historii dokumentu.'
           : out.decisionMessage,
         out.result.status === 'applied' ? 'info' : 'error',
       );
@@ -1931,6 +1941,7 @@ export default function App() {
       {showCompareModal && (
         <CompareVersionsModal
           files={workspaceFiles}
+          sentFiles={sentFiles}
           left={compareLeft}
           right={compareRight}
           leftPolicy={compareLeftPolicy}

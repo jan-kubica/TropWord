@@ -15,6 +15,7 @@ test('humanLocationLabel hides internal paragraph ids but keeps the legal number
   assert.equal(humanAnchorLabel('header1_p_001'), 'Nagłówek 1');
   assert.equal(humanAnchorLabel('footer2_p_003'), 'Stopka 2');
   assert.equal(humanAnchorLabel('p_004.r_0.c_1'), 'tabela, wiersz 1, kolumna 2');
+  assert.equal(humanAnchorLabel('tbl_1.r_1.c_1.p_0'), 'tabela 2, wiersz 2, kolumna 2');
   assert.doesNotMatch(humanLocationLabel('§ 3 (p_007) p_007', 'p_007'), /p_\d/);
 });
 
@@ -25,6 +26,9 @@ test('the number is the real place in the body, not the digits of the id (insert
   assert.equal(label('p_005'), 'akapit 5');
   assert.equal(humanLocationLabel('§ 2 (p_041)', 'p_041', label), '§ 2 (akapit 3)');
   assert.equal(humanAnchorLabel('footnotes_n3_p_001', label), 'Przypis 3');
+  // QA R4: real cell ids (tbl_N.r_R.c_C.p_K) are not counted as body paragraphs.
+  const withTable = makeAnchorLabeler(['p_001', 'p_002', 'tbl_0', 'tbl_0.r_0.c_0.p_0', 'tbl_0.r_0.c_1.p_0', 'tbl_0.r_1.c_0.p_0', 'p_003']);
+  assert.equal(withTable('p_003'), 'akapit 3');
   // An id the order does not know (stale card) gets no invented number.
   assert.equal(label('p_099'), 'akapit');
 });

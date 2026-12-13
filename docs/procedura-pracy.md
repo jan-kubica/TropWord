@@ -4,7 +4,7 @@
 
 > **Dokument żywy.** Opisuje to, co program robi naprawdę dziś. Każda zmiana w projekcie, która zmienia sposób pracy (nowy przycisk, nowy plik wynikowy, nowa blokada, nowa runda z listy „Czego jeszcze nie ma”), musi w tym samym commicie poprawić tę ściągę. Zasada jest zapisana w `AGENTS.md`.
 >
-> Ostatnia aktualizacja: 2026-12-13 (znany problem wydajności przy bardzo dużych umowach dopisany do listy „Czego jeszcze nie ma”; wcześniej: poprawki po 1. i 2. rundzie audytu QA: brak fikcyjnego domyślnego autora — bez `--author`/`LEX_AUTHOR` program pyta o imię i nazwisko przy pierwszym eksporcie i zapamiętuje je lokalnie; blokada ukrytych znaków kierunkowych bidi/Trojan-Source w MCP i ostrzeżenie w audycie `pre_send`; bezpieczniejsze **„Przeładuj z dysku”** ostrzegające również o niezapisanych poprawkach prawnika w oknie; automatyczne odzyskiwanie kartki A4 po zerwaniu WebSocketu i po restarcie Huba ze statusem „Brak sesji w Hubie”; dokładniejszy audyt prawniczy dla definicji, odesłań ustawowych `art. 483 § 1 k.c.` i cytowań `RODO`/`NSA`; uczciwe odróżnianie zmian własnych prawnika od „zmian innych autorów” oraz `--print-url` bez otwierania przeglądarki).
+> Ostatnia aktualizacja: 2026-12-13 (przyjęte propozycje Asystenta pozostają zmianami śledzonymi w `X.klient.docx`; wcześniej: znany problem wydajności przy bardzo dużych umowach dopisany do listy „Czego jeszcze nie ma”; wcześniej: poprawki po 1. i 2. rundzie audytu QA: brak fikcyjnego domyślnego autora — bez `--author`/`LEX_AUTHOR` program pyta o imię i nazwisko przy pierwszym eksporcie i zapamiętuje je lokalnie; blokada ukrytych znaków kierunkowych bidi/Trojan-Source w MCP i ostrzeżenie w audycie `pre_send`; bezpieczniejsze **„Przeładuj z dysku”** ostrzegające również o niezapisanych poprawkach prawnika w oknie; automatyczne odzyskiwanie kartki A4 po zerwaniu WebSocketu i po restarcie Huba ze statusem „Brak sesji w Hubie”; dokładniejszy audyt prawniczy dla definicji, odesłań ustawowych `art. 483 § 1 k.c.` i cytowań `RODO`/`NSA`; uczciwe odróżnianie zmian własnych prawnika od „zmian innych autorów” oraz `--print-url` bez otwierania przeglądarki).
 
 ## Zanim zaczniesz: jedna sprawa, jeden folder, numerowane wersje
 
@@ -37,7 +37,7 @@
    - wprowadza poprawki jako **zmiany śledzone** autora „Asystent”,
    - dodaje komentarze,
    - przy cytowaniach prawnych zapisuje, co zostało sprawdzone (pole `verification`; źródła i teczka sprawy pochodzą z Tropu).
-3. **Zdecyduj w oknie**: przyjmij albo odrzuć każdą propozycję; popraw coś ręcznie. Komentarze oznaczone jako wewnętrzne nie trafią do klienta. W długich umowach przyspiesz pracę panelem recenzji (patrz niżej: „Szybka recenzja w panelu zmian”).
+3. **Zdecyduj w oknie**: przyjmij albo odrzuć każdą propozycję; popraw coś ręcznie. Przyjęta propozycja Asystenta zostaje zmianą śledzoną: w `X.klient.docx` druga strona zobaczy ją pod Twoim nazwiskiem, a do tekstu trafi dopiero w `X.final.docx`. Komentarze oznaczone jako wewnętrzne nie trafią do klienta. W długich umowach przyspiesz pracę panelem recenzji (patrz niżej: „Szybka recenzja w panelu zmian”).
 4. **Sprawdź dokument przed wysłaniem** (zakładka **Audyt prawniczy** → filtr **Przed wysłaniem**, szczegóły niżej): upewnij się, że nie zostały puste pola szablonu, pomylone role stron lub pojęcia ani zepsute hiperłącza.
 5. **Odeślij** („Eksportuj dla klienta”):
    - `X.klient.docx`: poprawki widoczne jako zmiany śledzone, podpisane Twoim nazwiskiem, bez śladu „Asystenta” i bez metadanych roboczych;
@@ -55,7 +55,7 @@
 ## Wariant C: klient przysyła „czystą” wersję, ale coś w niej po cichu zmienił
 
 1. Kliknij **„Porównaj wersje”**:
-   - Wersja A: plik, który ostatnio wysłałeś (np. `umowa-najmu-v1.final.docx`),
+   - Wersja A: plik, który ostatnio wysłałeś (np. `umowa-najmu-v1.final.docx` — na liście w grupie **„Wersje wysłane”**),
    - Wersja B: to, co przyszło (`umowa-najmu-v2.docx`).
 2. Program zapisze `umowa-najmu-v2.redline.docx`: każda różnica jest w nim zmianą śledzoną, także te, o których klient nie wspomniał.
 3. Po zakończeniu możesz od razu kliknąć **„Otwórz podgląd w oknie”** (albo wrócić do tego pliku później przez listę dokumentów — sekcja **„Porównania (.redline.docx) — podgląd tylko do odczytu”**): zobaczysz dokument z naniesionymi różnicami oraz klikalną listę różnic w prawym panelu (skróty `J` / `K`), bez tworzenia kopii roboczej ani ryzyka przypadkowej edycji. Przycisk **„Wróć do dokumentu roboczego”** wraca do aktywnej umowy.

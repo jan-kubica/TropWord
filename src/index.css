@@ -730,3 +730,15 @@
     outline: 2px solid rgba(202, 138, 4, 0.9);
   }
 }
+
+/* QA R4 F10: printing the window never prints the app around the contract (the top bar, the change panel with the
+   assistant's reasons, notices, the formatting bar). A print-ready contract is the PDF export. */
+@media print {
+  header,
+  [data-testid="inspector-panel"],
+  [data-testid="info-toast"],
+  [role="status"],
+  [data-folio-toolbar="true"] {
+    display: none !important;
+  }
+}

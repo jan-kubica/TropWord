@@ -865,6 +865,40 @@ function resolvedLeavesStoryEmpty(originalXml: string, resolvedXml: string): boo
   return before.some((count, i) => count > 0 && after[i] === 0);
 }
 
+/**
+ * QA R4 F5: formatting changes of runs and paragraphs (`w:rPrChange`, `w:pPrChange`, very common in Word files and made by
+ * TropWord's own style picker) are resolved before the comparison instead of refusing it: accept keeps the current
+ * properties and drops the record; reject puts back the properties the record holds (for a paragraph, keeping its mark's
+ * run properties and its section break, which a `w:pPrChange` never records). Other property changes stay refused.
+ */
+export function resolveFormattingChanges(xml: string, action: 'accept' | 'reject'): string {
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+  const visit = (span: XmlElementSpan) => {
+    const change = span.children.find((child) => (span.name === 'w:rPr' && child.name === 'w:rPrChange') || (span.name === 'w:pPr' && child.name === 'w:pPrChange'));
+    if (change) {
+      if (action === 'accept') {
+        edits.push({ start: change.start, end: change.end, text: '' });
+      } else {
+        const old = change.children.find((child) => child.name === span.name);
+        const oldInner = old && old.closeStart !== old.end ? xml.slice(old.openEnd, old.closeStart) : '';
+        const kept = span.name === 'w:pPr'
+          ? span.children.filter((child) => child.name === 'w:rPr' || child.name === 'w:sectPr').map((child) => xml.slice(child.start, child.end)).join('')
+          : '';
+        const open = xml.slice(span.start, span.openEnd).replace(/\/>$/, '>');
+        edits.push({ start: span.start, end: span.end, text: `${open}${oldInner}${kept}</${span.name}>` });
+        return; // the whole element is rewritten; the paragraph mark's rPr inside it is kept as it is
+      }
+    }
+    for (const child of span.children) visit(child);
+  };
+  for (const root of indexXmlElements(xml)) visit(root);
+  if (edits.length === 0) return xml;
+  edits.sort((a, b) => b.start - a.start);
+  let out = xml;
+  for (const edit of edits) out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
+  return out;
+}
+
 function resolveXmlPart(xml: string, action: 'accept' | 'reject'): string {
   const roots = indexXmlElements(xml);
 
@@ -976,7 +1010,16 @@ async function resolveSideOpenChanges(
   for (const name of pkg.xmlNames) {
     const raw = pkg.parts.get(name);
     if (!raw) continue;
-    const originalXml = decodeXmlBytes(raw, false);
+    const rawXml = decodeXmlBytes(raw, false);
+    // QA R4 F5: run and paragraph formatting changes are resolved first (see resolveFormattingChanges).
+    const originalXml = resolveFormattingChanges(rawXml, action);
+    if (originalXml !== rawXml) {
+      try {
+        assertWellFormedXml(originalXml, name);
+      } catch (err) {
+        return { ok: false, reason: `Rozstrzygnięcie zmian formatowania w ${loc} (${name}) dało niepoprawny XML: ${err instanceof Error ? err.message : String(err)}.` };
+      }
+    }
     const unsupported = findUnsupportedResolutionTags(originalXml);
     if (unsupported.length > 0) {
       return {
@@ -993,7 +1036,10 @@ async function resolveSideOpenChanges(
     }
 
     let resolvedXml = resolveXmlPart(originalXml, action);
-    if (resolvedXml === originalXml) continue;
+    if (resolvedXml === originalXml) {
+      if (originalXml !== rawXml) zip.file(name, declaredAsUtf8(originalXml));
+      continue;
+    }
 
     if (hooks?.mutateResolvedXml) {
       resolvedXml = hooks.mutateResolvedXml(name, resolvedXml, sideLabel);
