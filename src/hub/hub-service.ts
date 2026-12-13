@@ -98,6 +98,7 @@ import {
   terminatePdfWorker,
 } from './pdf-runner';
 import { withParaIds } from '../core/para-ids';
+import { inheritNewRunFormatting } from '../core/inherit-run-format';
 import { withHeadingStyles } from '../core/heading-styles';
 import { ambiguousSplitMessage, analyzeIdentity, changeIdentities, firstUntrackedDifference, type SplitChange } from './editor-save-identity';
 import {
@@ -4219,7 +4220,7 @@ export class LexDocxHubService {
    * The window saves the lawyer's edits. Same FIFO queue and guards as an agent's operation; a stale baseRevision
    * is `stale` (HTTP 409) and the hub keeps nothing from the bytes. A refusal leaves the working copy unchanged.
    */
-  async editorSave(docId: string, baseRevision: number, bytes: Uint8Array): Promise<
+  async editorSave(docId: string, baseRevision: number, windowBytes: Uint8Array): Promise<
     | { status: 'applied' | 'unchanged'; docRevision: number }
     | { status: 'stale' | 'rejected'; docRevision: number; reason: string }
   > {
@@ -4233,12 +4234,16 @@ export class LexDocxHubService {
       const before = session.lastGoodBytes;
       const beforeWithIds = await withParaIds(before);
       if (
-        Buffer.compare(Buffer.from(before), Buffer.from(bytes)) === 0 ||
-        Buffer.compare(Buffer.from(beforeWithIds), Buffer.from(bytes)) === 0 ||
-        Buffer.compare(Buffer.from(await withHeadingStyles(beforeWithIds)), Buffer.from(bytes)) === 0
+        Buffer.compare(Buffer.from(before), Buffer.from(windowBytes)) === 0 ||
+        Buffer.compare(Buffer.from(beforeWithIds), Buffer.from(windowBytes)) === 0 ||
+        Buffer.compare(Buffer.from(await withHeadingStyles(beforeWithIds)), Buffer.from(windowBytes)) === 0
       ) {
         return { status: 'unchanged' as const, docRevision: model.docRevision };
       }
+      // Enter in the window: text typed into the NEW paragraph carries no run properties (a Times New Roman 12 table cell
+      // came out in the style font). The new paragraph's property-less text runs get the split neighbour's run properties
+      // (src/core/inherit-run-format.ts); every guard below sees these bytes. The window's own bytes stay the savedFrom hash.
+      const bytes = session.engine === 'folio' ? await inheritNewRunFormatting(beforeWithIds, windowBytes, this.defaultAuthor) : windowBytes;
       const refuse = (reason: string) => {
         this.appendLog(docId, { tool: 'editor_save', status: 'rejected', summary: 'Nie zapisano poprawek z okna.', reason });
         return { status: 'rejected' as const, docRevision: model.docRevision, reason };
@@ -4347,7 +4352,7 @@ export class LexDocxHubService {
         return refuse(error instanceof Error ? error.message : String(error));
       }
       if (!this.authorConfigured) this.placeholderEditedDocs.add(docId);
-      this.savedFrom.set(docId, { revision: next.projection.docRevision, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
+      this.savedFrom.set(docId, { revision: next.projection.docRevision, sha256: crypto.createHash('sha256').update(windowBytes).digest('hex') });
       this.appendLog(docId, {
         tool: 'editor_save',
         status: 'applied',
