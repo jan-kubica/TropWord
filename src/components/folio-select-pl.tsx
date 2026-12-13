@@ -34,7 +34,7 @@ export const FOLIO_SELECT_PL: FolioSelect = {
     <Select.Root
       {...props}
       value={value}
-      items={items ?? (value != null && value in POLISH_STYLE_ITEMS ? POLISH_STYLE_ITEMS : undefined)}
+      items={items ?? (typeof value === 'string' && Object.hasOwn(POLISH_STYLE_ITEMS, value) ? POLISH_STYLE_ITEMS : undefined)}
     />
   ),
   Trigger: ({ className, children, size, ...props }) => (

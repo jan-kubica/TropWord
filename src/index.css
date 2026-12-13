@@ -597,6 +597,11 @@
   min-width: 0;
 }
 
+/* Polish style names ("Akapit z listą", "Nagłówek 1") need a little more room than the English ids. */
+.lexdocx-folio [role="toolbar"] .folio-style-picker {
+  max-width: 112px;
+}
+
 .lexdocx-folio [role="toolbar"] select {
   background-color: var(--card);
   border: 1px solid var(--border);
