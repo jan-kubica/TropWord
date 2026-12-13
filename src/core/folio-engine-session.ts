@@ -332,17 +332,18 @@ const documentXmlCache = new WeakMap<Uint8Array, Promise<string>>();
  * Calibri). The new paragraph's runs without properties get the run properties of the neighbour's first text run
  * (revision marks left out). Only the paragraph that is new after the operation and holds the inserted text is touched.
  */
-export function inheritRunFormatting(beforeXml: string, afterXml: string, neighbourParaId: string, text: string): string {
+export function inheritRunFormatting(beforeXml: string, afterXml: string, neighbourParaId: string, text: string, defaultStyleId = 'Normal'): string {
   const paragraphs = [...afterXml.matchAll(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)];
   const idOf = (p: string) => /\sw14:paraId="([0-9A-Fa-f]+)"/.exec(/^<w:p\b[^>]*>/.exec(p)?.[0] ?? '')?.[1]?.toUpperCase();
   const neighbour = paragraphs.find((m) => idOf(m[0]) === neighbourParaId.toUpperCase())?.[0];
   if (!neighbour) return afterXml;
-  const body = neighbour.replace(/<w:pPr\b[\s\S]*?<\/w:pPr>/, '');
-  const run = [...body.matchAll(/<w:r\b[^>]*>([\s\S]*?)<\/w:r>/g)].find((m) => /<w:t\b/.test(m[1]));
-  const rPr = run ? /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(run[1])?.[0] : undefined;
-  if (!rPr) return afterXml;
-  const clean = rPr.replace(/<w:rPrChange\b[\s\S]*?<\/w:rPrChange>/g, '').replace(/<w:(?:ins|del|moveFrom|moveTo)\b[^>]*\/>/g, '');
-  if (clean === '<w:rPr></w:rPr>') return afterXml;
+  // No pStyle means the default paragraph style.
+  const styleOf = (p: string) => /^<w:p\b[^>]*>\s*<w:pPr\b[^>]*>[\s\S]*?<w:pStyle w:val="([^"]+)"/.exec(p.replace(/<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, ''))?.[1] ?? defaultStyleId;
+  const runPropsOf = (p: string) => {
+    const body = p.replace(/<w:pPr\b[\s\S]*?<\/w:pPr>/, '');
+    const run = [...body.matchAll(/<w:r\b[^>]*>([\s\S]*?)<\/w:r>/g)].find((m) => /<w:t\b/.test(m[1]));
+    return run ? /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(run[1])?.[0] : undefined;
+  };
   const beforeIds = new Set([...beforeXml.matchAll(/<w:p\b[^>]*\sw14:paraId="([0-9A-Fa-f]+)"/g)].map((m) => m[1].toUpperCase()));
   const target = paragraphs.find((m) => {
     const id = idOf(m[0]);
@@ -351,6 +352,16 @@ export function inheritRunFormatting(beforeXml: string, afterXml: string, neighb
     return plain.includes(text.slice(0, 40).replace(/&/g, '&amp;').replace(/</g, '&lt;'));
   });
   if (!target) return afterXml;
+  // The run properties come from a paragraph of the new paragraph's own style: the neighbour when they share it, else the
+  // nearest other paragraph of that style (QA R4 round 3: after a heading the clause must not copy the heading's bold).
+  const style = styleOf(target[0]);
+  const source = styleOf(neighbour) === style ? neighbour
+    : paragraphs.slice(paragraphs.indexOf(target) + 1).concat(paragraphs.slice(0, paragraphs.indexOf(target)).reverse())
+      .map((m) => m[0]).find((p) => beforeIds.has(idOf(p) ?? '') && styleOf(p) === style && runPropsOf(p) !== undefined);
+  const rPr = source ? runPropsOf(source) : undefined;
+  if (!rPr) return afterXml;
+  const clean = rPr.replace(/<w:rPrChange\b[\s\S]*?<\/w:rPrChange>/g, '').replace(/<w:(?:ins|del|moveFrom|moveTo)\b[^>]*\/>/g, '');
+  if (clean === '<w:rPr></w:rPr>') return afterXml;
   const fixed = target[0].replace(/(<w:pPr\b[\s\S]*?<\/w:pPr>)?([\s\S]*)/, (_all, pPr: string | undefined, rest: string) =>
     (pPr ?? '') + rest.replace(/<w:r>(?!\s*<w:rPr>)/g, `<w:r>${clean}`).replace(/<w:r( [^>]*)>(?!\s*<w:rPr>)/g, `<w:r$1>${clean}`));
   return afterXml.slice(0, target.index!) + fixed + afterXml.slice(target.index! + target[0].length);
@@ -1260,7 +1271,7 @@ export class FolioEngineSession implements EngineSession {
       parts: styleId !== undefined ? ['word/styles.xml'] : [],
       paragraphs: FolioEngineSession.touched([block.id]),
       ...this.proposalCheck(),
-      transform: (beforeXml, afterXml) => inheritRunFormatting(beforeXml, afterXml, block.id, command.text),
+      transform: (beforeXml, afterXml) => inheritRunFormatting(beforeXml, afterXml, block.id, command.text, this.defaultParagraphStyleId()),
     }, preparedBytes);
     if (refused && !beforeBlock && this.projection.mode === 'review' && refused.includes('pendingParagraphPropertyChange')) {
       const carried = await this.proposeInsertAfterPendingStyledTail(block, command, styleId, before, blocksBefore, preparedBytes);

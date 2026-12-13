@@ -158,6 +158,7 @@ export function ExportClientModal({
   initialDocxExistsRevision,
 }: ExportClientModalProps) {
   const anchorLabel = useAnchorLabeler();
+  const openAssistantProposals = trackedChanges.filter((change) => change.author === 'Asystent' && !change.approved && !/^part:/.test(change.changeId)).length;
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalFocus(dialogRef);
   const [mode, setMode] = useState<ExportMode>(initialMode);
@@ -593,6 +594,13 @@ export function ExportClientModal({
                   ? 'Liczba komentarzy do usunięcia: 0'
                   : `Usunięte zostaną komentarze: ${commentCount} (${Array.from(commentsByAuthor,
                       ([author, count]) => commentsByAuthor.size === 1 ? author : `${author}: ${count}`).join(', ')})`}
+              </p>
+            )}
+
+            {/* QA R4 round 3: the clean export merges every Assistant proposal still open; the lawyer is told how many, before. */}
+            {mode === 'clean' && !result && openAssistantProposals > 0 && (
+              <p role="status" data-testid="clean-open-proposals" className="text-label text-check font-medium">
+                {`Nierozstrzygnięte propozycje Asystenta: ${openAssistantProposals}. Wersja czysta wprowadzi je do tekstu, tak jakby zostały przyjęte. Jeśli którejś nie chcesz, odrzuć ją przed eksportem.`}
               </p>
             )}
 

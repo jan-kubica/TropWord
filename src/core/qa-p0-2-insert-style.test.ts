@@ -183,3 +183,27 @@ test('QA R4 (real contracts): an inserted clause takes the neighbour run font, n
     assert.match(run, /<w:sz w:val="20"\/>/, `${mode}: and its size`);
   }
 });
+
+test('QA R4 round 3: a clause inserted right after a heading takes the run font of a body paragraph, not the heading bold', async (t) => {
+  const p = (id: string, text: string, style: string | undefined, rPr: string) =>
+    `<w:p w14:paraId="${id}" w14:textId="77777777">${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''}<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="${W}">`
+    + '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+    + '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+    + '</w:styles>';
+  const times = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/>';
+  const bytes = await buildDeterministicDocx({
+    parts: {
+      'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}" xmlns:w14="${W14}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"><w:body>${p('10000001', 'Artykuł 1', 'Heading1', `<w:b/>${times}`)}${p('10000002', 'Treść artykułu pierwszego.', undefined, times)}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>`,
+      'word/styles.xml': styles,
+    },
+  });
+  const { hub, docId, workingPath } = await open(t, bytes, 'review');
+  const result = await hub.executeMcpTool('propose_insert_paragraph', { docId, afterAnchorId: 'p_001', text: 'Nowa klauzula po nagłówku.', reason: 'Test.' }) as { status: string; reason?: string };
+  assert.equal(result.status, 'applied', result.reason);
+  const xml = await (await JSZip.loadAsync(fs.readFileSync(workingPath))).file('word/document.xml')!.async('string');
+  const at = xml.indexOf('Nowa klauzula po nagłówku.');
+  const run = xml.slice(xml.lastIndexOf('<w:r>', at), at);
+  assert.match(run, /Times New Roman/);
+  assert.doesNotMatch(run, /<w:b\/>/);
+});
