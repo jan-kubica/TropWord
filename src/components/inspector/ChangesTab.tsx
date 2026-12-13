@@ -58,6 +58,7 @@ interface ChangesTabProps {
   onRejectChange: (changeId: string) => void;
   onAcceptAllAi: (changeIds: string[]) => void;
   onResolveComment: (commentId: string, resolved: boolean) => void;
+  onReplyComment?: (commentId: string, body: string) => Promise<void | boolean>;
   onDeleteAssistantThread?: (comment: CommentThread) => void;
   onSetCommentInternal?: (commentId: string, internal: boolean) => void;
 }
@@ -111,6 +112,7 @@ export function ChangesTab({
   onRejectChange,
   onAcceptAllAi,
   onResolveComment,
+  onReplyComment,
   onDeleteAssistantThread,
   onSetCommentInternal,
 }: ChangesTabProps) {
@@ -264,6 +266,7 @@ export function ChangesTab({
                 confirmedAuthorAliases={confirmedAuthorAliases}
                 onJumpToAnchor={onJumpToAnchor}
                 onResolveComment={onResolveComment}
+                onReplyComment={onReplyComment}
                 onDeleteAssistantThread={onDeleteAssistantThread}
                 onSetCommentInternal={onSetCommentInternal}
               />

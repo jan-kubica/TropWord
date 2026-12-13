@@ -878,7 +878,7 @@ export function ExportClientModal({
                         </div>
 
                         {ch.resolutionMessage ? (
-                          <p className="text-danger">{ch.resolutionMessage}</p>
+                          <p className="text-danger">{humanLocationLabel(ch.resolutionMessage, ch.anchorId, anchorLabel)}</p>
                         ) : (
                           <div className="flex shrink-0 flex-wrap items-center gap-2">
                             {isChangeActionAvailable(ch, 'accept') && (

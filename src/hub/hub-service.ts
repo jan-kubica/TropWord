@@ -65,6 +65,7 @@ import { findHiddenText, hiddenTextFingerprint, hiddenTextMessage, hiddenTextPla
 import { detectMissingPdfFonts } from '../core/pdf-fonts';
 import { countAssistantComments, excludeAssistantComments, listAssistantThreads, listCommentRecords } from '../core/assistant-comments';
 import { polishCount } from '../core/polish';
+import { anchorIdsInSnapshotOrder, humanizeLawyerMessage } from './lawyer-place';
 import { assistantExportNameMessage, isAssistantName, normaliseAuthorName } from '../core/author-name';
 import { buildCleanExportAliasHint, detectAuthorAliasWarnings } from '../core/author-aliases';
 
@@ -1809,6 +1810,9 @@ export class LexDocxHubService {
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
+      if (res.reason) {
+        res = { ...res, reason: humanizeLawyerMessage(res.reason, snapshot.anchors.map((anchor) => anchor.anchorId)) };
+      }
       return { result: res, model, snapshot, audit };
     });
   }
@@ -1895,9 +1899,11 @@ export class LexDocxHubService {
       this.emitState(docId, model, snapshot, audit);
       const place = targetChange?.locationLabel;
       const reasonNamesPlace = Boolean(res.reason && place && res.reason.includes(place));
-      const decisionMessage = decision
+      // result.reason stays the engine sentence (the agent and the logs keep the anchor id). The window notice uses the card's words.
+      const rawDecisionMessage = decision
         ? `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę i zapisano decyzję w .session.json.`
         : [res.reason, place && !reasonNamesPlace ? `Miejsce zmiany ${place}.` : undefined].filter(Boolean).join(' ');
+      const decisionMessage = humanizeLawyerMessage(rawDecisionMessage, snapshot.anchors.map((anchor) => anchor.anchorId));
       return { result: res, decision, decisionMessage, model, snapshot, audit };
     });
   }
@@ -2030,7 +2036,8 @@ export class LexDocxHubService {
       const accepted = action === 'accept';
       const countMessage = `Liczba ${accepted ? 'przyjętych' : 'odrzuconych'} zmian: ${count} z ${listedCount}.`;
       const places = locations.length === 1 ? 'Miejsce' : 'Miejsca';
-      const decisionMessage = blocked
+      // Logged as written (anchor ids for the agent). The window gets the same sentence with "akapit N".
+      const rawDecisionMessage = blocked
         ? blocked
         : flaggedChangeIds.length
           ? `Nie przyjęto żadnej zmiany. Liczba zmian oznaczonych jako „do sprawdzenia”, które trzeba rozstrzygnąć pojedynczo: ${flaggedChangeIds.length}.`
@@ -2052,7 +2059,7 @@ export class LexDocxHubService {
         this.appendLog(docId, {
           tool: accepted ? 'accept_all_changes' : 'reject_all_changes',
           status: 'applied',
-          summary: decisionMessage,
+          summary: rawDecisionMessage,
           decision,
         });
         this.persistSession(session);
@@ -2062,6 +2069,7 @@ export class LexDocxHubService {
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
+      const decisionMessage = humanizeLawyerMessage(rawDecisionMessage, snapshot.anchors.map((anchor) => anchor.anchorId));
       return { count, listedCount, unresolved, decision, decisionMessage, model, snapshot, audit };
     });
   }
@@ -2467,6 +2475,7 @@ export class LexDocxHubService {
     if (mode === 'clean') {
       const own = this.ownAuthors(docId);
       const snapshot = precomputed?.snapshot ?? await this.snapshotOf(session, 'none');
+      const forLawyer = (message: string) => humanizeLawyerMessage(message, snapshot.anchors.map((anchor) => anchor.anchorId));
       const foreignChanges = snapshot.trackedChanges.filter(
         (c) => !own.has(c.author)
       );
@@ -2476,12 +2485,12 @@ export class LexDocxHubService {
         resolutionMessage && (resolutionMessage.includes('blokuje plik .final.docx') ||
           resolutionMessage.startsWith('Eksport czysty (.final.docx) jest zablokowany.')) ? [resolutionMessage] : []
       ))].sort();
-      if (explained.length > 0) throw new Error(explained.join(' '));
+      if (explained.length > 0) throw new Error(forLawyer(explained.join(' ')));
       const unresolvedLocations = [...new Set(unresolved.map((change) => change.locationLabel))].sort();
       const places = unresolvedLocations.length === 1 ? 'Miejsce' : 'Miejsca';
       const unresolvedMessage = `Liczba zmian, których TropWord nie może rozstrzygnąć: ${unresolved.length}. ${places}: ${unresolvedLocations.join(', ')}.`;
       if (unresolved.some((change) => !foreignChanges.includes(change))) {
-        throw new Error(`Eksport czysty (.final.docx) jest zablokowany. ${unresolvedMessage}`);
+        throw new Error(forLawyer(`Eksport czysty (.final.docx) jest zablokowany. ${unresolvedMessage}`));
       }
       if (foreignChanges.length > 0) {
         const uniqueAuthors = Array.from(new Set(foreignChanges.map((c) => c.author.trim() || 'autor nieznany'))).join(', ');
@@ -2497,9 +2506,9 @@ export class LexDocxHubService {
           blockingForeignAuthors.has(w.alias),
         );
         const aliasHint = buildCleanExportAliasHint(blockingAliasWarnings, this.defaultAuthor);
-        throw new Error(
+        throw new Error(forLawyer(
           `Eksport czysty (.final.docx) jest zablokowany: pozostały otwarte zmiany innych autorów (liczba zmian: ${foreignChanges.length}, autorzy: ${uniqueAuthors}).${outsideBody} ${instruction}${aliasHint}`
-        );
+        ));
       }
       // DEC-04 / A10: the clean export accepts the changes of the assistant and of the lawyer; one that still carries a
       // verification flag is accepted only on the explicit confirmation that comes with the call.
@@ -3634,7 +3643,22 @@ export class LexDocxHubService {
     toolName: 'propose_insert_paragraph' | 'propose_comment',
     args: Record<string, unknown>
   ): Promise<unknown> {
-    return this.executeTool(toolName, args, this.defaultAuthor);
+    const result = await this.executeTool(toolName, args, this.defaultAuthor);
+    const session = this.sessions.get(String(args.docId || ''));
+    if (
+      session &&
+      result &&
+      typeof result === 'object' &&
+      'reason' in result &&
+      typeof (result as { reason?: unknown }).reason === 'string'
+    ) {
+      const reason = humanizeLawyerMessage(
+        (result as { reason: string }).reason,
+        anchorIdsInSnapshotOrder(session.projection.blocks),
+      );
+      return { ...result, reason };
+    }
+    return result;
   }
 
   private async executeTool(toolName: string, args: Record<string, unknown>, author: string, guard: EditorFlushGuard = {}): Promise<unknown> {

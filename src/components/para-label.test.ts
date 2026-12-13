@@ -16,6 +16,7 @@ test('humanLocationLabel hides internal paragraph ids but keeps the legal number
   assert.equal(humanAnchorLabel('footer2_p_003'), 'Stopka 2');
   assert.equal(humanAnchorLabel('p_004.r_0.c_1'), 'tabela, wiersz 1, kolumna 2');
   assert.equal(humanAnchorLabel('tbl_1.r_1.c_1.p_0'), 'tabela 2, wiersz 2, kolumna 2');
+  assert.equal(humanLocationLabel('tbl_0.r_0.c_0.p_0'), 'tabela 1, wiersz 1, kolumna 1');
   assert.doesNotMatch(humanLocationLabel('§ 3 (p_007) p_007', 'p_007'), /p_\d/);
 });
 

@@ -32,7 +32,7 @@ interface DocumentSheetProps {
   onRejectChange: (changeId: string) => void;
   onManualEdit: (anchorId: string, newText: string) => Promise<boolean>;
   onInsertClause: (afterAnchorId: string, text: string, style: ParagraphStyle) => Promise<void>;
-  onReplyComment: (commentId: string, body: string) => Promise<void>;
+  onReplyComment: (commentId: string, body: string) => Promise<void | boolean>;
   onAddComment: (anchorId: string, quote: string, body: string) => Promise<void>;
   onResolveComment: (commentId: string, resolved: boolean) => Promise<void>;
   onApplyTypography: (scope: 'new_changes_only' | 'full_clean_no_track_changes') => Promise<void>;

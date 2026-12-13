@@ -47,6 +47,8 @@ interface InspectorPanelProps {
   isAcceptingAllAi?: boolean;
   onRunAudit: (options?: LegalAuditOptions) => void;
   onResolveComment: (commentId: string, resolved: boolean) => void;
+  /** Reply in a comment thread, written as the lawyer. */
+  onReplyComment?: (commentId: string, body: string) => Promise<void | boolean>;
   /** R4g D9: deletes the whole thread of the assistant (the caller asks for the confirmation). */
   onDeleteAssistantThread?: (comment: CommentThread) => void;
   /** R4g B5: marks a comment of the lawyer internal, or takes the mark off. */
@@ -96,6 +98,7 @@ function InspectorPanelImpl({
   isAcceptingAllAi = false,
   onRunAudit,
   onResolveComment,
+  onReplyComment,
   onDeleteAssistantThread,
   onSetCommentInternal,
   lostInternalMarks,
@@ -438,6 +441,7 @@ function InspectorPanelImpl({
           onRejectChange={onRejectChange}
           onAcceptAllAi={onAcceptAllAi}
           onResolveComment={onResolveComment}
+          onReplyComment={onReplyComment}
           onDeleteAssistantThread={onDeleteAssistantThread}
           onSetCommentInternal={onSetCommentInternal}
         />

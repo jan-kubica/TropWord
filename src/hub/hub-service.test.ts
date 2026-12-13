@@ -8,6 +8,7 @@ import JSZip from 'jszip';
 import { polishCount } from '../core/polish';
 import { assertWellFormedDocxXml } from './docx-validation';
 import { LexDocxHubService } from './hub-service';
+import { humanizeLawyerMessage } from './lawyer-place';
 import { convertToPdf } from '../../tests/acceptance/soffice';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
 import { testOnOoxml, pinnedEngine } from '../../tests/helpers/engine-pin';
@@ -861,9 +862,10 @@ testOnOoxml('G2 preserves foreign moves and their range markers when editing adj
   assert.ok(xml.includes(destination));
   const rejected = await hub.resolveChange(docId, move.changeId, 'accept');
   assert.equal(rejected.result.status, 'rejected');
-  assert.equal(rejected.decisionMessage, 'TropWord nie może rozstrzygnąć tej zmiany. Miejsce zmiany p_001 / p_002.');
+  assert.equal(rejected.result.reason, 'TropWord nie może rozstrzygnąć tej zmiany.');
+  assert.equal(rejected.decisionMessage, 'TropWord nie może rozstrzygnąć tej zmiany. Miejsce zmiany akapit 1 / akapit 2.');
   await assert.rejects(() => hub.exportForClient(docId, 'clean'), {
-    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba zmian, których TropWord nie może rozstrzygnąć: 1. Miejsce: p_001 / p_002.',
+    message: 'Eksport czysty (.final.docx) jest zablokowany. Liczba zmian, których TropWord nie może rozstrzygnąć: 1. Miejsce: akapit 1 / akapit 2.',
   });
 });
 
@@ -1421,7 +1423,7 @@ test('H5 leaves deleted and moved content controls untouched', { timeout: 180_00
         assert.match(xml, /Klauzula/, label);
         assert.match(xml, /Zostaje/, label);
         await assert.rejects(() => hub.exportForClient(opened.docId, 'clean'), {
-          message: change.resolutionMessage,
+          message: humanizeLawyerMessage(change.resolutionMessage ?? '', opened.snapshot.anchors.map((anchor) => anchor.anchorId)),
         });
         assert.equal(fs.existsSync(path.join(dir, fileName.replace('.docx', '.final.docx'))), false, label);
       }
@@ -1452,7 +1454,9 @@ test('H5 names the deleted content-control range that blocks the clean export', 
     const message = h5DeletedControlMessage(location, kind);
     assert.equal(change.locationLabel, location, `${kind} ${reason}`);
     assert.equal(change.resolutionMessage, message, `${kind} ${reason}`);
-    await assert.rejects(() => hub.exportForClient(opened.docId, 'clean'), { message });
+    await assert.rejects(() => hub.exportForClient(opened.docId, 'clean'), {
+      message: humanizeLawyerMessage(message, opened.snapshot.anchors.map((anchor) => anchor.anchorId)),
+    });
     assert.equal(fs.existsSync(path.join(dir, fileName.replace('.docx', '.final.docx'))), false, `${kind} ${reason}`);
   }
 });
@@ -2188,7 +2192,7 @@ test('L1 blocks deletion, move and rejection of a content control', async (t) =>
       if (kind === 'Ins') {
         assert.match(message, /otwarte zmiany innych autorów/, fileName);
       } else {
-        assert.equal(message, change.resolutionMessage, fileName);
+        assert.equal(message, humanizeLawyerMessage(change.resolutionMessage ?? '', opened.snapshot.anchors.map((anchor) => anchor.anchorId)), fileName);
       }
       return true;
     });
@@ -2230,7 +2234,7 @@ test('L1 blocks deletion, move and rejection of a content control', async (t) =>
     l1Blocked(missing.snapshot.trackedChanges[0]?.locationLabel ?? '', 'usunięta kontrolka treści'),
   );
   await assert.rejects(() => hub.exportForClient(missing.docId, 'clean'), {
-    message: missing.snapshot.trackedChanges[0]?.resolutionMessage,
+    message: humanizeLawyerMessage(missing.snapshot.trackedChanges[0]?.resolutionMessage ?? '', missing.snapshot.anchors.map((anchor) => anchor.anchorId)),
   });
   assert.match(await f19cPartXml(missing.model.originalPath, 'word/document.xml'), /AuthorlessDel/);
 });

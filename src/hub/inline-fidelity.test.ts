@@ -164,7 +164,7 @@ testOnOoxml('Y1 strażnik wskazuje konkretny nieobsługiwany element i zostawia 
   assert.equal(comment.reason, expected);
   const manual = await hub.applyManualEdit(doc.docId, args.anchorId, doc.snapshot.anchors[0].visibleText.replace('10%', '20%'));
   assert.equal(manual.result.status, 'rejected');
-  assert.equal(manual.result.reason, expected);
+  assert.equal(manual.result.reason, expected.replace('p_001', 'akapit 1'));
   for (const action of ['accept', 'reject'] as const) {
     const { result } = await hub.resolveChange(doc.docId, doc.snapshot.trackedChanges[0].changeId, action);
     assert.equal(result.status, 'rejected');

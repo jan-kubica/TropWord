@@ -155,7 +155,7 @@ function ChangeCardImpl({
 
                     {/* Przyjmij / Odrzuć — prominent with keyboard hints on active card; calmer but ALWAYS visible on inactive cards */}
                     {change.resolutionMessage ? (
-                      <p className="mt-2 text-meta text-danger">{change.resolutionMessage}</p>
+                      <p className="mt-2 text-meta text-danger">{humanLocationLabel(change.resolutionMessage, change.anchorId, anchorLabel)}</p>
                     ) : isSelected ? (
                       <>
                         <div className="mt-2.5 flex items-center gap-1.5">

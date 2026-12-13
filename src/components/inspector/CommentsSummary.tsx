@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { humanAnchorLabel, useAnchorLabeler } from '../para-label';
 import { MessageSquare } from 'lucide-react';
 import type { CommentThread } from '../../core/types';
@@ -14,6 +15,8 @@ interface CommentsSummaryProps {
   confirmedAuthorAliases?: readonly string[];
   onJumpToAnchor: (anchorId: string, changeId?: string) => void;
   onResolveComment: (commentId: string, resolved: boolean) => void;
+  /** Lawyer's reply in this thread (the hub writes it under the lawyer's name; other authors' comments stay). */
+  onReplyComment?: (commentId: string, body: string) => Promise<void | boolean>;
   onDeleteAssistantThread?: (comment: CommentThread) => void;
   onSetCommentInternal?: (commentId: string, internal: boolean) => void;
 }
@@ -29,10 +32,13 @@ export function CommentsSummary({
   confirmedAuthorAliases,
   onJumpToAnchor,
   onResolveComment,
+  onReplyComment,
   onDeleteAssistantThread,
   onSetCommentInternal,
 }: CommentsSummaryProps) {
   const anchorLabel = useAnchorLabeler();
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [sendingId, setSendingId] = useState<string | null>(null);
   return (
               <div data-testid="comments-section" className="pt-2 space-y-2">
                 <div className="px-1 flex items-center justify-between gap-2">
@@ -91,6 +97,63 @@ export function CommentsSummary({
                             {comment.resolved ? 'Wznów' : 'Rozwiąż'}
                           </button>
                         </div>
+                        {comment.replies.length > 0 && (
+                          <div className="space-y-1.5 border-t border-rule pt-1.5">
+                            {comment.replies.map((reply) => (
+                              <div key={reply.id} data-testid="comment-reply" className="space-y-0.5">
+                                <p className="text-meta font-medium text-ink">{reply.author}</p>
+                                <p className="text-muted leading-relaxed">{reply.body}</p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {onReplyComment && (
+                          <form
+                            className="space-y-1.5 pt-0.5"
+                            onSubmit={async (event) => {
+                              event.preventDefault();
+                              const body = (drafts[comment.id] ?? '').trim();
+                              if (!body || sendingId) return;
+                              setSendingId(comment.id);
+                              try {
+                                const ok = await onReplyComment(comment.id, body);
+                                if (ok !== false) setDrafts((prev) => ({ ...prev, [comment.id]: '' }));
+                              } finally {
+                                setSendingId((current) => (current === comment.id ? null : current));
+                              }
+                            }}
+                          >
+                            <label htmlFor={`comment-reply-${comment.id}`} className="text-meta font-medium text-ink">
+                              Odpowiedz
+                            </label>
+                            <textarea
+                              id={`comment-reply-${comment.id}`}
+                              data-testid="comment-reply-input"
+                              aria-label={`Odpowiedz w wątku ${comment.author}`}
+                              placeholder="Napisz odpowiedź…"
+                              rows={2}
+                              value={drafts[comment.id] ?? ''}
+                              onChange={(event) => setDrafts((prev) => ({ ...prev, [comment.id]: event.target.value }))}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' && !event.shiftKey) {
+                                  event.preventDefault();
+                                  event.currentTarget.form?.requestSubmit();
+                                }
+                              }}
+                              className="field w-full px-2 py-1.5 text-label resize-y min-h-10"
+                            />
+                            <div className="flex justify-end">
+                              <button
+                                type="submit"
+                                data-testid="comment-reply-send"
+                                disabled={!(drafts[comment.id] ?? '').trim() || sendingId === comment.id}
+                                className="px-2.5 py-1 text-label font-medium action-primary disabled:opacity-50"
+                              >
+                                Wyślij
+                              </button>
+                            </div>
+                          </form>
+                        )}
                         {comment.internal && (
                           <p className="text-meta text-check">Komentarz wewnętrzny: nie trafi do wersji dla drugiej strony.</p>
                         )}

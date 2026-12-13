@@ -6,6 +6,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { api, mcp, startHub, type RunningHub } from './hub';
+import { open } from './window-open';
 
 const inspect = (hub: RunningHub, docId: string) => mcp<{ anchors: Array<{ anchorId: string; visibleText: string }> }>(hub, 'inspect_document', { docId });
 
@@ -27,14 +28,6 @@ async function caretAtEnd(page: Page, text: string): Promise<void> {
   }, text);
   expect(ok).toBe(true);
   await page.waitForTimeout(50);
-}
-
-async function open(page: Page, hub: RunningHub, file: string, marker: string): Promise<string> {
-  await page.goto(hub.launchUrl);
-  await expect(page.getByTestId('folio-view')).toBeVisible({ timeout: 30_000 });
-  const docId = (await api<{ docId: string }>(hub, 'POST', '/api/documents/open', { filePath: file })).docId;
-  await expect(page.locator('.ProseMirror').getByText(marker).first()).toBeAttached({ timeout: 30_000 });
-  return docId;
 }
 
 test('QA R4 F3: a plain-text paste with tabs is pasted with spaces and a notice', async ({ page }) => {

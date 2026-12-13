@@ -875,8 +875,8 @@ export default function App() {
     }
   };
 
-  const handleReplyComment = async (commentId: string, body: string) => {
-    if (!model) return;
+  const handleReplyComment = async (commentId: string, body: string): Promise<boolean> => {
+    if (!model) return false;
     const { result } = await hubClient.applyLawyerProposal<{ status: string; reason?: string }>(
       model.docId,
       'propose_comment',
@@ -889,9 +889,10 @@ export default function App() {
     );
     if (result.status === 'rejected') {
       notify(result.reason || 'Nie udało się dodać odpowiedzi.', 'error');
-    } else {
-      notify('Dodano odpowiedź w wątku komentarza.');
+      return false;
     }
+    notify('Dodano odpowiedź w wątku komentarza.');
+    return true;
   };
 
   const handleResolveComment = useStableHandler(async (commentId: string, resolved: boolean) => {
@@ -1910,6 +1911,7 @@ export default function App() {
                 isAcceptingAllAi={isAcceptingAllAi}
                 onRunAudit={handleRunAudit}
                 onResolveComment={handleResolveComment}
+                onReplyComment={handleReplyComment}
                 onDeleteAssistantThread={handleDeleteAssistantThread}
                 onSetCommentInternal={handleSetCommentInternal}
                 lostInternalMarks={snapshot?.lostInternalMarks}
