@@ -13,6 +13,8 @@ interface UseCompareFlowArgs {
   model: DocumentModel | null;
   externalChange: ExternalChangeNotice | null;
   setWorkspaceFiles: (files: WorkspaceFileSummary[]) => void;
+  /** QA R4 F4: the sent versions (`.final` / `.klient`), offered as Wersja A. */
+  setSentFiles?: (files: WorkspaceFileSummary[]) => void;
   setWorkspaceDir: (dir: string) => void;
   refreshWorkspaceList: () => Promise<void>;
   /** Assigned by App after render (it needs the editor ref); returns the unsaved window bytes, if any. */
@@ -24,6 +26,7 @@ export function useCompareFlow({
   model,
   externalChange,
   setWorkspaceFiles,
+  setSentFiles,
   setWorkspaceDir,
   refreshWorkspaceList,
   captureWindowBytesRef,
@@ -66,10 +69,11 @@ export function useCompareFlow({
     try {
       const ws = await hubClient.listWorkspaceFiles();
       setWorkspaceFiles(ws.files);
+      setSentFiles?.(ws.sentFiles ?? []);
       setWorkspaceDir(ws.workspaceDir);
       if (!isComparing) {
         const paths = new Set(ws.files.map((f) => f.relativePath));
-        const leftValid = compareLeft && paths.has(compareLeft);
+        const leftValid = compareLeft && (paths.has(compareLeft) || (ws.sentFiles ?? []).some((f) => f.relativePath === compareLeft));
         const rightValid = compareRight && paths.has(compareRight);
         if (!leftValid || !rightValid) {
           setCompareLeft(ws.files[0]?.relativePath ?? '');

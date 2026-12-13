@@ -1004,7 +1004,7 @@ export class FolioEngineSession implements EngineSession {
     // QA R4 F2: deleting the whole text of a body paragraph deletes the paragraph itself (its mark too, as a tracked
     // deletion), so accepting it leaves no empty numbered "3." behind. Table cells keep their paragraph (a cell needs one).
     const wholeParagraph = command.newText === '' && start === 0 && end === block.text.length
-      && block.text.trim().length > 0 && /^p_\d+$/.test(command.anchorId);
+      && block.text.trim().length > 0 && /^p_\d+$/.test(command.anchorId) && !this.paragraphCarriesStructure(block.id);
     const refused = await this.commit(command.author, (reviewer) => {
       if (wholeParagraph) {
         return FolioEngineSession.skipped(reviewer.applyDocumentOperations(
@@ -1061,6 +1061,19 @@ export class FolioEngineSession implements EngineSession {
       if (!named && (match[1] === 'Normal' || name === 'normal')) named = match[1];
     }
     return named ?? 'Normal';
+  }
+
+  /**
+   * QA R4 review: a paragraph whose mark or content carries something that lives only there (a section break, a comment
+   * range, a bookmark, a field, a note reference) is never deleted as a whole: its text is deleted and the paragraph stays,
+   * so accepting the deletion cannot drop a section break or leave a comment or note without its anchor. Unknown: stays.
+   */
+  private paragraphCarriesStructure(blockId: string): boolean {
+    const xml = this.documentXml;
+    const prefixes = w14Prefixes(xml);
+    const place = documentParagraphPlaces(xml).find((p) => paraIdAt(xml, p.start, prefixes) === blockId.toUpperCase());
+    if (!place) return true;
+    return /<w:(?:sectPr|commentRangeStart|commentRangeEnd|commentReference|bookmarkStart|bookmarkEnd|fldChar|fldSimple|footnoteReference|endnoteReference)\b/.test(xml.slice(place.start, place.end));
   }
 
   /** The `w:pStyle` of the body paragraph that folio knows as `blockId` (undefined: no explicit style, i.e. default). */

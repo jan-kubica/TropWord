@@ -881,15 +881,18 @@ export function resolveFormattingChanges(xml: string, action: 'accept' | 'reject
       } else {
         const old = change.children.find((child) => child.name === span.name);
         const oldInner = old && old.closeStart !== old.end ? xml.slice(old.openEnd, old.closeStart) : '';
+        // The mark's run properties and the section break stay as they are, unless the record itself holds them
+        // (some producers store the old mark rPr inside w:pPrChange): then they are not added twice.
+        const oldHas = (name: string) => Boolean(old?.children.some((child) => child.name === name));
         const kept = span.name === 'w:pPr'
-          ? span.children.filter((child) => child.name === 'w:rPr' || child.name === 'w:sectPr').map((child) => xml.slice(child.start, child.end)).join('')
+          ? span.children.filter((child) => (child.name === 'w:rPr' || child.name === 'w:sectPr') && !oldHas(child.name)).map((child) => xml.slice(child.start, child.end)).join('')
           : '';
         const open = xml.slice(span.start, span.openEnd).replace(/\/>$/, '>');
         edits.push({ start: span.start, end: span.end, text: `${open}${oldInner}${kept}</${span.name}>` });
         return; // the whole element is rewritten; the paragraph mark's rPr inside it is kept as it is
       }
     }
-    for (const child of span.children) visit(child);
+    for (const child of span.children) if (child !== change) visit(child); // never edit inside a removed record
   };
   for (const root of indexXmlElements(xml)) visit(root);
   if (edits.length === 0) return xml;

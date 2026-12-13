@@ -231,7 +231,8 @@ export function resolveReviewShortcut(
  * - Any open change carrying an open verification flag (`needsVerification === true`)
  */
 export function isChangeNeedsAttention(change: TrackedChangeSummary): boolean {
-  if (change.approved) return false; // QA R4 P0: approved by the lawyer, kept tracked for the client
+  // QA R4 P0: approved by the lawyer (kept tracked for the client); a flag "do sprawdzenia" still needs attention.
+  if (change.approved) return Boolean(change.needsVerification);
   return change.author === 'Asystent' || Boolean(change.needsVerification);
 }
 

@@ -117,3 +117,18 @@ test('QA R4 F2: the export and shortcut dialogs keep the keyboard focus; typing 
     await hub.stop();
   }
 });
+
+test('QA R4 F4: a sent version (.klient.docx) is offered as Wersja A only, right after the export', async ({ page }) => {
+  const hub = await startHub(['umowa-lo', 'recenzja-lo']);
+  try {
+    const docId = await open(page, hub, 'umowa-lo.docx', 'Umowę sporządzono');
+    await api(hub, 'POST', `/api/documents/${encodeURIComponent(docId)}/export`, { mode: 'redline', lawyerAuthor: 'r.pr. Jan Kowalski' });
+    await page.getByRole('button', { name: /Porównaj/ }).first().click();
+    const left = page.locator('#compare-left-select');
+    await expect(left).toBeVisible();
+    await expect(left.locator('optgroup[label^="Wersje wysłane"] option', { hasText: 'umowa-lo.klient.docx' })).toHaveCount(1);
+    await expect(page.locator('#compare-right-select option', { hasText: 'umowa-lo.klient.docx' })).toHaveCount(0);
+  } finally {
+    await hub.stop();
+  }
+});

@@ -59,6 +59,8 @@ export interface PersistedSessionSidecar {
   confirmedAuthorAliases?: string[];
   /** QA R4 P0 (additive): changes of the lawyer's own side approved in the window and kept tracked for `.klient.docx`. */
   approvedChangeIds?: string[];
+  /** QA R4 (additive): the content fingerprint each approval is bound to (see approvedChangeIds). */
+  approvedFingerprints?: Record<string, string>;
 }
 
 /**

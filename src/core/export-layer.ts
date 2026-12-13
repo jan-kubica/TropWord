@@ -883,7 +883,24 @@ function cleanXmlPart(
     const content = cleanRange(openEnd, closeStart, children, insideDeletedRevision || fate === 'delete');
     if (fate === 'delete') return '';
     if (fate === 'unwrap') return content;
+    // QA R4: a paragraph whose mark is a tracked deletion and whose whole content was deleted goes away with its mark,
+    // so the clean export never leaves an empty numbered item ("2)") behind. A paragraph holding a section break stays.
+    if (isWordXml && name === 'w:p' && deletedParagraphMark(element) && paragraphLeftEmpty(content)) return '';
     return open + content + xml.slice(closeStart, end);
+  }
+
+  /** `<w:p><w:pPr>…<w:rPr>…<w:del/>…</w:rPr>…</w:pPr>` without a section break in the paragraph properties. */
+  function deletedParagraphMark(p: XmlElementSpan): boolean {
+    const pPr = p.children.find((child) => child.name === 'w:pPr');
+    if (!pPr || pPr.children.some((child) => child.name === 'w:sectPr')) return false;
+    const rPr = pPr.children.find((child) => child.name === 'w:rPr');
+    return Boolean(rPr?.children.some((child) => child.name === 'w:del'));
+  }
+
+  /** The cleaned content of a paragraph holds nothing but its properties (no run, field, bookmark, drawing…). */
+  function paragraphLeftEmpty(content: string): boolean {
+    const withoutProps = content.replace(/<w:pPr\b[\s\S]*?<\/w:pPr>|<w:pPr\b[^>]*\/>/, '');
+    return !/<w:(?!proofErr\b)[A-Za-z]/.test(withoutProps);
   }
 
   const cleaned = repairParagraphContainers(cleanRange(0, xml.length, roots));

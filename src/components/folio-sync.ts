@@ -374,6 +374,11 @@ export class FolioSync {
       if (this.dirty() && live !== null && live !== undefined && this.editor.same(live, this.conflict.rejectedSnap)) return;
       this.conflict = null; // back to the hub's content, or new content: try again
       this.publish();
+      // A revision announced while the refusal was shown is loaded now that the window holds the hub's content again.
+      if (!this.dirty() && this.wanted > this.revision) {
+        void this.onRevision(this.wanted);
+        return;
+      }
     }
     if (!this.dirty()) {
       if (!this.conflict && this.status !== 'saved') {

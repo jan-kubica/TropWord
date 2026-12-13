@@ -1388,3 +1388,15 @@ test('QA R4 F5: resolveFormattingChanges accepts (keeps current) and rejects (re
   assert.match(rejected, /<w:pPr><w:pStyle w:val="Normal"\/><w:rPr><w:b\/><\/w:rPr><w:sectPr><w:pgSz w:w="1"\/><\/w:sectPr><\/w:pPr>/);
   assert.match(rejected, /<w:r><w:rPr><w:u w:val="single"\/><\/w:rPr><w:t>x<\/w:t><\/w:r>/);
 });
+
+test('QA R4 review: rejecting a paragraph formatting change whose record holds the old mark rPr does not duplicate it', async () => {
+  const { resolveFormattingChanges } = await import('./compare-versions');
+  const xml = '<w:p><w:pPr><w:jc w:val="center"/><w:rPr><w:b/></w:rPr>'
+    + '<w:pPrChange w:id="1" w:author="A"><w:pPr><w:jc w:val="left"/><w:rPr><w:i/></w:rPr></w:pPr></w:pPrChange></w:pPr><w:r><w:t>x</w:t></w:r></w:p>';
+  const rejected = resolveFormattingChanges(xml, 'reject');
+  assert.equal((rejected.match(/<w:rPr>/g) ?? []).length, 1, rejected);
+  assert.match(rejected, /<w:pPr><w:jc w:val="left"\/><w:rPr><w:i\/><\/w:rPr><\/w:pPr>/);
+  const nested = '<w:p><w:pPr><w:rPr><w:b/><w:rPrChange w:id="2" w:author="A"><w:rPr/></w:rPrChange></w:rPr></w:pPr><w:r><w:t>y</w:t></w:r></w:p>';
+  const accepted = resolveFormattingChanges(nested, 'accept');
+  assert.equal(accepted, '<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t>y</w:t></w:r></w:p>');
+});

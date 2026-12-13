@@ -511,9 +511,12 @@ export function validateInsertParagraph(
   }
 
   if (typeof input.afterText === 'string' && input.afterText.trim()) {
-    const after = model.blocks.find((b): b is ParagraphBlock => b.kind === 'paragraph' && b.anchorId === input.afterAnchorId);
+    const target = model.blocks.find((b) => (b.kind === 'paragraph' ? b.anchorId : b.tableId) === input.afterAnchorId);
     const norm = (value: string) => value.replace(/\s+/g, ' ').trim();
-    if (after && !norm(getNormalizedParagraphText(after)).includes(norm(input.afterText))) {
+    const targetText = !target ? undefined : target.kind === 'paragraph'
+      ? getNormalizedParagraphText(target)
+      : target.rows.flatMap((row) => row.cells.flatMap((cell) => cell.paragraphs.map(getNormalizedParagraphText))).join(' ');
+    if (targetText !== undefined && !norm(targetText).includes(norm(input.afterText))) {
       return {
         ok: false,
         reason: `nie zastosowano: akapit ${input.afterAnchorId} nie zawiera tekstu afterText „${input.afterText.trim().slice(0, 80)}” — kotwice przesuwają się po każdym wstawionym akapicie; wywołaj ponownie inspect_document i podaj aktualną kotwicę`,

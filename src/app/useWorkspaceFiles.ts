@@ -21,5 +21,5 @@ export function useWorkspaceFiles() {
     }
   }, []);
 
-  return { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, sentFiles, refreshWorkspaceList };
+  return { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, sentFiles, setSentFiles, refreshWorkspaceList };
 }

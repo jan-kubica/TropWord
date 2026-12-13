@@ -13,6 +13,7 @@ import type {
   CompareWorkspaceResult,
   DocumentModel,
   DocumentSnapshot,
+  TrackedChangeSummary,
   ExportMode,
   ExportOptions,
   ExportPdfOptions,
@@ -312,8 +313,12 @@ export class LexDocxHubService {
   private externalWorkingCopyWarnings = new Map<string, ExternalWorkingCopyWarning>();
   /** R-WC5 (G4): per-document author aliases explicitly confirmed by the lawyer as their own, persisted in X.asystent.session.json. */
   private confirmedAuthorAliases = new Map<string, string[]>();
-  /** QA R4 P0: per document, the own-side changes the lawyer approved in the window (kept tracked; see approveChange). */
-  private approvedChanges = new Map<string, Set<string>>();
+  /**
+   * QA R4 P0: per document, the own-side changes the lawyer approved in the window (kept tracked; see approveChange):
+   * change id -> fingerprint of its content (approvalFingerprint, empty until first seen). An approval holds only while
+   * the change with that id still has that content: a change split by typing, or an id reused for other content, drops it.
+   */
+  private approvedChanges = new Map<string, Map<string, string>>();
   private docQueues = new Map<string, Promise<unknown>>();
   private activeDocId: string | null = null;
   private listeners = new Set<(event: HubEvent) => void>();
@@ -1182,7 +1187,8 @@ export class LexDocxHubService {
         this.confirmedAuthorAliases.delete(docId);
       }
       const approved = !reset && Array.isArray(raw.approvedChangeIds) ? raw.approvedChangeIds.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
-      if (approved.length > 0) this.approvedChanges.set(docId, new Set(approved));
+      const prints = raw.approvedFingerprints && typeof raw.approvedFingerprints === 'object' ? raw.approvedFingerprints : {};
+      if (approved.length > 0) this.approvedChanges.set(docId, new Map(approved.map((id) => [id, typeof prints[id] === 'string' ? prints[id] : ''])));
       else this.approvedChanges.delete(docId);
 
       if (warning) {
@@ -1223,7 +1229,9 @@ export class LexDocxHubService {
       ...((this.internalComments.get(model.docId)?.length ?? 0) > 0 ? { internalComments: this.internalComments.get(model.docId) } : {}),
       ...((this.identities.get(model.docId)?.length ?? 0) > 0 && (this.internalComments.get(model.docId)?.length ?? 0) > 0 ? { commentIdentities: this.identities.get(model.docId) } : {}),
       ...(confirmedAliases.length > 0 ? { confirmedAuthorAliases: confirmedAliases } : {}),
-      ...((this.approvedChanges.get(model.docId)?.size ?? 0) > 0 ? { approvedChangeIds: [...this.approvedChanges.get(model.docId)!] } : {}),
+      ...((this.approvedChanges.get(model.docId)?.size ?? 0) > 0
+        ? { approvedChangeIds: [...this.approvedChanges.get(model.docId)!.keys()], approvedFingerprints: Object.fromEntries(this.approvedChanges.get(model.docId)!) }
+        : {}),
     };
 
     if (model.sessionPath) {
@@ -1272,13 +1280,13 @@ export class LexDocxHubService {
             : change;
         return { ...adjusted, fingerprint: changeFingerprint(adjusted) };
       })
-      .map((change) => (this.isApproved(docId, change.changeId) ? { ...change, approved: true } : change));
+      .map((change) => (this.checkApproval(docId, change) ? { ...change, approved: true } : change));
     // QA R4 P0: an approval whose change is gone (rejected, merged by the clean export, re-keyed by the old engine on reopen)
-    // is forgotten; a re-keyed change is then shown as an open proposal again (still tracked: the safe side).
+    // is forgotten; a re-keyed or changed change is then shown as an open proposal again (still tracked: the safe side).
     const approvedSet = this.approvedChanges.get(docId);
     if (approvedSet && lists !== 'none') {
       const present = new Set(raw.trackedChanges.map((change) => change.changeId));
-      for (const id of approvedSet) if (!present.has(id)) approvedSet.delete(id);
+      for (const id of approvedSet.keys()) if (!present.has(id)) approvedSet.delete(id);
     }
     const comments = await this.decorateComments(session, raw.comments);
     const namespaceWarning = this.namespaceWarnings.get(docId);
@@ -1889,8 +1897,24 @@ export class LexDocxHubService {
     });
   }
 
-  private isApproved(docId: string, changeId: string): boolean {
-    return this.approvedChanges.get(docId)?.has(changeId) ?? false;
+  /** What an approval is bound to: the content of the change, not its place (anchors move when paragraphs are inserted). */
+  private static approvalFingerprint(change: Pick<TrackedChangeSummary, 'author' | 'kind' | 'date' | 'oldText' | 'newText'> & { partName?: string }): string {
+    return crypto.createHash('sha256').update(JSON.stringify([change.author, change.kind, change.date, change.oldText, change.newText, change.partName ?? '']), 'utf8').digest('hex');
+  }
+
+  /** True while the approved change still has the content it had when approved; a mismatch drops the approval. */
+  private checkApproval(docId: string, change: TrackedChangeSummary): boolean {
+    const approved = this.approvedChanges.get(docId);
+    const bound = approved?.get(change.changeId);
+    if (bound === undefined) return false;
+    const now = LexDocxHubService.approvalFingerprint(change);
+    if (bound === '') {
+      approved!.set(change.changeId, now);
+      return true;
+    }
+    if (bound === now) return true;
+    approved!.delete(change.changeId);
+    return false;
   }
 
   /**
@@ -1926,8 +1950,11 @@ export class LexDocxHubService {
         const siblings = session.exportMetadata().changeReasons[changeId]?.proposalChangeIds ?? [];
         const companions = (target as { companionChangeIds?: string[] }).companionChangeIds ?? [];
         const changeIds = [...new Set([changeId, ...siblings, ...companions])].filter((id) => listed.has(id));
-        const approved = this.approvedChanges.get(docId) ?? new Set<string>();
-        for (const id of changeIds) approved.add(id);
+        const approved = this.approvedChanges.get(docId) ?? new Map<string, string>();
+        for (const id of changeIds) {
+          const change = before.trackedChanges.find((c) => c.changeId === id);
+          approved.set(id, change ? LexDocxHubService.approvalFingerprint(change) : '');
+        }
         this.approvedChanges.set(docId, approved);
         decision = this.appendDecision(docId, {
           decidedBy: this.defaultAuthor,

@@ -143,7 +143,7 @@ export default function App() {
   const [connectingDropped, setConnectingDropped] = useState(0);
   const shownDocId = useRef<string | null>(null);
 
-  const { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, sentFiles, refreshWorkspaceList } = useWorkspaceFiles();
+  const { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, sentFiles, setSentFiles, refreshWorkspaceList } = useWorkspaceFiles();
   const [defaultAuthor, setDefaultAuthor] = useState('');
   const [authorConfigured, setAuthorConfigured] = useState(false);
 
@@ -236,7 +236,7 @@ export default function App() {
     compareOverwrite, setCompareOverwrite,
     isComparing, compareResult, compareError, diskCompare, diskCompareRef,
     resetCompareOutcome, dismissDiskCompare, handleOpenCompareModal, handleCompareWithDisk, handleRunCompare,
-  } = useCompareFlow({ model, externalChange, setWorkspaceFiles, setWorkspaceDir, refreshWorkspaceList, captureWindowBytesRef });
+  } = useCompareFlow({ model, externalChange, setWorkspaceFiles, setSentFiles, setWorkspaceDir, refreshWorkspaceList, captureWindowBytesRef });
   const [isReloading, setIsReloading] = useState(false);
   const [isSavingCopy, setIsSavingCopy] = useState(false);
   const [busyAlias, setBusyAlias] = useState<string | null>(null);
