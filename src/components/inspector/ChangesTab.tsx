@@ -158,7 +158,7 @@ export function ChangesTab({
           {/* Screen-reader status for active change selection */}
           <div className="sr-only" aria-live="polite" aria-atomic="true">
             {activeChange
-              ? `Wybrana zmiana ${activeChangeIndex + 1} z ${visibleChanges.length}: ${activeChange.locationLabel}, ${activeChange.author}.`
+              ? `Wybrana zmiana ${activeChangeIndex + 1} z ${visibleChanges.length}: ${humanLocationLabel(activeChange.locationLabel, activeChange.anchorId, anchorLabel)}, ${activeChange.author}.`
               : ''}
           </div>
 
