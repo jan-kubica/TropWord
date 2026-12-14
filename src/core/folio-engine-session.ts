@@ -43,6 +43,7 @@ import {
   xmlIllegalCharacterMessage,
 } from './anchor-validator';
 import { describeScopeViolation } from './scope-guard';
+import { rejectBlockSdtInsertedMarkXml } from './block-sdt-mark';
 import { collectForeignElements, ForeignInvariantError, foreignBoundaryAtOwnInsertion, readForeignPackageParts } from './foreign-invariant';
 import type {
   EngineOpenMeta,
@@ -411,9 +412,10 @@ export function commentWholeRangeRiskIds(
 
 /**
  * Optimization hint for bulk `reject`: finds `<w:ins w:id="..."/>` paragraph-mark revisions on paragraphs nested
- * inside block `<w:sdt>` controls (such as Google Docs redline exports). Folio currently cannot reject such a
- * paragraph mark without violating scope/view invariants; isolating them up front avoids a doomed full-batch attempt
- * and bisection while still trying every deferred change individually through all guards in the fallback loop.
+ * inside block `<w:sdt>` controls (such as Google Docs redline exports). Folio's own `rejectChange` only strips the
+ * mark without merging across the `<w:sdt>` boundary; isolating them up front avoids a doomed batch attempt and
+ * bisection so they go straight to `decide()`'s direct-XML merge path (`tryRejectBlockSdtParagraphMark`) under all
+ * guards.
  */
 export function blockSdtInsertedMarkIds(xml: string, candidateIds: ReadonlySet<number>): Set<number> {
   if (candidateIds.size === 0 || !xml.includes('<w:sdt')) return new Set();
@@ -2183,6 +2185,107 @@ export class FolioEngineSession implements EngineSession {
     };
   }
 
+  /**
+   * Rejects one or more tracked paragraph-mark insertions (`<w:pPr><w:rPr><w:ins w:id="..."/></w:rPr></w:pPr>`)
+   * across block-level `<w:sdt>` boundaries (such as Google Docs redline exports) directly on `word/document.xml`,
+   * because folio's `rejectChange` strips the mark without merging across `<w:sdt>` boundaries. Keeps every other
+   * part and every other author's revision/comment byte-for-byte, verified in one step by `decisionMismatch`,
+   * `describeScopeViolation`, and a fresh `FolioDocxReviewer` reload. Returns `undefined` when no plan crosses a
+   * block `<w:sdt>` boundary (or can be merged safely), letting the caller fall through to the standard folio path.
+   */
+  private async tryRejectBlockSdtParagraphMarks(
+    plans: readonly DecisionPlan[],
+  ): Promise<{ appliedPlans: DecisionPlan[]; refusal?: string } | undefined> {
+    if (plans.length === 0 || !this.documentXml.includes('<w:sdt')) return undefined;
+    const known = new Map(this.folioChanges().map((change) => [change.id, change]));
+    const beforeXml = await documentXml(this.current);
+    let workingXml = beforeXml;
+    const appliedPlans: DecisionPlan[] = [];
+    const appliedIds = new Set<number>();
+    const scopeParagraphs = new Set<string>();
+    let totalDroppedSdts = 0;
+
+    for (const plan of plans) {
+      if (plan.targets.length !== 1 || plan.ids.length !== 1) continue;
+      const targetId = plan.targets[0]!;
+      const targetChange = known.get(targetId);
+      if (!targetChange || targetChange.type !== 'paragraphMarkInserted') continue;
+      const patched = rejectBlockSdtInsertedMarkXml(workingXml, targetId);
+      if (!patched) continue;
+      workingXml = patched.xml;
+      appliedPlans.push(plan);
+      appliedIds.add(targetId);
+      for (const block of plan.blocks) scopeParagraphs.add(block);
+      if (patched.removedParaId) scopeParagraphs.add(patched.removedParaId);
+      if (patched.targetParaId) scopeParagraphs.add(patched.targetParaId);
+      totalDroppedSdts += patched.droppedSdtCount;
+    }
+    if (appliedPlans.length === 0) return undefined;
+
+    const label = appliedPlans.map((plan) => plan.changeId).join(', ');
+    const idList = [...appliedIds].join(', ');
+    const mismatch = decisionMismatch(beforeXml, workingXml, appliedIds, 'reject');
+    if (mismatch) {
+      const what = mismatch === 'R' ? 'tekst oryginalny (bez nierozstrzygniętych wstawień, z tekstem usuniętym)'
+        : mismatch === 'A' ? 'tekst po przyjęciu wszystkich zmian'
+        : 'zbiór pozostałych nierozstrzygniętych zmian (rodzaj, autor, tekst, miejsce)';
+      return {
+        appliedPlans: [],
+        refusal: `nie zastosowano: po odrzuceniu ${appliedPlans.length === 1 ? 'zmiany' : 'zmian'} ${label} ${what} nie zgadzałby się z dokumentem sprzed decyzji, w którym rozstrzygnięto dokładnie w:id ${idList} (oba odczytano własnym parserem z word/document.xml); przywrócono stan sprzed decyzji i decyzji nie zapisano.`,
+      };
+    }
+
+    const zip = await JSZip.loadAsync(this.current);
+    const existing = zip.file('word/document.xml');
+    zip.file(
+      'word/document.xml',
+      declaredAsUtf8(workingXml),
+      existing ? { date: existing.date, createFolders: false } : { createFolders: false },
+    );
+    const nextBytes = await fromFolioView(
+      await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }),
+      this.utf16,
+    );
+
+    const violation = await describeScopeViolation(this.current, nextBytes, {
+      parts: ['word/document.xml'],
+      paragraphs: scopeParagraphs,
+      repack: false,
+      allowDropEmptiedSdts: totalDroppedSdts > 0,
+    });
+    if (violation) return { appliedPlans: [], refusal: violation };
+
+    const nextReviewer = await this.openReviewer(nextBytes, ASSISTANT);
+    if (nextReviewer.snapshot().blocks.length === 0 && this.folioBlocks().length > 0) {
+      return {
+        appliedPlans: [],
+        refusal: 'nie zastosowano: po odrzuceniu znaku podziału akapitu treść główna dokumentu okazała się pusta; decyzji nie zapisano.',
+      };
+    }
+    const remainingIds = new Set(nextReviewer.getChanges().map((change) => change.id));
+    for (const id of appliedIds) {
+      if (remainingIds.has(id)) {
+        return {
+          appliedPlans: [],
+          refusal: `nie zastosowano: po odrzuceniu ${appliedPlans.length === 1 ? 'zmiany' : 'zmian'} ${label} (w:id ${id}) nadal jest na liście getChanges(); decyzji nie zapisano.`,
+        };
+      }
+    }
+
+    this.reviewer = nextReviewer;
+    this.readCache = undefined;
+    this.current = nextBytes;
+    this.pending = false;
+    this.lastSaveRepacked = false;
+    for (const revision of FolioEngineSession.revisions(this.folioChanges())) this.revisionIdsSeen.add(revision.id);
+    await this.rebuild(nextBytes, undefined, workingXml);
+    for (const plan of appliedPlans) {
+      for (const id of plan.group) this.changeMeta.delete(id);
+      this.projection.docRevision += 1;
+    }
+    return { appliedPlans };
+  }
+
   private async decide(
     changeId: string,
     action: 'accept' | 'reject',
@@ -2196,6 +2299,13 @@ export class FolioEngineSession implements EngineSession {
     void lawyerAuthor;
     const plan = this.planDecision(changeId, allowedCoalescedIds);
     if (typeof plan === 'string') return refusal(plan);
+    if (action === 'reject') {
+      const direct = await this.tryRejectBlockSdtParagraphMarks([plan]);
+      if (direct !== undefined) {
+        if (direct.refusal) return refusal(direct.refusal);
+        return { status: 'applied', changeId, relatedChangeIds: plan.group.slice(1), docRevision: this.projection.docRevision };
+      }
+    }
     const refused = await this.commitDecisions([plan], action, isolateReviewer);
     if (refused) return refusal(refused);
     for (const id of plan.group) this.changeMeta.delete(id);
@@ -2296,13 +2406,26 @@ export class FolioEngineSession implements EngineSession {
     const initialPlans = buildPlans(targets.map(({ changeId }) => changeId), initialCtx);
     const initialIdSet = new Set(initialPlans.flatMap((plan) => plan.ids));
     const deferredRiskIds = commentWholeRangeRiskIds(this.documentXml, initialIdSet, action);
-    if (action === 'reject') {
-      for (const id of blockSdtInsertedMarkIds(this.documentXml, initialIdSet)) deferredRiskIds.add(id);
-    }
+    const deferredSdtMarkIds = action === 'reject'
+      ? blockSdtInsertedMarkIds(this.documentXml, initialIdSet)
+      : new Set<number>();
+    for (const id of deferredSdtMarkIds) deferredRiskIds.add(id);
     const primaryPlans = deferredRiskIds.size > 0
       ? initialPlans.filter((plan) => !plan.ids.some((id) => deferredRiskIds.has(id)))
       : initialPlans;
     await resolveBatch(primaryPlans.map((plan) => plan.changeId), true, primaryPlans);
+    if (deferredSdtMarkIds.size > 0) {
+      const sdtChangeIds = initialPlans
+        .filter((plan) => plan.ids.some((id) => deferredSdtMarkIds.has(id)))
+        .map((plan) => plan.changeId);
+      const sdtPlans = buildPlans(sdtChangeIds);
+      const direct = await this.tryRejectBlockSdtParagraphMarks(sdtPlans);
+      if (direct && !direct.refusal) {
+        for (const plan of direct.appliedPlans) {
+          for (const id of plan.group) resolvedGroupIds.add(id);
+        }
+      }
+    }
     // R2h (finding 2): a change nested in another one may be decidable only after the outer one; passes repeat while
     // one of them resolves something. Any deferred risk plan or small refused sub-batch is decided here one by one
     // using an isolated forked reviewer so refusals never have to re-parse the whole package from bytes.

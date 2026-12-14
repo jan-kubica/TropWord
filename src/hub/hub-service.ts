@@ -2049,8 +2049,10 @@ export class LexDocxHubService {
       }
       if (blocked) {
         // The guard refused the batch as a whole (the session is back on its last good bytes). One change it cannot exempt
-        // (e.g. a comment of the other side inside her own insertion) must not stop the rest: decide the listed changes one by
-        // one, exactly as the single "Odrzuć"/"Przyjmij" does; each keeps its own guard, and the refused ones stay open.
+        // (e.g. a comment of the other side inside her own insertion, or a paragraph mark merging into a paragraph with a
+        // foreign comment) must not stop the rest: first try the non-paragraph-mark changes as one guarded batch, then
+        // decide whatever remains one by one (always resolving inline changes before paragraph marks so merged paragraphs
+        // never coalesce adjacent same-author inline revisions); each keeps its own guard, and refused ones stay open.
         committedIds = [];
         const engineDecided = new Set(changeIds);
         const listed = beforeSnap.trackedChanges.filter((change) => (!onlyAuthor || change.author === onlyAuthor)
@@ -2058,17 +2060,55 @@ export class LexDocxHubService {
         const order = listed.some((change) => engineDecided.has(change.changeId))
           ? listed.filter((change) => engineDecided.has(change.changeId))
           : listed;
+        const isParagraphMark = (change: TrackedChangeSummary) =>
+          change.oldText === '' && change.newText === '' && /^part:word\/document\.xml:w:(?:ins|del):\d+$/.test(change.changeId);
+        const nonMarks = order.filter((change) => !isParagraphMark(change));
+        const marks = order.filter(isParagraphMark);
+        let remainingOrder = [...nonMarks, ...marks];
         let lastRefusal: string | null = blocked;
-        for (const change of order) {
-          if (committedIds.includes(change.changeId)) continue;
-          try {
-            const one = await this.decideOneChange(session, beforeSnap.trackedChanges, change.changeId, action);
-            if (one.res.status === 'applied') committedIds.push(...one.changeIds.filter((id) => !committedIds.includes(id)));
-            else lastRefusal = one.res.reason ?? lastRefusal;
-          } catch (error) {
-            // The session is back on its last good bytes (guarded); the changes decided so far are saved and recorded below.
-            lastRefusal = error instanceof Error ? error.message : String(error);
+        const commitSubBatch = async (subset: readonly TrackedChangeSummary[]): Promise<boolean> => {
+          if (subset.length < 2) return false;
+          const sub = await this.guarded(session, () =>
+            session.resolveChangesByAuthor(action, onlyAuthor, subset, this.defaultAuthor));
+          if (sub.changeIds.length === 0) return false;
+          const subBlocked = await this.commitSession(
+            session,
+            sub.changeIds.flatMap((id) => keysByChange.get(id) ?? []),
+          );
+          if (subBlocked) {
+            lastRefusal = subBlocked;
+            return false;
           }
+          committedIds.push(...sub.changeIds.filter((id) => !committedIds.includes(id)));
+          return true;
+        };
+        const decideLeaves = async (subset: readonly TrackedChangeSummary[]): Promise<void> => {
+          for (const change of subset) {
+            if (committedIds.includes(change.changeId)) continue;
+            try {
+              const one = await this.decideOneChange(session, beforeSnap.trackedChanges, change.changeId, action);
+              if (one.res.status === 'applied') committedIds.push(...one.changeIds.filter((id) => !committedIds.includes(id)));
+              else lastRefusal = one.res.reason ?? lastRefusal;
+            } catch (error) {
+              // The session is back on its last good bytes (guarded); the changes decided so far are saved and recorded below.
+              lastRefusal = error instanceof Error ? error.message : String(error);
+            }
+          }
+        };
+        const bisectMarks = async (subset: readonly TrackedChangeSummary[]): Promise<void> => {
+          if (subset.length <= 2) {
+            await decideLeaves(subset);
+            return;
+          }
+          if (await commitSubBatch(subset)) return;
+          const mid = Math.ceil(subset.length / 2);
+          await bisectMarks(subset.slice(0, mid));
+          await bisectMarks(subset.slice(mid));
+        };
+        if (nonMarks.length > 0 && marks.length > 0 && await commitSubBatch(nonMarks)) {
+          await bisectMarks(marks);
+        } else {
+          await decideLeaves(remainingOrder);
         }
         blocked = committedIds.length ? null : lastRefusal;
       }

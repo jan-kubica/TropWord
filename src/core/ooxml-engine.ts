@@ -21,6 +21,7 @@ import {
   xmlAttributePattern,
 } from './revision-authors';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
+import { rejectBlockSdtInsertedMarkXml } from './block-sdt-mark';
 import type {
   ApplyResult,
   CommentThread,
@@ -1384,6 +1385,39 @@ function resolveParagraphMark(model: DocumentModel, change: StoryChange, action:
   const removeOnly = (mark.name === 'w:ins') === (action === 'accept');
   const parent = revision.paragraphParent;
   const following = parent?.children[parent.children.indexOf(paragraph) + 1];
+  const { part } = change;
+  const isBody = change.summary.partName === bodyPartName;
+
+  if (!removeOnly && following?.name !== 'w:p') {
+    // Rejecting an inserted paragraph mark across a block-level <w:sdt> boundary (e.g. Google Docs redline exports).
+    if (action !== 'reject' || mark.name !== 'w:ins' || !revision.id || !/^\d+$/.test(revision.id)) return false;
+    const patched = rejectBlockSdtInsertedMarkXml(part.xml, Number(revision.id));
+    if (!patched) return false;
+    const anchor = isBody ? bodyAnchorAt(part, patched.removedParagraph.start) : undefined;
+    const located = anchor ? locateModelParagraph(model, anchor) : undefined;
+    if (isBody && !located) return false;
+    const followingAnchor = isBody ? bodyAnchorAt(part, patched.targetParagraph.start) : undefined;
+    const followingLocated = followingAnchor ? locateModelParagraph(model, followingAnchor) : undefined;
+    if (isBody && !followingLocated) return false;
+    const blocker = located?.paragraph.paragraphRewriteBlocker ?? followingLocated?.paragraph.paragraphRewriteBlocker;
+    if (blocker) return blocker;
+    if (located && followingLocated && anchor) {
+      const wasDirty = located.paragraph.dirty || Boolean(model.dirtyAnchors?.includes(anchor));
+      followingLocated.paragraph.segments = [...located.paragraph.segments, ...followingLocated.paragraph.segments];
+      located.drop();
+      model.dirtyAnchors = model.dirtyAnchors?.filter((id) => id !== anchor);
+      if (wasDirty && followingAnchor) {
+        followingLocated.paragraph.dirty = true;
+        model.dirtyAnchors = [...new Set([...(model.dirtyAnchors ?? []), followingAnchor])];
+      }
+      if (part.bodyAnchors?.includes(anchor)) {
+        part.bodyAnchors = part.bodyAnchors.filter((id) => id !== anchor);
+      }
+    }
+    part.xml = patched.xml;
+    return true;
+  }
+
   if (!removeOnly && (
     following?.name !== 'w:p' ||
     hasParagraphMark(following) ||
@@ -1391,8 +1425,6 @@ function resolveParagraphMark(model: DocumentModel, change: StoryChange, action:
     paragraphPropertiesBlockMerge(change.part.xml, following!)
   )) return false;
 
-  const { part } = change;
-  const isBody = change.summary.partName === bodyPartName;
   const anchor = isBody ? bodyAnchorAt(part, paragraph.start) : undefined;
   const located = anchor ? locateModelParagraph(model, anchor) : undefined;
   if (isBody && !located) return false;
