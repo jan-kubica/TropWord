@@ -106,23 +106,23 @@ for (const engine of ['folio', 'ooxml'] as const) {
     assert.ok(counter.saves <= Math.ceil(TOTAL * 0.7), `${counter.saves} guarded saves (${counter.refused} refused) for ${TOTAL} changes`);
   });
 
-  test(`[${engine}] bulk reject by author with her comments inside her insertions equals what the single "Odrzuć" does change by change`, async (t) => {
+  test(`[${engine}] D15 bulk reject by author with her comments inside her insertions resolves all changes in one save and equals single "Odrzuć"`, async (t) => {
     // Reference: the single button, change by change, on its own copy of the document.
     const reference = await open(t, engine, true);
     const own = annaIds(reference.snapshot);
     assert.equal(own.length, TOTAL);
     for (const id of own) await reference.hub.resolveChange(reference.docId, id, 'reject');
     const leftBySingles = annaIds(await inspect(reference.hub, reference.docId));
-    assert.ok(leftBySingles.length >= 1, 'the guard refuses at least one rejection');
-    assert.ok(leftBySingles.length <= SPECIAL.size, 'most changes can be rejected singly');
+    assert.equal(leftBySingles.length, 0, 'D15 rejects every insertion including those holding comments');
 
     const { hub, docId } = await open(t, engine, true);
     const counter = watchSaves(hub);
     const result = await hub.rejectAllChanges(docId, anna);
-    assert.equal(result.rejectedCount, TOTAL - leftBySingles.length, result.decisionMessage);
+    assert.equal(result.rejectedCount, TOTAL, result.decisionMessage);
     assert.deepEqual(annaIds(await inspect(hub, docId)), leftBySingles, 'the same changes are left open as after the single decisions');
-    assert.equal(result.unresolved.length, leftBySingles.length);
+    assert.equal(result.unresolved.length, 0);
+    assert.equal(result.snapshot.comments.length, SPECIAL.size, 'all comments are preserved');
     t.diagnostic(`${counter.saves} guarded saves (${counter.refused} refused) for ${TOTAL} changes`);
-    assert.ok(counter.saves <= Math.ceil(TOTAL * 0.7), `${counter.saves} guarded saves (${counter.refused} refused) for ${TOTAL} changes`);
+    assert.equal(counter.saves, 1, 'resolved cleanly in one guarded save');
   });
 }

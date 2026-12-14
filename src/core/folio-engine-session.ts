@@ -511,6 +511,8 @@ interface CommitScope {
    * decided) keeps its w:id when that is unambiguous.
    */
   decided?: ReadonlySet<number>;
+  /** D15: the decision action ('accept' | 'reject'), used to preserve comments whose whole range text was removed. */
+  decisionAction?: 'accept' | 'reject';
 }
 
 /**
@@ -1033,6 +1035,15 @@ export class FolioEngineSession implements EngineSession {
       bytes === saved && savedXml ? savedXml : undefined,
       scope.decided,
     );
+    if (scope.decided && scope.decided.size > 0 && scope.decisionAction) {
+      bytes = await this.restoreDroppedComments(
+        bytes,
+        beforeXml || undefined,
+        bytes === saved && savedXml ? savedXml : undefined,
+        scope.decided,
+        scope.decisionAction,
+      );
+    }
     if (scope.transform) {
       const zip = await JSZip.loadAsync(bytes);
       const entry = zip.file('word/document.xml');
@@ -1210,6 +1221,43 @@ export class FolioEngineSession implements EngineSession {
     const restored = restoreCommentReferenceRunsXml(beforeXml, afterXml, decided);
     if (restored === afterXml) return candidate;
     zip.file('word/document.xml', declaredAsUtf8(restored));
+    const patched = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    return fromFolioView(patched, this.utf16);
+  }
+
+  /**
+   * D15: folio drops a comment when rejecting an insertion or accepting a deletion empties its entire anchored range.
+   * Restores every dropped comment's markers in `word/document.xml` (collapsed to a point at the place of the removed
+   * text, with the original `commentReference` run kept as a plain run) and restores the comment package parts
+   * byte-for-byte from `this.current`. The result is still checked by `describeScopeViolation`, `decisionMismatch`,
+   * `foreign-invariant`, and a fresh `FolioDocxReviewer` reload.
+   */
+  private async restoreDroppedComments(
+    candidate: Uint8Array,
+    preloadedBeforeXml: string | undefined,
+    preloadedAfterXml: string | undefined,
+    decided: ReadonlySet<number>,
+    action: 'accept' | 'reject',
+  ): Promise<Uint8Array> {
+    const beforeXml = preloadedBeforeXml || await documentXml(this.current);
+    if (!beforeXml.includes('comment')) return candidate;
+    const zip = await JSZip.loadAsync(candidate);
+    const entry = zip.file('word/document.xml');
+    if (!entry) return candidate;
+    const afterXml = preloadedAfterXml ?? decodeXmlBytes(await entry.async('uint8array'), false);
+    const result = restoreDroppedCommentsXml(beforeXml, afterXml, decided, action);
+    if (!result.restored) return candidate;
+    zip.file('word/document.xml', declaredAsUtf8(result.xml));
+    const beforeZip = await JSZip.loadAsync(this.current);
+    for (const partName of COMMENT_PARTS) {
+      const beforePart = beforeZip.file(partName);
+      if (beforePart) {
+        const raw = await beforePart.async('uint8array');
+        zip.file(partName, raw, { date: beforePart.date, createFolders: false });
+      } else if (zip.file(partName)) {
+        zip.remove(partName);
+      }
+    }
     const patched = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
     return fromFolioView(patched, this.utf16);
   }
@@ -2071,13 +2119,7 @@ export class FolioEngineSession implements EngineSession {
     action: 'accept' | 'reject',
     isolateReviewer = false,
   ): Promise<string | null> {
-    const refusal = await this.commitDecisionsOnce(plans, action, isolateReviewer);
-    // folio drops a comment together with the text when that text is the whole range of the comment (an accepted
-    // deletion, a rejected insertion); the scope guard refuses it, and this says why instead of naming a package part.
-    if (refusal && /zmieniłaby część pakietu word\/comments\.xml,/.test(refusal)) {
-      return `nie zastosowano: ${action === 'accept' ? 'przyjęcie' : 'odrzucenie'} ${plans.length === 1 ? 'tej zmiany' : 'tych zmian'} usunęłoby razem z tekstem komentarz, którego cały zakres ten tekst stanowi (silnik folio nie zachowuje takiego komentarza); komentarz i zmiana zostają bez zmian. Rozstrzygnij ${plans.length === 1 ? 'ją' : 'je'} w Wordzie albo uruchom program z silnikiem ooxml (LEXDOCX_ENGINE=ooxml).`;
-    }
-    return refusal;
+    return this.commitDecisionsOnce(plans, action, isolateReviewer);
   }
 
   private commitDecisionsOnce(
@@ -2108,6 +2150,7 @@ export class FolioEngineSession implements EngineSession {
       paragraphs: FolioEngineSession.touched([...new Set(plans.flatMap((plan) => plan.blocks))]),
       preserves: action === 'accept' ? 'A' : 'R',
       decided: new Set(ids),
+      decisionAction: action,
       post: (beforeXml, afterXml) => {
         const mismatch = decisionMismatch(beforeXml, afterXml, new Set(ids), action); // the group's XML ids: folio may list one change for several w:del
         if (!mismatch) return null;
@@ -2405,13 +2448,11 @@ export class FolioEngineSession implements EngineSession {
     };
     const initialPlans = buildPlans(targets.map(({ changeId }) => changeId), initialCtx);
     const initialIdSet = new Set(initialPlans.flatMap((plan) => plan.ids));
-    const deferredRiskIds = commentWholeRangeRiskIds(this.documentXml, initialIdSet, action);
     const deferredSdtMarkIds = action === 'reject'
       ? blockSdtInsertedMarkIds(this.documentXml, initialIdSet)
       : new Set<number>();
-    for (const id of deferredSdtMarkIds) deferredRiskIds.add(id);
-    const primaryPlans = deferredRiskIds.size > 0
-      ? initialPlans.filter((plan) => !plan.ids.some((id) => deferredRiskIds.has(id)))
+    const primaryPlans = deferredSdtMarkIds.size > 0
+      ? initialPlans.filter((plan) => !plan.ids.some((id) => deferredSdtMarkIds.has(id)))
       : initialPlans;
     await resolveBatch(primaryPlans.map((plan) => plan.changeId), true, primaryPlans);
     if (deferredSdtMarkIds.size > 0) {
@@ -3044,4 +3085,688 @@ function restoreCommentReferenceRunsXml(
     edits.push({ span, replacement: original });
   }
   return edits.length === 0 ? afterXml : applyXmlEdits(afterXml, edits);
+}
+
+const REVISION_WRAPPER_TAGS = new Set(['w:ins', 'w:del', 'w:moveFrom', 'w:moveTo']);
+const TRANSPARENT_INLINE_CONTAINERS = new Set(['w:sdt', 'w:sdtContent', 'w:hyperlink', 'w:smartTag', 'w:fldSimple']);
+
+function tagAttr(openTag: string, name: string): string | undefined {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`(?:^|[ \\t\\r\\n])${escaped}[ \\t\\r\\n]*=[ \\t\\r\\n]*(?:"([^"]*)"|'([^']*)')`).exec(openTag);
+  return match ? unescapeXml(match[1] ?? match[2] ?? '') : undefined;
+}
+
+type MarkerKind = 'start' | 'end' | 'ref';
+
+function countCommentMarkersInXml(xml: string): Map<string, Record<MarkerKind, number>> {
+  const counts = new Map<string, Record<MarkerKind, number>>();
+  if (!xml.includes('comment')) return counts;
+  const bump = (id: string | undefined, kind: MarkerKind) => {
+    if (id === undefined) return;
+    let row = counts.get(id);
+    if (!row) {
+      row = { start: 0, end: 0, ref: 0 };
+      counts.set(id, row);
+    }
+    row[kind] += 1;
+  };
+  const visit = (el: XmlElementSpan): void => {
+    if (el.name === 'mc:Fallback' || el.name.endsWith(':Fallback')) return;
+    if (el.name === 'w:commentRangeStart') {
+      bump(tagAttr(xml.slice(el.start, el.openEnd), 'w:id'), 'start');
+      return;
+    }
+    if (el.name === 'w:commentRangeEnd') {
+      bump(tagAttr(xml.slice(el.start, el.openEnd), 'w:id'), 'end');
+      return;
+    }
+    if (el.name === 'w:commentReference') {
+      bump(tagAttr(xml.slice(el.start, el.openEnd), 'w:id'), 'ref');
+      return;
+    }
+    for (const child of el.children) visit(child);
+  };
+  for (const root of indexXmlElements(xml)) visit(root);
+  return counts;
+}
+
+interface MissingMarkerRecord {
+  commentId: string;
+  kind: MarkerKind;
+  survivingBefore: number;
+  survivingMarkersBefore: number;
+  markerXml: string;
+  docOrder: number;
+  enclosingUndecidedRev?: string;
+}
+
+interface BeforeParagraphInfo {
+  paraId?: string;
+  containerId: number;
+  markRemoved: boolean;
+  survivingUnits: number;
+  trailingSurvivingMarkers: number;
+  markers: MissingMarkerRecord[];
+}
+
+/**
+ * D15 pure XML repair for `word/document.xml`: restores comment markers (`w:commentRangeStart`, `w:commentRangeEnd`,
+ * `w:commentReference` runs) that folio dropped because rejecting an insertion or accepting a deletion emptied their
+ * entire range. Each restored marker is placed at its exact surviving-character offset (splitting a merged `<w:r>`
+ * cleanly when needed, preserving `<w:rPr>` and `xml:space="preserve"`), in original document order.
+ */
+export function restoreDroppedCommentsXml(
+  beforeXml: string,
+  afterXml: string,
+  decided: ReadonlySet<number>,
+  action: 'accept' | 'reject',
+): { xml: string; restored: boolean } {
+  if (decided.size === 0 || !beforeXml.includes('comment')) return { xml: afterXml, restored: false };
+
+  const beforeCounts = countCommentMarkersInXml(beforeXml);
+  if (beforeCounts.size === 0) return { xml: afterXml, restored: false };
+  const afterCounts = countCommentMarkersInXml(afterXml);
+
+  const missing = new Map<string, Record<MarkerKind, number>>();
+  for (const [id, b] of beforeCounts) {
+    const a = afterCounts.get(id) ?? { start: 0, end: 0, ref: 0 };
+    const ds = Math.max(0, b.start - a.start);
+    const de = Math.max(0, b.end - a.end);
+    const dr = Math.max(0, b.ref - a.ref);
+    if (ds > 0 || de > 0 || dr > 0) missing.set(id, { start: ds, end: de, ref: dr });
+  }
+  if (missing.size === 0) return { xml: afterXml, restored: false };
+
+  const remainingMissing = new Map<string, Record<MarkerKind, number>>();
+  for (const [id, row] of missing) remainingMissing.set(id, { ...row });
+  const consumeMissing = (id: string | undefined, kind: MarkerKind): boolean => {
+    if (id === undefined) return false;
+    const row = remainingMissing.get(id);
+    if (!row || row[kind] <= 0) return false;
+    row[kind] -= 1;
+    return true;
+  };
+
+  // 1. Walk beforeXml to locate every missing marker relative to surviving units & surviving markers.
+  const beforePrefixes = w14Prefixes(beforeXml);
+  const paragraphs: BeforeParagraphInfo[] = [];
+  let nextContainerId = 1;
+  const containerStack: number[] = [0];
+  let nextDocOrder = 0;
+
+  const isFlowContainer = (name: string) => name === 'w:tc' || name === 'w:txbxContent';
+
+  const walkBefore = (
+    el: XmlElementSpan,
+    para: BeforeParagraphInfo | undefined,
+    insIds: number[],
+    delIds: number[],
+    undecidedRev: string | undefined,
+    parentName: string,
+  ): void => {
+    if (el.name === 'mc:Fallback' || el.name.endsWith(':Fallback')) return;
+    if (el.name === 'w:p') {
+      const open = beforeXml.slice(el.start, el.openEnd);
+      const pPr = el.children.find((child) => child.name === 'w:pPr');
+      let markRemoved = false;
+      if (pPr) {
+        const rPr = pPr.children.find((child) => child.name === 'w:rPr');
+        for (const ch of rPr?.children ?? []) {
+          if (action === 'accept' && ch.name === 'w:del') {
+            const id = Number(tagAttr(beforeXml.slice(ch.start, ch.openEnd), 'w:id') ?? -1);
+            if (decided.has(id)) markRemoved = true;
+          } else if (action === 'reject' && ch.name === 'w:ins') {
+            const id = Number(tagAttr(beforeXml.slice(ch.start, ch.openEnd), 'w:id') ?? -1);
+            if (decided.has(id)) markRemoved = true;
+          }
+        }
+      }
+      const info: BeforeParagraphInfo = {
+        paraId: w14ParaIdOf(open, beforePrefixes),
+        containerId: containerStack[containerStack.length - 1]!,
+        markRemoved,
+        survivingUnits: 0,
+        trailingSurvivingMarkers: 0,
+        markers: [],
+      };
+      for (const child of el.children) {
+        if (child.name === 'w:pPr') continue;
+        walkBefore(child, info, [], [], undefined, 'w:p');
+      }
+      paragraphs.push(info);
+      return;
+    }
+
+    if (isFlowContainer(el.name)) {
+      containerStack.push(nextContainerId++);
+      for (const child of el.children) walkBefore(child, undefined, [], [], undefined, el.name);
+      containerStack.pop();
+      return;
+    }
+
+    if (!para) {
+      for (const child of el.children) walkBefore(child, undefined, insIds, delIds, undecidedRev, el.name);
+      return;
+    }
+
+    const isRemovedNow = () =>
+      action === 'reject' ? insIds.some((id) => decided.has(id)) : delIds.some((id) => decided.has(id));
+
+    if (REVISION_WRAPPER_TAGS.has(el.name)) {
+      const idStr = tagAttr(beforeXml.slice(el.start, el.openEnd), 'w:id');
+      const id = Number(idStr ?? -1);
+      const isIns = el.name === 'w:ins' || el.name === 'w:moveTo';
+      const nextIns = isIns ? [...insIds, id] : insIds;
+      const nextDel = isIns ? delIds : [...delIds, id];
+      const nextUndecided = !decided.has(id) && idStr !== undefined ? `${el.name}:${idStr}` : undecidedRev;
+      for (const child of el.children) walkBefore(child, para, nextIns, nextDel, nextUndecided, el.name);
+      return;
+    }
+
+    if (el.name === 'w:commentRangeStart' || el.name === 'w:commentRangeEnd') {
+      const kind: MarkerKind = el.name === 'w:commentRangeStart' ? 'start' : 'end';
+      const id = tagAttr(beforeXml.slice(el.start, el.openEnd), 'w:id');
+      if (id !== undefined && consumeMissing(id, kind)) {
+        para.markers.push({
+          commentId: id,
+          kind,
+          survivingBefore: para.survivingUnits,
+          survivingMarkersBefore: para.trailingSurvivingMarkers,
+          markerXml: beforeXml.slice(el.start, el.end),
+          docOrder: nextDocOrder++,
+          enclosingUndecidedRev: !isRemovedNow() ? undecidedRev : undefined,
+        });
+      } else {
+        para.trailingSurvivingMarkers += 1;
+      }
+      return;
+    }
+
+    if (el.name === 'w:r') {
+      const pureRefId = commentReferenceIdOfRun(beforeXml, el);
+      if (pureRefId !== undefined) {
+        if (consumeMissing(pureRefId, 'ref')) {
+          para.markers.push({
+            commentId: pureRefId,
+            kind: 'ref',
+            survivingBefore: para.survivingUnits,
+            survivingMarkersBefore: para.trailingSurvivingMarkers,
+            markerXml: beforeXml.slice(el.start, el.end),
+            docOrder: nextDocOrder++,
+            enclosingUndecidedRev: !isRemovedNow() ? undecidedRev : undefined,
+          });
+        } else {
+          para.trailingSurvivingMarkers += 1;
+        }
+        return;
+      }
+      const rPr = el.children.find((child) => child.name === 'w:rPr');
+      const rOpen = beforeXml.slice(el.start, el.openEnd);
+      const rPrXml = rPr ? beforeXml.slice(rPr.start, rPr.end) : '';
+      for (const child of el.children) {
+        if (child.name === 'w:rPr') continue;
+        if (child.name === 'w:commentReference') {
+          const refId = tagAttr(beforeXml.slice(child.start, child.openEnd), 'w:id');
+          if (refId !== undefined && consumeMissing(refId, 'ref')) {
+            para.markers.push({
+              commentId: refId,
+              kind: 'ref',
+              survivingBefore: para.survivingUnits,
+              survivingMarkersBefore: para.trailingSurvivingMarkers,
+              markerXml: `${rOpen}${rPrXml}${beforeXml.slice(child.start, child.end)}</w:r>`,
+              docOrder: nextDocOrder++,
+              enclosingUndecidedRev: !isRemovedNow() ? undecidedRev : undefined,
+            });
+          } else {
+            para.trailingSurvivingMarkers += 1;
+          }
+          continue;
+        }
+        walkBefore(child, para, insIds, delIds, undecidedRev, 'w:r');
+      }
+      return;
+    }
+
+    if (el.name === 'w:commentReference') {
+      const refId = tagAttr(beforeXml.slice(el.start, el.openEnd), 'w:id');
+      if (refId !== undefined && consumeMissing(refId, 'ref')) {
+        para.markers.push({
+          commentId: refId,
+          kind: 'ref',
+          survivingBefore: para.survivingUnits,
+          survivingMarkersBefore: para.trailingSurvivingMarkers,
+          markerXml: `<w:r>${beforeXml.slice(el.start, el.end)}</w:r>`,
+          docOrder: nextDocOrder++,
+          enclosingUndecidedRev: !isRemovedNow() ? undecidedRev : undefined,
+        });
+      } else {
+        para.trailingSurvivingMarkers += 1;
+      }
+      return;
+    }
+
+    if (el.name === 'w:t' || el.name === 'w:delText') {
+      if (!isRemovedNow()) {
+        const text = unescapeXml(beforeXml.slice(el.openEnd, el.closeStart).replace(/<[^>]*>/g, ''));
+        if (text.length > 0) {
+          para.survivingUnits += text.length;
+          para.trailingSurvivingMarkers = 0;
+        }
+      }
+      return;
+    }
+
+    if (parentName === 'w:r' && INLINE_CONTENT_TAGS.has(el.name)) {
+      if (!isRemovedNow()) {
+        para.survivingUnits += 1;
+        para.trailingSurvivingMarkers = 0;
+      }
+      return;
+    }
+
+    for (const child of el.children) walkBefore(child, para, insIds, delIds, undecidedRev, el.name);
+  };
+
+  for (const root of indexXmlElements(beforeXml)) walkBefore(root, undefined, [], [], undefined, '');
+
+  // Ensure every missing marker was located in a paragraph.
+  for (const row of remainingMissing.values()) {
+    if (row.start > 0 || row.end > 0 || row.ref > 0) return { xml: afterXml, restored: false };
+  }
+
+  // 2. Group paragraphs by container into merged chains (following removed paragraph marks).
+  const byContainer = new Map<number, BeforeParagraphInfo[]>();
+  for (const p of paragraphs) {
+    const list = byContainer.get(p.containerId) ?? [];
+    list.push(p);
+    byContainer.set(p.containerId, list);
+  }
+
+  const afterPrefixes = w14Prefixes(afterXml);
+  const afterParaById = new Map<string, XmlElementSpan>();
+  const indexAfterParas = (el: XmlElementSpan): void => {
+    if (el.name === 'mc:Fallback' || el.name.endsWith(':Fallback')) return;
+    if (el.name === 'w:p') {
+      const id = w14ParaIdOf(afterXml.slice(el.start, el.openEnd), afterPrefixes);
+      if (id && !afterParaById.has(id)) afterParaById.set(id, el);
+    }
+    for (const child of el.children) indexAfterParas(child);
+  };
+  for (const root of indexXmlElements(afterXml)) indexAfterParas(root);
+
+  const edits: XmlEdit[] = [];
+
+  for (const containerParas of byContainer.values()) {
+    let i = 0;
+    while (i < containerParas.length) {
+      const chain: BeforeParagraphInfo[] = [containerParas[i]!];
+      while (chain[chain.length - 1]!.markRemoved && i + 1 < containerParas.length) {
+        i += 1;
+        chain.push(containerParas[i]!);
+      }
+      i += 1;
+
+      const chainMarkers: MissingMarkerRecord[] = [];
+      let accUnits = 0;
+      let accMarkers = 0;
+      for (const p of chain) {
+        for (const m of p.markers) {
+          chainMarkers.push({
+            ...m,
+            survivingBefore: accUnits + m.survivingBefore,
+            survivingMarkersBefore: m.survivingBefore === 0 ? accMarkers + m.survivingMarkersBefore : m.survivingMarkersBefore,
+          });
+        }
+        if (p.survivingUnits > 0) {
+          accUnits += p.survivingUnits;
+          accMarkers = p.trailingSurvivingMarkers;
+        } else {
+          accMarkers += p.trailingSurvivingMarkers;
+        }
+      }
+      if (chainMarkers.length === 0) continue;
+
+      const matchedTargets = [...new Set(
+        chain
+          .map((p) => (p.paraId ? afterParaById.get(p.paraId) : undefined))
+          .filter((span): span is XmlElementSpan => span !== undefined),
+      )];
+      if (matchedTargets.length !== 1) return { xml: afterXml, restored: false };
+      const targetPara = matchedTargets[0]!;
+
+      const paraEdits = planParagraphMarkerInsertions(afterXml, targetPara, chainMarkers);
+      if (!paraEdits) return { xml: afterXml, restored: false };
+      edits.push(...paraEdits);
+    }
+  }
+
+  if (edits.length === 0) return { xml: afterXml, restored: false };
+  return { xml: applyXmlEdits(afterXml, edits), restored: true };
+}
+
+interface InsertionTask {
+  units: number;
+  markers: number;
+  enclosingUndecidedRev?: string;
+  xml: string;
+}
+
+function subtreeContentStats(xml: string, root: XmlElementSpan): { units: number; trailingMarkers: number } {
+  let units = 0;
+  let trailingMarkers = 0;
+  const walk = (el: XmlElementSpan, parentName: string): void => {
+    if (el.name === 'mc:Fallback' || el.name.endsWith(':Fallback')) return;
+    if (el.name === 'w:commentRangeStart' || el.name === 'w:commentRangeEnd' || el.name === 'w:commentReference') {
+      trailingMarkers += 1;
+      return;
+    }
+    if (el.name === 'w:t' || el.name === 'w:delText') {
+      const text = unescapeXml(xml.slice(el.openEnd, el.closeStart).replace(/<[^>]*>/g, ''));
+      if (text.length > 0) {
+        units += text.length;
+        trailingMarkers = 0;
+      }
+      return;
+    }
+    if (parentName === 'w:r' && INLINE_CONTENT_TAGS.has(el.name)) {
+      units += 1;
+      trailingMarkers = 0;
+      return;
+    }
+    for (const child of el.children) walk(child, el.name);
+  };
+  walk(root, '');
+  return { units, trailingMarkers };
+}
+
+/**
+ * Orders markers collapsing at the same text point so every point-collapsed comment emits its
+ * `<w:commentRangeStart/>` immediately followed by `<w:commentRangeEnd/>` and `<w:r><w:commentReference/></w:r>`
+ * (non-interleaved, per D15 and folio's canonical inline projection).
+ */
+function serializePointMarkers(group: readonly MissingMarkerRecord[]): string {
+  const byId = new Map<string, MissingMarkerRecord[]>();
+  for (const m of group) {
+    const list = byId.get(m.commentId) ?? [];
+    list.push(m);
+    byId.set(m.commentId, list);
+  }
+  const collapsedIds = new Set<string>();
+  for (const [id, list] of byId) {
+    if (list.some((m) => m.kind === 'start') && list.some((m) => m.kind === 'end')) {
+      collapsedIds.add(id);
+    }
+  }
+  const kindRank: Record<MarkerKind, number> = { start: 0, end: 1, ref: 2 };
+  const emitted = new Set<string>();
+  const out: string[] = [];
+  for (const m of group) {
+    if (collapsedIds.has(m.commentId)) {
+      if (emitted.has(m.commentId)) continue;
+      emitted.add(m.commentId);
+      const list = [...byId.get(m.commentId)!].sort((a, b) => kindRank[a.kind] - kindRank[b.kind] || a.docOrder - b.docOrder);
+      for (const item of list) out.push(item.markerXml);
+    } else {
+      out.push(m.markerXml);
+    }
+  }
+  return out.join('');
+}
+
+function planParagraphMarkerInsertions(
+  xml: string,
+  paraSpan: XmlElementSpan,
+  rawMarkers: readonly MissingMarkerRecord[],
+): XmlEdit[] | null {
+  const sorted = [...rawMarkers].sort(
+    (a, b) => a.survivingBefore - b.survivingBefore || a.survivingMarkersBefore - b.survivingMarkersBefore || a.docOrder - b.docOrder,
+  );
+  const grouped: Array<{ units: number; markers: number; enclosingUndecidedRev?: string; items: MissingMarkerRecord[] }> = [];
+  for (const m of sorted) {
+    const prev = grouped[grouped.length - 1];
+    if (
+      prev &&
+      prev.units === m.survivingBefore &&
+      prev.markers === m.survivingMarkersBefore &&
+      prev.enclosingUndecidedRev === m.enclosingUndecidedRev
+    ) {
+      prev.items.push(m);
+    } else {
+      grouped.push({
+        units: m.survivingBefore,
+        markers: m.survivingMarkersBefore,
+        enclosingUndecidedRev: m.enclosingUndecidedRev,
+        items: [m],
+      });
+    }
+  }
+  const tasks: InsertionTask[] = grouped.map((g) => ({
+    units: g.units,
+    markers: g.markers,
+    enclosingUndecidedRev: g.enclosingUndecidedRev,
+    xml: serializePointMarkers(g.items),
+  }));
+
+  // Self-closing empty <w:p .../>
+  if (paraSpan.closeStart === paraSpan.end) {
+    if (tasks.some((t) => t.units !== 0 || t.markers !== 0 || t.enclosingUndecidedRev !== undefined)) return null;
+    const open = xml.slice(paraSpan.start, paraSpan.end).replace(/\s*\/>$/, '>');
+    return [{ span: paraSpan, replacement: `${open}${tasks.map((t) => t.xml).join('')}</w:p>` }];
+  }
+
+  const edits: XmlEdit[] = [];
+  let taskIdx = 0;
+  let curUnits = 0;
+  let curMarkers = 0;
+
+  const flushAt = (pos: number, currentRev: string | undefined): void => {
+    let chunk = '';
+    while (taskIdx < tasks.length) {
+      const task = tasks[taskIdx]!;
+      if (task.units !== curUnits || task.markers !== curMarkers) break;
+      if (task.enclosingUndecidedRev !== undefined && task.enclosingUndecidedRev !== currentRev) break;
+      chunk += task.xml;
+      taskIdx += 1;
+    }
+    if (chunk) edits.push({ span: { start: pos, end: pos }, replacement: chunk });
+  };
+
+  const splitRunWithTasks = (runSpan: XmlElementSpan, currentRev: string | undefined): boolean => {
+    const rOpen = xml.slice(runSpan.start, runSpan.openEnd);
+    const rPr = runSpan.children.find((child) => child.name === 'w:rPr');
+    const rPrXml = rPr ? xml.slice(rPr.start, rPr.end) : '';
+    const pieces: string[] = [];
+    let currentBody = '';
+    const emitCurrentRun = () => {
+      if (currentBody !== '') {
+        pieces.push(`${rOpen}${rPrXml}${currentBody}</w:r>`);
+        currentBody = '';
+      }
+    };
+    const popMatchingHere = (): string => {
+      let chunk = '';
+      while (taskIdx < tasks.length) {
+        const task = tasks[taskIdx]!;
+        if (task.units !== curUnits || task.markers !== curMarkers) break;
+        if (task.enclosingUndecidedRev !== undefined && task.enclosingUndecidedRev !== currentRev) break;
+        chunk += task.xml;
+        taskIdx += 1;
+      }
+      return chunk;
+    };
+
+    for (const child of runSpan.children) {
+      if (child.name === 'w:rPr') continue;
+      if (child.name === 'w:t' || child.name === 'w:delText') {
+        const text = unescapeXml(xml.slice(child.openEnd, child.closeStart).replace(/<[^>]*>/g, ''));
+        if (text.length === 0) {
+          currentBody += xml.slice(child.start, child.end);
+          continue;
+        }
+        let posInText = 0;
+        while (posInText < text.length) {
+          const nextTask = tasks[taskIdx];
+          if (
+            nextTask &&
+            nextTask.markers === 0 &&
+            (nextTask.enclosingUndecidedRev === undefined || nextTask.enclosingUndecidedRev === currentRev) &&
+            nextTask.units > curUnits &&
+            nextTask.units < curUnits + (text.length - posInText)
+          ) {
+            const take = nextTask.units - curUnits;
+            const left = text.slice(posInText, posInText + take);
+            currentBody += `<${child.name} xml:space="preserve">${escapeXml(left)}</${child.name}>`;
+            emitCurrentRun();
+            curUnits += take;
+            curMarkers = 0;
+            posInText += take;
+            pieces.push(popMatchingHere());
+          } else {
+            const rest = text.slice(posInText);
+            currentBody += posInText === 0
+              ? xml.slice(child.start, child.end)
+              : `<${child.name} xml:space="preserve">${escapeXml(rest)}</${child.name}>`;
+            curUnits += rest.length;
+            curMarkers = 0;
+            posInText = text.length;
+          }
+        }
+        continue;
+      }
+      if (child.name === 'w:commentReference') {
+        const pre = popMatchingHere();
+        if (pre) {
+          emitCurrentRun();
+          pieces.push(pre);
+        }
+        currentBody += xml.slice(child.start, child.end);
+        curMarkers += 1;
+        continue;
+      }
+      if (INLINE_CONTENT_TAGS.has(child.name)) {
+        const pre = popMatchingHere();
+        if (pre) {
+          emitCurrentRun();
+          pieces.push(pre);
+        }
+        currentBody += xml.slice(child.start, child.end);
+        curUnits += 1;
+        curMarkers = 0;
+        continue;
+      }
+      currentBody += xml.slice(child.start, child.end);
+    }
+    emitCurrentRun();
+    edits.push({ span: runSpan, replacement: pieces.join('') });
+    return true;
+  };
+
+  const walkChildren = (children: readonly XmlElementSpan[], initialPos: number, currentRev: string | undefined): number => {
+    let cursorPos = initialPos;
+    flushAt(cursorPos, currentRev);
+    for (const child of children) {
+      if (child.name === 'w:pPr' || child.name === 'mc:Fallback' || child.name.endsWith(':Fallback')) continue;
+      flushAt(cursorPos, currentRev);
+
+      if (child.name === 'w:commentRangeStart' || child.name === 'w:commentRangeEnd') {
+        curMarkers += 1;
+        cursorPos = child.end;
+        flushAt(cursorPos, currentRev);
+        continue;
+      }
+
+      if (child.name === 'w:r') {
+        if (commentReferenceIdOfRun(xml, child) !== undefined) {
+          curMarkers += 1;
+          cursorPos = child.end;
+          flushAt(cursorPos, currentRev);
+          continue;
+        }
+        const stats = subtreeContentStats(xml, child);
+        const nextTask = tasks[taskIdx];
+        const needsSplit = Boolean(
+          nextTask &&
+          (nextTask.enclosingUndecidedRev === undefined || nextTask.enclosingUndecidedRev === currentRev) &&
+          (
+            (stats.units > 0 && nextTask.units > curUnits && nextTask.units < curUnits + stats.units) ||
+            (stats.trailingMarkers > 0 && nextTask.units === curUnits + stats.units && nextTask.markers > (stats.units > 0 ? 0 : curMarkers))
+          ),
+        );
+        if (needsSplit) {
+          if (!splitRunWithTasks(child, currentRev)) return -1;
+        } else {
+          if (stats.units > 0) {
+            curUnits += stats.units;
+            curMarkers = stats.trailingMarkers;
+          } else {
+            curMarkers += stats.trailingMarkers;
+          }
+        }
+        cursorPos = child.end;
+        flushAt(cursorPos, currentRev);
+        continue;
+      }
+
+      if (REVISION_WRAPPER_TAGS.has(child.name)) {
+        const revId = tagAttr(xml.slice(child.start, child.openEnd), 'w:id');
+        const revKey = revId !== undefined ? `${child.name}:${revId}` : currentRev;
+        const stats = subtreeContentStats(xml, child);
+        const nextTask = tasks[taskIdx];
+        const shouldDescend = Boolean(
+          nextTask && (
+            nextTask.enclosingUndecidedRev === revKey ||
+            (stats.units > 0 && nextTask.units < curUnits + stats.units) ||
+            (stats.trailingMarkers > 0 && nextTask.units === curUnits + stats.units && nextTask.markers > (stats.units > 0 ? 0 : curMarkers))
+          ),
+        );
+        if (shouldDescend) {
+          if (walkChildren(child.children, child.openEnd, revKey) < 0) return -1;
+        } else if (stats.units > 0) {
+          curUnits += stats.units;
+          curMarkers = stats.trailingMarkers;
+        } else {
+          curMarkers += stats.trailingMarkers;
+        }
+        cursorPos = child.end;
+        flushAt(cursorPos, currentRev);
+        continue;
+      }
+
+      if (TRANSPARENT_INLINE_CONTAINERS.has(child.name)) {
+        const stats = subtreeContentStats(xml, child);
+        const nextTask = tasks[taskIdx];
+        const innerTarget = child.name === 'w:sdt'
+          ? child.children.find((grand) => grand.name === 'w:sdtContent')
+          : child;
+        const shouldDescend = Boolean(
+          innerTarget && nextTask && (
+            (stats.units > 0 && nextTask.units < curUnits + stats.units) ||
+            (stats.trailingMarkers > 0 && nextTask.units === curUnits + stats.units && nextTask.markers > (stats.units > 0 ? 0 : curMarkers)) ||
+            (nextTask.enclosingUndecidedRev !== undefined && xml.slice(child.start, child.end).includes('w:id='))
+          ),
+        );
+        if (shouldDescend && innerTarget) {
+          if (walkChildren(innerTarget.children, innerTarget.openEnd, currentRev) < 0) return -1;
+        } else if (stats.units > 0) {
+          curUnits += stats.units;
+          curMarkers = stats.trailingMarkers;
+        } else {
+          curMarkers += stats.trailingMarkers;
+        }
+        cursorPos = child.end;
+        flushAt(cursorPos, currentRev);
+        continue;
+      }
+
+      // Other non-content inline markup (proofErr, bookmarkStart/End, etc.): pass without changing units/markers.
+    }
+    flushAt(cursorPos, currentRev);
+    return cursorPos;
+  };
+
+  const pPr = paraSpan.children.find((child) => child.name === 'w:pPr');
+  const startPos = pPr ? pPr.end : paraSpan.openEnd;
+  if (walkChildren(paraSpan.children, startPos, undefined) < 0) return null;
+  if (taskIdx !== tasks.length) return null;
+  return edits;
 }

@@ -19,15 +19,7 @@ for (const engine of ENGINES) {
       t.after(c.cleanup);
       const edit = await call(c, 'propose_edit', replaceP002);
       assert.equal(edit.status, 'applied', edit.reason);
-      const open = (await inspect(c)).trackedChanges.filter((change) => change.anchorId === 'p_002');
       const { result } = await c.hub.resolveChange(c.docId, edit.changeId!, action);
-      if (engine === 'folio' && fixture === 'recenzja-lo' && action === 'accept') {
-        // folio's accept inside the foreign comment's range drops word/commentsExtended.xml (the reply links of
-        // the foreign thread): refused, nothing changes, the whole proposal stays open.
-        assert.equal(result.reason, 'nie zastosowano: operacja usunęłaby część pakietu word/commentsExtended.xml, której nie dotyczy (sprawdzono listę części pakietu przed i po zapisie).');
-        assert.deepEqual((await inspect(c)).trackedChanges.filter((change) => change.anchorId === 'p_002'), open);
-        return;
-      }
       assert.equal(result.status, 'applied', result.reason);
       const after = await inspect(c);
       assert.equal(after.anchors.find((a) => a.anchorId === 'p_002')!.visibleText, action === 'reject' ? ORIGINAL : 'Strony ustalają, że Wykonawca zapłaci karęEDIT');
@@ -56,7 +48,7 @@ test('R2c folio (finding 5): a bulk decision whose later step is refused records
     const result = await save.call(this, options);
     if (!(result.buffer instanceof ArrayBuffer)) return result;
     saves += 1;
-    if (saves !== 1 && saves !== 3) return result;
+    if (saves !== 1 && saves < 3) return result;
     mutated = true;
     const zip = await JSZip.loadAsync(result.buffer);
     const xml = await zip.file('word/document.xml')!.async('string');

@@ -194,7 +194,7 @@ for (const action of ['accept', 'reject'] as const) {
     const singleUnresolved = singleSnap.trackedChanges.filter((c) => c.author === AUTHOR).map((c) => c.changeId).sort();
 
     assert.deepEqual(stateOf(bulkOutcome.snapshot), stateOf(singleSnap));
-    assert.equal(bulkOutcome.unresolved.length, 1);
+    assert.equal(bulkOutcome.unresolved.length, 0, bulkOutcome.decisionMessage);
     assert.deepEqual(bulkOutcome.unresolved.map((u) => u.changeId).sort(), singleUnresolved);
     assert.ok(bulkOutcome.snapshot.trackedChanges.some((c) => c.author === THIRD_PARTY && c.newText === 'zostaje nietknięta'));
     assert.equal(bulkOutcome.snapshot.comments.length, 3);
@@ -204,7 +204,7 @@ for (const action of ['accept', 'reject'] as const) {
     assert.equal(log[0]!.action, action === 'accept' ? 'accept_all_by_author' : 'reject_all_by_author');
     const bulkCount = 'acceptedCount' in bulkOutcome ? bulkOutcome.acceptedCount : bulkOutcome.rejectedCount;
     assert.equal(log[0]!.count, bulkCount);
-    assert.equal(bulkCount, listedTargets.length - 1);
+    assert.equal(bulkCount, listedTargets.length);
   });
 
   test(`[folio] bulk ${action} on 220+ mixed changes finishes well under 30 s with exact results and one journal entry`, async (t) => {
@@ -227,17 +227,12 @@ for (const action of ['accept', 'reject'] as const) {
     const elapsedMs = performance.now() - t0;
 
     const count = 'acceptedCount' in outcome ? outcome.acceptedCount : outcome.rejectedCount;
-    assert.equal(count, listedTargets.length - 1, outcome.decisionMessage);
-    assert.equal(outcome.unresolved.length, 1);
+    assert.equal(count, listedTargets.length, outcome.decisionMessage);
+    assert.equal(outcome.unresolved.length, 0);
     assert.equal(outcome.snapshot.comments.length, 3);
-    assert.equal(outcome.snapshot.trackedChanges.length, 2);
+    assert.equal(outcome.snapshot.trackedChanges.length, 1);
     assert.ok(outcome.snapshot.trackedChanges.some((c) => c.author === THIRD_PARTY && c.newText === 'zostaje nietknięta'));
 
-    const remainingAuthorChange = outcome.snapshot.trackedChanges.find((c) => c.author === AUTHOR)!;
-    assert.equal(
-      action === 'accept' ? remainingAuthorChange.oldText : remainingAuthorChange.newText,
-      action === 'accept' ? 'skreślony z komentarzem' : 'wstawiony z komentarzem',
-    );
     // Spot-check resulting text in body + table
     const p1 = outcome.snapshot.anchors.find((a) => a.anchorId === 'p_001')!;
     assert.equal(
@@ -253,7 +248,7 @@ for (const action of ['accept', 'reject'] as const) {
   });
 }
 
-test('[folio] bulk accept with two deletions inside one comment resolves the first and preserves the comment on the second', async (t) => {
+test('[folio] D15 bulk accept with two deletions inside one comment resolves both and keeps the comment collapsed to a point', async (t) => {
   const xml = [
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W}><w:body>`,
     `<w:p><w:r><w:t xml:space="preserve">Akapit pierwszy </w:t></w:r><w:ins w:id="1" w:author="${AUTHOR}" w:date="${DATE}"><w:r><w:t>ok</w:t></w:r></w:ins></w:p>`,
@@ -274,11 +269,11 @@ test('[folio] bulk accept with two deletions inside one comment resolves the fir
 
   const { hub, docId } = await openDoc(t, bytes);
   const res = await hub.acceptAllChanges(docId, AUTHOR);
-  assert.equal(res.acceptedCount, 2, res.decisionMessage);
-  assert.equal(res.unresolved.length, 1);
+  assert.equal(res.acceptedCount, 3, res.decisionMessage);
+  assert.equal(res.unresolved.length, 0);
   assert.equal(res.snapshot.comments.length, 1);
-  assert.equal(res.snapshot.trackedChanges.length, 1);
-  assert.equal(res.snapshot.trackedChanges[0]!.oldText, 'część druga');
+  assert.equal(res.snapshot.trackedChanges.length, 0);
+  assert.match(res.decisionMessage, /Komentarze zostawione w miejscu usuniętego tekstu: 1 \(akapit 2\)\./);
 });
 
 test('[folio] DEC-03: bulk accept still refuses completely when any target change is flagged needsVerification', async (t) => {

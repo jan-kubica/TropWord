@@ -26,7 +26,7 @@ export interface ForeignElement {
    * characters before it in that paragraph (text, tabs, breaks), each with the nearest insertion and deletion around
    * it (own = not foreign; key = the revision, so a change this action resolves is known).
    */
-  markerPosition?: { paraId?: string; before: RangeNode[]; after?: RangeNode[]; stream?: RangeStream; markChange?: RangeRevision };
+  markerPosition?: { paraId?: string; before: RangeNode[]; after?: RangeNode[]; stream?: RangeStream; markChange?: RangeRevision; prevMarkChange?: RangeRevision };
   /** Foreign ancestors, outermost first. An ancestor does not exempt this element. */
   coveredBy: Array<{ part: string; name: string; revisionId: string; author: string }>;
 }
@@ -193,7 +193,8 @@ export function collectForeignElements(
     let previousMarkOwn = false;
     const openRanges = new Set<string>();
     // The container of the paragraphs being read: the body, a table cell, a text box, a note, a comment, a header.
-    const containers: string[] = [partPlace(part)];
+    let nextContainerId = 1;
+    const containers: Array<{ kind: string; id: number; lastMark?: RangeRevision }> = [{ kind: partPlace(part), id: 0 }];
     const containerOf = (name: string): string | undefined =>
       name === 'w:tc' ? 'cell' : name === 'w:txbxContent' ? 'textbox' : name === 'w:footnote' || name === 'w:endnote' ? 'note'
       : name === 'w:comment' ? 'comment' : undefined;
@@ -281,17 +282,22 @@ export function collectForeignElements(
         paragraphs.push({ paraId: w14ParaIdOf(open, w14Prefixes(xml)), nodes: [], markers: [], index, tokens: [] });
       }
       const container = containerOf(element.name);
-      if (container) containers.push(container);
+      if (container) containers.push({ kind: container, id: nextContainerId++ });
       const inner = withDeclarationsOf(scope, open);
       element.children.forEach((child) => visit(child, next, element.name, ins, del, inner));
       if (container) containers.pop();
       if (element.name === 'w:p') {
         const done = paragraphs.pop()!;
+        const currentContainer = containers[containers.length - 1]!;
+        const prevMark = currentContainer.lastMark;
+        currentContainer.lastMark = done.markDel ?? done.markIns;
         for (const id of openRanges) stream.paragraphs[done.index].comments.add(id);
         for (const { position, at } of done.markers) {
           position.after = done.nodes.slice(at);
-          // The change on the mark that ends this paragraph: deciding it joins the paragraph with the next one.
+          // The change on the mark that ends this paragraph (or the preceding paragraph in the same container):
+          // deciding it joins the two paragraphs, and the merged paragraph may carry either paraId.
           position.markChange = done.markDel ?? done.markIns;
+          position.prevMarkChange = prevMark;
         }
         // The paragraph's tokens, then its mark (where the paragraph ends, in which container). A paragraph whose every
         // character is an own insertion and whose mark carries no change of its own, after a paragraph whose mark is not
@@ -301,7 +307,7 @@ export function collectForeignElements(
         const implicitOwn = !done.markIns && !done.markDel && !previousMarkOwn && characters.length > 0 && characters.every((token) => token.ins?.own)
           ? characters[0].ins!.key.revisionId ?? '' : undefined;
         previousMarkOwn = Boolean(done.markIns?.own);
-        done.tokens.push({ kind: 'mark', text: containers[containers.length - 1], paragraph: done.index, ins: done.markIns, del: done.markDel, implicitOwn });
+        done.tokens.push({ kind: 'mark', text: currentContainer.kind, containerId: currentContainer.id, paragraph: done.index, ins: done.markIns, del: done.markDel, implicitOwn });
         const outer = paragraphs[paragraphs.length - 1];
         (outer ? outer.tokens : stream.tokens).push(...done.tokens);
       }
@@ -320,6 +326,8 @@ export function collectForeignElements(
 interface StreamToken {
   kind: 'text' | 'mark' | 'marker';
   text: string;
+  /** The container instance of a paragraph mark (so adjacent table cells never join across cell boundaries). */
+  containerId?: number;
   /** The paragraph (index into RangeStream.paragraphs); -1 for a marker between paragraphs. */
   paragraph: number;
   ins?: RangeRevision;
@@ -716,6 +724,7 @@ interface Unit {
   group: string;
   ownId?: string;
   marker?: boolean;
+  commentId?: string;
   /** The end of a paragraph: the own insertions at a marker never reach across it. */
   paragraphEnd?: boolean;
   /** An own insertion that a deletion this operation resolves covers (before it): accepted, it is gone. */
@@ -746,21 +755,39 @@ function sameRanges(
     const included = stream.paragraphs.map((paragraph) => [...paragraph.comments].some((id) => known.has(id)));
     // R5b-E (E2): the untracked paragraph a draft-mode operation added (after it only).
     const added = edit?.newParagraph && side === 'after' && stream.part === 'word/document.xml' ? edit.anchorId : undefined;
-    // The container of every paragraph's own mark: a deleted mark joins its paragraph only with one in the same container.
-    const containerOfMark = new Map(stream.tokens.filter((token) => token.kind === 'mark').map((token) => [token.paragraph, token.text]));
-    // A paragraph mark this operation resolves (a deleted mark accepted, a proposed one rejected) joins its paragraph with the next
-    // one, whose text then stands in the paragraph that holds the comment markers (`joining`: the container the mark ends).
-    let joining: string | undefined;
+    // A paragraph mark this operation resolves (a deleted mark accepted, a proposed one rejected) may join its
+    // paragraph with the next one in the same container instance:
+    // - joinedAfter: P1 holds a comment and its resolved mark may merge P2's text after P1's text;
+    // - joinedBefore (D15 / Candy): P1 holds no comment, its resolved mark may merge P1's text before P2's text
+    //   into P2 which holds a comment (leaving P2's comment range text and markers unchanged).
+    const joinedAfter = new Set<number>();
+    const joinedBefore = new Set<number>();
+    if (side === 'before') {
+      const marks = stream.tokens.filter((token) => token.kind === 'mark');
+      for (let m = 0; m + 1 < marks.length; m += 1) {
+        const cur = marks[m]!;
+        const next = marks[m + 1]!;
+        if (cur.containerId !== next.containerId) continue;
+        if ((included[cur.paragraph] || joinedAfter.has(cur.paragraph)) && (isResolved(cur.ins) || isResolved(cur.del)) && !included[next.paragraph]) {
+          joinedAfter.add(next.paragraph);
+        }
+      }
+      for (let m = marks.length - 2; m >= 0; m -= 1) {
+        const cur = marks[m]!;
+        const next = marks[m + 1]!;
+        if (cur.containerId !== next.containerId) continue;
+        if ((included[next.paragraph] || joinedBefore.has(next.paragraph)) && (isResolved(cur.ins) || isResolved(cur.del)) && !included[cur.paragraph]) {
+          joinedBefore.add(cur.paragraph);
+        }
+      }
+    }
     for (const token of stream.tokens) {
       if (token.kind === 'marker') {
-        if (token.commentId && known.has(token.commentId)) units.push({ symbol: `m${token.text}`, status: 'fixed', text: '', group: '', marker: true });
+        if (token.commentId && known.has(token.commentId)) units.push({ symbol: `m${token.text}`, status: 'fixed', text: '', group: '', marker: true, commentId: token.commentId });
         continue;
       }
-      // The text of the paragraph that follows such a mark, which holds no marker of its own: it is the joined text after the
-      // operation (present, in the paragraph with the markers) or stays in its own paragraph (not part of the stream).
-      const joined = side === 'before' && joining !== undefined && !included[token.paragraph] && containerOfMark.get(token.paragraph) === joining;
+      const joined = side === 'before' && (joinedAfter.has(token.paragraph) || joinedBefore.has(token.paragraph));
       if (token.kind === 'text' && !included[token.paragraph] && !joined) continue;
-      if (joined) included[token.paragraph] = true;
       let status: Status = 'fixed';
       let group = '';
       let ownId: string | undefined;
@@ -793,9 +820,8 @@ function sameRanges(
       if (added !== undefined && stream.paragraphs[token.paragraph]?.place === added) status = 'skip';
       if (joined && token.kind === 'text' && status === 'fixed') {
         status = 'optional';
-        group = `join:${token.paragraph}`;
+        group = `${joinedBefore.has(token.paragraph) ? 'join-before' : 'join'}:${token.paragraph}`;
       }
-      if (token.kind === 'mark') joining = side === 'before' && included[token.paragraph] && (isResolved(token.ins) || isResolved(token.del)) ? token.text : undefined;
       if (token.kind === 'mark') units.push({ symbol: `p${token.text}`, status, text: '\u2029', group, ownId, paragraphEnd: true });
       // F3: a typography pass replaces plain characters one for one: a plain character matches any plain character.
       else if (edit?.substitutions && status === 'fixed' && !token.del && !token.ins) for (const character of token.text) units.push({ symbol: 'c', status, text: character, group, ownId, mayGo });
@@ -806,92 +832,113 @@ function sameRanges(
   const was = expand(before, 'before');
   const now = expand(after, 'after');
 
-  // 1. The stream before, each resolved change present or gone (a whole contiguous piece at once), is the stream after.
-  const left = was.map((unit, index) => ({ unit, index })).filter(({ unit }) => unit.status === 'fixed' || unit.status === 'optional');
-  const right = now.filter((unit) => unit.status === 'fixed');
-  // The end of the optional piece that starts at i (the same change, contiguous in the compared stream).
-  const pieceEnd = new Map<number, number>();
-  for (let i = 0; i < left.length;) {
-    const { unit } = left[i];
-    if (unit.status !== 'optional') { i += 1; continue; }
-    let j = i + 1;
-    while (j < left.length && left[j].unit.status === 'optional' && left[j].unit.group === unit.group) j += 1;
-    pieceEnd.set(i, j);
-    i = j;
-  }
-  const close = (positions: Set<number>): Set<number> => {
-    const queue = [...positions];
-    while (queue.length) {
-      const end = pieceEnd.get(queue.pop()!);
-      if (end !== undefined && !positions.has(end)) {
-        positions.add(end);
-        queue.push(end);
-      }
-    }
-    return positions;
-  };
-  let positions = close(new Set([0]));
-  for (const unit of right) {
-    const next = new Set<number>();
-    for (const i of positions) if (i < left.length && left[i].unit.symbol === unit.symbol) next.add(i + 1);
-    if (next.size === 0 || next.size > MAX_READINGS) return false;
-    positions = close(next);
-  }
-  if (!positions.has(left.length)) return false;
-
-  // 2. The own insertions at every marker (markers are fixed, so the i-th marker before is the i-th after).
-  const markersBefore = was.map((unit, index) => (unit.marker ? index : -1)).filter((index) => index >= 0);
-  const markersAfter = now.map((unit, index) => (unit.marker ? index : -1)).filter((index) => index >= 0);
   const serialize = (runs: Array<[string, string]>) => JSON.stringify(runs);
   const add = (runs: Array<[string, string]>, id: string, text: string, step: number) => {
     const last = runs[runs.length - 1];
     if (last && last[0] === id) last[1] = step < 0 ? text + last[1] : last[1] + text;
     else runs.push([id, text]);
   };
-  /** Every reading before the operation: a resolved change at the marker either stays (it stops the run) or is gone. */
-  const sideBefore = (from: number, step: number): Set<string> | null => {
-    const readings = new Set<string>();
-    const walk = (i: number, runs: Array<[string, string]>): void => {
-      if (readings.size > MAX_SIDES) return;
-      for (; i >= 0 && i < was.length; i += step) {
-        const unit = was[i];
-        if (unit.paragraphEnd) break; // the own insertions at a marker end with its paragraph (E1)
-        if (unit.status === 'own') {
-          if (unit.mayGo && (i === from + step || !was[i - step].mayGo || was[i - step].group !== unit.group)) {
-            // E3: the deletion accepted: the whole piece is gone; rejected: it stays an own insertion.
+
+  const matchProjected = (wasUnits: readonly Unit[], nowUnits: readonly Unit[]): boolean => {
+    // 1. The stream before, each resolved change present or gone (a whole contiguous piece at once), is the stream after.
+    const left = wasUnits.map((unit, index) => ({ unit, index })).filter(({ unit }) => unit.status === 'fixed' || unit.status === 'optional');
+    const right = nowUnits.filter((unit) => unit.status === 'fixed');
+    // The end of the optional piece that starts at i (the same change, contiguous in the compared stream).
+    const pieceEnd = new Map<number, number>();
+    for (let i = 0; i < left.length;) {
+      const { unit } = left[i];
+      if (unit.status !== 'optional') { i += 1; continue; }
+      let j = i + 1;
+      while (j < left.length && left[j].unit.status === 'optional' && left[j].unit.group === unit.group) j += 1;
+      pieceEnd.set(i, j);
+      i = j;
+    }
+    const close = (positions: Set<number>): Set<number> => {
+      const queue = [...positions];
+      while (queue.length) {
+        const end = pieceEnd.get(queue.pop()!);
+        if (end !== undefined && !positions.has(end)) {
+          positions.add(end);
+          queue.push(end);
+        }
+      }
+      return positions;
+    };
+    let positions = close(new Set([0]));
+    for (const unit of right) {
+      const next = new Set<number>();
+      for (const i of positions) if (i < left.length && left[i].unit.symbol === unit.symbol) next.add(i + 1);
+      if (next.size === 0 || next.size > MAX_READINGS) return false;
+      positions = close(next);
+    }
+    if (!positions.has(left.length)) return false;
+
+    // 2. The own insertions at every marker (markers are fixed, so the i-th marker before is the i-th after).
+    const markersBefore = wasUnits.map((unit, index) => (unit.marker ? index : -1)).filter((index) => index >= 0);
+    const markersAfter = nowUnits.map((unit, index) => (unit.marker ? index : -1)).filter((index) => index >= 0);
+    /** Every reading before the operation: a resolved change at the marker either stays (it stops the run) or is gone. */
+    const sideBefore = (from: number, step: number): Set<string> | null => {
+      const readings = new Set<string>();
+      const walk = (i: number, runs: Array<[string, string]>): void => {
+        if (readings.size > MAX_SIDES) return;
+        for (; i >= 0 && i < wasUnits.length; i += step) {
+          const unit = wasUnits[i];
+          if (unit.paragraphEnd) {
+            // A resolved paragraph mark may disappear and join the two paragraphs; otherwise own insertions end at the mark (E1).
+            if (unit.status === 'optional') walk(i + step, runs.map(([id, text]) => [id, text] as [string, string]));
+            break;
+          }
+          if (unit.status === 'own') {
+            if (unit.mayGo && (i === from + step || !wasUnits[i - step].mayGo || wasUnits[i - step].group !== unit.group)) {
+              // E3: the deletion accepted: the whole piece is gone; rejected: it stays an own insertion.
+              let j = i;
+              while (j >= 0 && j < wasUnits.length && wasUnits[j].mayGo && wasUnits[j].group === unit.group) j += step;
+              walk(j, runs.map(([id, text]) => [id, text] as [string, string]));
+            }
+            add(runs, unit.ownId!, unit.text, step);
+            continue;
+          }
+          if (unit.status === 'optional') {
+            // Gone: the whole piece of this change is passed over; present: it is original text and ends the run.
             let j = i;
-            while (j >= 0 && j < was.length && was[j].mayGo && was[j].group === unit.group) j += step;
+            while (j >= 0 && j < wasUnits.length && wasUnits[j].status === 'optional' && wasUnits[j].group === unit.group) j += step;
             walk(j, runs.map(([id, text]) => [id, text] as [string, string]));
           }
-          add(runs, unit.ownId!, unit.text, step);
-          continue;
+          break;
         }
-        if (unit.status === 'optional') {
-          // Gone: the whole piece of this change is passed over; present: it is original text and ends the run.
-          let j = i;
-          while (j >= 0 && j < was.length && was[j].status === 'optional' && was[j].group === unit.group) j += step;
-          walk(j, runs.map(([id, text]) => [id, text] as [string, string]));
-        }
-        break;
-      }
-      readings.add(serialize(runs));
+        readings.add(serialize(runs));
+      };
+      walk(from + step, []);
+      return readings.size > MAX_SIDES ? null : readings;
     };
-    walk(from + step, []);
-    return readings.size > MAX_SIDES ? null : readings;
-  };
-  /** After the operation: the own insertions at the marker that were there before (a new proposal is passed over). */
-  const sideAfter = (from: number, step: number): string => {
-    const runs: Array<[string, string]> = [];
-    for (let i = from + step; i >= 0 && i < now.length && now[i].status === 'own' && !now[i].paragraphEnd; i += step) {
-      if (before.ownInsertionIds.has(now[i].ownId!)) add(runs, now[i].ownId!, now[i].text, step);
+    /** After the operation: the own insertions at the marker that were there before (a new proposal is passed over). */
+    const sideAfter = (from: number, step: number): string => {
+      const runs: Array<[string, string]> = [];
+      for (let i = from + step; i >= 0 && i < nowUnits.length && nowUnits[i].status === 'own' && !nowUnits[i].paragraphEnd; i += step) {
+        if (before.ownInsertionIds.has(nowUnits[i].ownId!)) add(runs, nowUnits[i].ownId!, nowUnits[i].text, step);
+      }
+      return serialize(runs);
+    };
+    for (let k = 0; k < markersBefore.length; k++) {
+      for (const step of [-1, 1]) {
+        const readings = sideBefore(markersBefore[k], step);
+        if (!readings || !readings.has(sideAfter(markersAfter[k], step))) return false;
+      }
     }
-    return serialize(runs);
+    return true;
   };
-  for (let k = 0; k < markersBefore.length; k++) {
-    for (const step of [-1, 1]) {
-      const readings = sideBefore(markersBefore[k], step);
-      if (!readings || !readings.has(sideAfter(markersAfter[k], step))) return false;
-    }
+
+  if (matchProjected(was, now)) return true;
+  if (resolved.length === 0) return false;
+  // D15: when a decision resolves specific changes and collapses overlapping foreign comments to the same point,
+  // each collapsed comment is emitted non-interleaved (<Start/><End/><Ref/>). Check the text/paragraph-mark stream
+  // globally and each known foreign comment's own markers, order, covered text, and adjacent own insertions individually.
+  const withoutMarkers = (list: readonly Unit[]) => list.filter((unit) => !unit.marker);
+  if (!matchProjected(withoutMarkers(was), withoutMarkers(now))) return false;
+  const partCommentIds = new Set(was.flatMap((unit) => (unit.marker && unit.commentId ? [unit.commentId] : [])));
+  for (const cid of partCommentIds) {
+    const only = (list: readonly Unit[]) => list.filter((unit) => !unit.marker || unit.commentId === cid);
+    if (!matchProjected(only(was), only(now))) return false;
   }
   return true;
 }
@@ -910,10 +957,12 @@ function markerMovedToAnotherParagraph(before: readonly ForeignElement[], after:
   for (const element of before) {
     const paraId = element.markerPosition?.paraId;
     if (element.kind !== 'comment-marker' || !paraId) continue;
-    // The mark of its paragraph is a change this action resolves: the paragraph is joined with the next one (accepted
-    // deleted mark, rejected proposed one), whose id the joined paragraph keeps. The range checks place the marker.
+    // The mark of its paragraph (or the preceding paragraph in the same container) is a change this action resolves:
+    // the two paragraphs may join, keeping either paraId. The range checks place the marker.
     const markChange = element.markerPosition?.markChange;
-    if (markChange && resolved.some((key) => keyMatches(markChange.key, key))) continue;
+    const prevMarkChange = element.markerPosition?.prevMarkChange;
+    if ((markChange && resolved.some((key) => keyMatches(markChange.key, key))) ||
+      (prevMarkChange && resolved.some((key) => keyMatches(prevMarkChange.key, key)))) continue;
     const now = afterParagraphs.get(key(element));
     if (now && !now.has(paraId) && ![...now].includes(undefined)) return foreignInvariantSentence(element.author, element.place);
   }
@@ -972,4 +1021,114 @@ export function foreignBoundaryAtOwnInsertion(elements: readonly ForeignElement[
   };
   return elements.some((element) => element.kind === 'comment-marker' && element.part === part && element.markerPosition &&
     (touches(element.markerPosition.before, true) || touches(element.markerPosition.after ?? [], false)));
+}
+
+export interface RetainedCommentNotice {
+  id: string;
+  author: string;
+  place: string;
+  collapsed: boolean;
+}
+
+const INLINE_RANGE_CONTENT = /^w:(?:tab|br|cr|noBreakHyphen|softHyphen|sym|drawing|pict|object|footnoteReference|endnoteReference)$/;
+
+function commentRangeStats(xml: string): Map<string, { len: number; startOffset: number; hasStart: boolean; hasEnd: boolean }> {
+  const stats = new Map<string, { len: number; startOffset: number; hasStart: boolean; hasEnd: boolean }>();
+  if (!xml.includes('commentRangeStart')) return stats;
+  const active = new Set<string>();
+  const ensure = (id: string) => {
+    let row = stats.get(id);
+    if (!row) {
+      row = { len: 0, startOffset: -1, hasStart: false, hasEnd: false };
+      stats.set(id, row);
+    }
+    return row;
+  };
+  const visit = (element: XmlElementSpan, parent: string): void => {
+    if (element.name === 'mc:Fallback' || element.name.endsWith(':Fallback')) return;
+    if (element.name === 'w:commentRangeStart') {
+      const id = attribute(xml.slice(element.start, element.openEnd), 'w:id');
+      if (id !== undefined) {
+        const row = ensure(id);
+        row.hasStart = true;
+        if (row.startOffset < 0) row.startOffset = element.start;
+        active.add(id);
+      }
+      return;
+    }
+    if (element.name === 'w:commentRangeEnd') {
+      const id = attribute(xml.slice(element.start, element.openEnd), 'w:id');
+      if (id !== undefined) {
+        ensure(id).hasEnd = true;
+        active.delete(id);
+      }
+      return;
+    }
+    if (active.size > 0) {
+      if (element.name === 'w:t' || element.name === 'w:delText') {
+        const text = unescapeXml(xml.slice(element.openEnd, element.closeStart).replace(/<[^>]*>/g, ''));
+        if (text.length > 0) for (const id of active) ensure(id).len += text.length;
+        return;
+      }
+      if (parent === 'w:r' && INLINE_RANGE_CONTENT.test(element.name)) {
+        for (const id of active) ensure(id).len += 1;
+        return;
+      }
+    }
+    for (const child of element.children) visit(child, element.name);
+  };
+  for (const root of indexXmlElements(xml)) visit(root, '');
+  return stats;
+}
+
+/**
+ * D15: comments of other authors (`!ownAuthors.has(author)`) that survived a decision (accept deletion / reject
+ * insertion) after all of their anchored text was removed (range collapsed to a point at the place of removed text).
+ * Returns each such comment in document order with its author and post-decision place.
+ */
+export async function retainedCommentsAfterTextRemoval(
+  before: Uint8Array,
+  after: Uint8Array,
+  ownAuthors: ReadonlySet<string> = new Set(),
+): Promise<RetainedCommentNotice[]> {
+  const [beforeZip, afterZip] = await Promise.all([JSZip.loadAsync(before), JSZip.loadAsync(after)]);
+  const commentsEntry = afterZip.file('word/comments.xml');
+  if (!commentsEntry) return [];
+  const commentsXml = decodeXmlBytes(await commentsEntry.async('uint8array'), false);
+  const authors = new Map<string, string>();
+  for (const match of commentsXml.matchAll(/<w:comment\b[^>]*>/g)) {
+    const id = attribute(match[0], 'w:id');
+    const rawAuthor = (attribute(match[0], 'w:author') ?? '').trim();
+    if (id !== undefined && !ownAuthors.has(rawAuthor)) {
+      authors.set(id, rawAuthor || 'autor nieznany');
+    }
+  }
+  if (authors.size === 0) return [];
+
+  const retained: RetainedCommentNotice[] = [];
+  for (const entry of Object.values(afterZip.files)) {
+    if (entry.dir || !foreignPart.test(entry.name) || /\/comments/i.test(entry.name)) continue;
+    const afterXml = decodeXmlBytes(await entry.async('uint8array'), false);
+    if (!afterXml.includes('commentRangeStart')) continue;
+    const beforeEntry = beforeZip.file(entry.name);
+    if (!beforeEntry) continue;
+    const beforeXml = decodeXmlBytes(await beforeEntry.async('uint8array'), false);
+    const beforeStats = commentRangeStats(beforeXml);
+    const afterStats = commentRangeStats(afterXml);
+    const places = entry.name === 'word/document.xml' ? documentParagraphPlaces(afterXml) : [];
+    for (const [id, afterRow] of afterStats) {
+      const beforeRow = beforeStats.get(id);
+      if (!beforeRow?.hasStart || !beforeRow.hasEnd || !afterRow.hasStart || !afterRow.hasEnd) continue;
+      if (beforeRow.len <= 0 || afterRow.len !== 0) continue;
+      const author = authors.get(id);
+      if (!author) continue;
+      retained.push({
+        id,
+        author,
+        place: placeAt(entry.name, afterRow.startOffset, places),
+        collapsed: true,
+      });
+    }
+  }
+  return retained;
 }

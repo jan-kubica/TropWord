@@ -994,8 +994,116 @@ function revealDeletedText(xml: string): string {
     });
 }
 
+/**
+ * D15: when a tracked insertion is rejected or a tracked deletion is accepted, any comment range markers or
+ * commentReference runs nested inside the discarded revision stay in place in document order as plain markup
+ * (never deleted with the discarded text).
+ */
+function extractCommentMarkers(xml: string, span: XmlElementSpan): string {
+  const fragment = xml.slice(span.start, span.end);
+  if (!fragment.includes('comment')) return '';
+  const namespaces = (openTag: string) => new Map(
+    [...openTag.matchAll(/\s+([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)]
+      .filter(([, name]) => name === 'xmlns' || name.startsWith('xmlns:'))
+      .map(([declaration, name]) => [name, declaration])
+  );
+  const inherited = namespaces(xml.slice(span.start, span.openEnd));
+  const withInherited = (elXml: string, el: XmlElementSpan): string => {
+    if (inherited.size === 0) return elXml;
+    const explicit = namespaces(xml.slice(el.start, el.openEnd));
+    const declarations = [...inherited].filter(([name]) => !explicit.has(name)).map(([, declaration]) => declaration);
+    if (declarations.length === 0) return elXml;
+    const at = el.name.length + 1;
+    return elXml.slice(0, at) + declarations.join('') + elXml.slice(at);
+  };
+  type MarkerKind = 'start' | 'end' | 'ref';
+  const items: Array<{ commentId?: string; kind: MarkerKind; xml: string; order: number }> = [];
+  let order = 0;
+  const walk = (el: XmlElementSpan): void => {
+    if (el.name === 'mc:Fallback' || el.name.endsWith(':Fallback')) return;
+    if (el.name === 'w:commentRangeStart' || el.name === 'w:commentRangeEnd') {
+      items.push({
+        commentId: getAttr(xml.slice(el.start, el.openEnd), 'w:id'),
+        kind: el.name === 'w:commentRangeStart' ? 'start' : 'end',
+        xml: withInherited(xml.slice(el.start, el.end), el),
+        order: order++,
+      });
+      return;
+    }
+    if (el.name === 'w:r') {
+      const refs = el.children.filter((child) => child.name === 'w:commentReference');
+      if (refs.length === 0) return;
+      const pure = el.children.every((child) => child.name === 'w:rPr' || child.name === 'w:commentReference');
+      let hasText = false;
+      if (pure) {
+        let cursor = el.openEnd;
+        for (const child of el.children) {
+          if (xml.slice(cursor, child.start).trim() !== '') { hasText = true; break; }
+          cursor = child.end;
+        }
+        if (xml.slice(cursor, el.closeStart).trim() !== '') hasText = true;
+      }
+      const refId = refs.length === 1 ? getAttr(xml.slice(refs[0]!.start, refs[0]!.openEnd), 'w:id') : undefined;
+      if (pure && !hasText) {
+        items.push({ commentId: refId, kind: 'ref', xml: withInherited(xml.slice(el.start, el.end), el), order: order++ });
+      } else {
+        const rPr = el.children.find((child) => child.name === 'w:rPr');
+        const rPrXml = rPr ? xml.slice(rPr.start, rPr.end) : '';
+        const refsXml = refs.map((ref) => xml.slice(ref.start, ref.end)).join('');
+        items.push({
+          commentId: refId,
+          kind: 'ref',
+          xml: withInherited(`${xml.slice(el.start, el.openEnd)}${rPrXml}${refsXml}</w:r>`, el),
+          order: order++,
+        });
+      }
+      return;
+    }
+    if (el.name === 'w:commentReference') {
+      items.push({
+        commentId: getAttr(xml.slice(el.start, el.openEnd), 'w:id'),
+        kind: 'ref',
+        xml: `<w:r>${withInherited(xml.slice(el.start, el.end), el)}</w:r>`,
+        order: order++,
+      });
+      return;
+    }
+    for (const child of el.children) walk(child);
+  };
+  for (const child of span.children) walk(child);
+  if (items.length <= 1) return items.map((item) => item.xml).join('');
+
+  // Keep any comment whose Start and End both collapsed inside this revision non-interleaved (<Start/><End/><Ref/>).
+  const byId = new Map<string, typeof items>();
+  for (const item of items) {
+    if (!item.commentId) continue;
+    const list = byId.get(item.commentId) ?? [];
+    list.push(item);
+    byId.set(item.commentId, list);
+  }
+  const collapsed = new Set<string>();
+  for (const [id, list] of byId) {
+    if (list.some((item) => item.kind === 'start') && list.some((item) => item.kind === 'end')) collapsed.add(id);
+  }
+  const rank: Record<MarkerKind, number> = { start: 0, end: 1, ref: 2 };
+  const emitted = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (item.commentId && collapsed.has(item.commentId)) {
+      if (emitted.has(item.commentId)) continue;
+      emitted.add(item.commentId);
+      for (const grouped of [...byId.get(item.commentId)!].sort((a, b) => rank[a.kind] - rank[b.kind] || a.order - b.order)) {
+        out.push(grouped.xml);
+      }
+    } else {
+      out.push(item.xml);
+    }
+  }
+  return out.join('');
+}
+
 function revisionEdit(xml: string, span: XmlElementSpan, action: 'accept' | 'reject'): XmlEdit {
-  let replacement = keepsRevision(span, action) ? unwrapRevision(xml, span) : '';
+  let replacement = keepsRevision(span, action) ? unwrapRevision(xml, span) : extractCommentMarkers(xml, span);
   if (isDeletedRevision(span) && replacement) replacement = revealDeletedText(replacement);
   return { span, replacement };
 }
@@ -1221,7 +1329,9 @@ export function resolveBodyXmlChange(model: DocumentModel, changeId: string, act
       } else {
         const rawInlineKind = fieldMarkup.test(replacement) || /<w:fldSimple\b/.test(replacement) ? 'field' as const
           : /<w:hyperlink\b/.test(replacement) ? 'hyperlink' as const : undefined;
-        const text = extractTextFromXmlFragment(replacement, 'w:t') || segment.text;
+        const rootSpan = roots.get(start);
+        const kept = rootSpan ? keepsRevision(rootSpan, action) : true;
+        const text = extractTextFromXmlFragment(replacement, 'w:t') || (kept ? segment.text : '');
         const parsed = parseParagraphXml(`<w:p>${replacement}</w:p>`, `${segment.id}~kept`, new Map());
         if (rawInlineKind || parsed.paragraphRewriteBlocker) {
           para.segments[index] = { id: segment.id, type: 'text', text, rawInlineXml: replacement, rawInlineKind };
