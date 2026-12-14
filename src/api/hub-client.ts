@@ -115,6 +115,8 @@ export const SESSION_LOST_MESSAGE =
 
 interface RevisionResponse extends StateStamp {
   decisionMessage: string;
+  /** The part of `decisionMessage` about comments kept where the decided text was (already "akapit N"); absent when none. */
+  retainedCommentsNote?: string;
   model: DocumentModel;
   snapshot: DocumentSnapshot;
   audit: LegalAuditReport;

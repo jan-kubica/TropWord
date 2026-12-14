@@ -178,8 +178,11 @@ for (const engine of ENGINES) {
           out.decisionMessage,
           `Odrzucono zmianę i zapisano decyzję w .session.json. Komentarz ${anna} zostawiono w akapicie 2.`,
         );
+        assert.equal(out.retainedCommentsNote, `Komentarz ${anna} zostawiono w akapicie 2.`);
       } else {
         assert.equal(out.decisionMessage, 'Odrzucono zmianę i zapisano decyzję w .session.json.');
+        assert.equal(out.retainedCommentsNote, undefined);
+        assert.ok(!('retainedCommentsNote' in out), 'the field is absent when no comment was kept');
       }
       const parts = await workingParts(hub, docId);
       assertCommentIntact(parts, label);
@@ -201,8 +204,11 @@ for (const engine of ENGINES) {
       assert.ok(result.rejectedCount >= 1, result.decisionMessage);
       if (variant.rejectedRangeText === '') {
         assert.match(result.decisionMessage, /Komentarze zostawione w miejscu usuniętego tekstu: 1 \(akapit 2\)\./);
+        assert.equal(result.retainedCommentsNote, 'Komentarze zostawione w miejscu usuniętego tekstu: 1 (akapit 2).');
+        assert.ok(result.decisionMessage.endsWith(result.retainedCommentsNote), 'the field is the tail of decisionMessage');
       } else {
         assert.doesNotMatch(result.decisionMessage, /Komentarze zostawione/);
+        assert.equal(result.retainedCommentsNote, undefined);
       }
       const after = await inspect(hub, docId);
       assert.equal(after.trackedChanges.filter((c) => c.author === anna).length, 0);
@@ -398,6 +404,7 @@ for (const engine of ENGINES) {
     assert.equal(result.acceptedCount, result.listedCount, result.decisionMessage);
     assert.equal(result.unresolved.length, 0, result.decisionMessage);
     assert.match(result.decisionMessage, /Komentarze zostawione w miejscu usuniętego tekstu: 1 \(akapit 2\)\./);
+    assert.equal(result.retainedCommentsNote, 'Komentarze zostawione w miejscu usuniętego tekstu: 1 (akapit 2).');
     const parts = await workingParts(hub, docId);
     assertCommentIntact(parts, `[${engine}] deleted paragraph`);
     assert.equal(commentRangeText(parts.document, '16'), '');
@@ -417,6 +424,7 @@ for (const engine of ENGINES) {
       out.decisionMessage,
       `Przyjęto zmianę i zapisano decyzję w .session.json. Komentarz ${anna} zostawiono w akapicie 2.`,
     );
+    assert.equal(out.retainedCommentsNote, `Komentarz ${anna} zostawiono w akapicie 2.`);
     const parts = await workingParts(hub, docId);
     assertCommentIntact(parts, `[${engine}] del whole range`);
     assert.equal(commentRangeText(parts.document, '16'), '');
@@ -434,6 +442,7 @@ for (const engine of ENGINES) {
     const out = await hub.resolveChange(docId, change.changeId, 'reject');
     assert.equal(out.result.status, 'applied', out.result.reason);
     assert.equal(out.decisionMessage, `Odrzucono zmianę i zapisano decyzję w .session.json. Komentarz ${anna} zostawiono w akapicie 2.`);
+    assert.equal(out.retainedCommentsNote, `Komentarz ${anna} zostawiono w akapicie 2.`);
     const parts = await workingParts(hub, docId);
     assertCommentIntact(parts, `[${engine}] later-dated reference`);
     assert.equal(commentRangeText(parts.document, '16'), '');
@@ -447,6 +456,7 @@ for (const engine of ENGINES) {
     assert.equal(result.unresolved.length, 0, result.decisionMessage);
     // Rejecting a deletion keeps the text: no text was removed, so no D15 retained-comment warning.
     assert.doesNotMatch(result.decisionMessage, /Komentarze zostawione/);
+    assert.equal(result.retainedCommentsNote, undefined);
     const parts = await workingParts(hub, docId);
     assertCommentIntact(parts, `[${engine}] reject deleted paragraph`);
     assert.equal(commentRangeText(parts.document, '16'), 'Artykuł 5. Produkty i surowce');
@@ -502,6 +512,7 @@ for (const engine of ENGINES) {
       out.decisionMessage,
       'Odrzucono zmianę i zapisano decyzję w .session.json. Komentarze zostawione w miejscu usuniętego tekstu: 2 (akapit 2).',
     );
+    assert.equal(out.retainedCommentsNote, 'Komentarze zostawione w miejscu usuniętego tekstu: 2 (akapit 2).');
     const parts = await workingParts(hub, docId);
     for (const id of ['5', '6']) {
       assert.equal(commentRangeText(parts.document, id), '');

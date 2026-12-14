@@ -1834,6 +1834,8 @@ export class LexDocxHubService {
     result: ApplyResult;
     decision?: LawyerDecisionRecord;
     decisionMessage: string;
+    /** Additive: the part of decisionMessage about comments kept where the decided text was (same words); absent when none. */
+    retainedCommentsNote?: string;
     model: DocumentModel;
     snapshot: DocumentSnapshot;
     audit: LegalAuditReport;
@@ -1891,8 +1893,10 @@ export class LexDocxHubService {
       const rawDecisionMessage = decision
         ? [`${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę i zapisano decyzję w .session.json.`, retainedNote].filter(Boolean).join(' ')
         : [res.reason, place && !reasonNamesPlace ? `Miejsce zmiany ${place}.` : undefined].filter(Boolean).join(' ');
-      const decisionMessage = humanizeLawyerMessage(rawDecisionMessage, snapshot.anchors.map((anchor) => anchor.anchorId));
-      return { result: res, decision, decisionMessage, model, snapshot, audit };
+      const anchorIds = snapshot.anchors.map((anchor) => anchor.anchorId);
+      const decisionMessage = humanizeLawyerMessage(rawDecisionMessage, anchorIds);
+      const retainedCommentsNote = retainedNote ? humanizeLawyerMessage(retainedNote, anchorIds) : undefined;
+      return { result: res, decision, decisionMessage, ...(retainedCommentsNote ? { retainedCommentsNote } : {}), model, snapshot, audit };
     });
   }
 
@@ -2283,8 +2287,10 @@ export class LexDocxHubService {
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
-      const decisionMessage = humanizeLawyerMessage(rawDecisionMessage, snapshot.anchors.map((anchor) => anchor.anchorId));
-      return { count, listedCount, unresolved, decision, decisionMessage, model, snapshot, audit };
+      const anchorIds = snapshot.anchors.map((anchor) => anchor.anchorId);
+      const decisionMessage = humanizeLawyerMessage(rawDecisionMessage, anchorIds);
+      const retainedCommentsNote = retainedNote ? humanizeLawyerMessage(retainedNote, anchorIds) : undefined;
+      return { count, listedCount, unresolved, decision, decisionMessage, ...(retainedCommentsNote ? { retainedCommentsNote } : {}), model, snapshot, audit };
     });
   }
 

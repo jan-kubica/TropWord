@@ -75,11 +75,9 @@ export const ACCEPTED_MANY_MESSAGE = (count: number) =>
 
 /** R3h item 4: the document the window last showed (this tab only); a reload reopens it. */
 const WINDOW_DOC_KEY = 'lexdocx.window.docId';
-/** D15: the hub's sentence about a comment kept where the decided text was ("Komentarz … zostawiono w akapicie N."), after the window's own words. */
-export const withKeptCommentNote = (message: string, decisionMessage: string): string => {
-  const kept = /\bKomentarz(?:e zostawione| \S.*? zostawiono)\b.*$/s.exec(decisionMessage)?.[0];
-  return kept ? `${message} ${kept}` : message;
-};
+/** D15: the hub's sentence about a comment kept where the decided text was ("Komentarz … zostawiono w akapicie N."), after the window's own words. It comes from the reply's `retainedCommentsNote`, not from decisionMessage. */
+export const withKeptCommentNote = (message: string, retainedCommentsNote?: string): string =>
+  retainedCommentsNote ? `${message} ${retainedCommentsNote}` : message;
 
 const readWindowDoc = () => {
   try {
@@ -937,7 +935,7 @@ export default function App() {
       if (options?.silent) return { applied, message: out.decisionMessage };
       notify(
         out.result.status === 'applied'
-          ? approve ? out.decisionMessage : withKeptCommentNote('Przyjęto zmianę. Decyzja została zapisana w historii dokumentu.', out.decisionMessage)
+          ? approve ? out.decisionMessage : withKeptCommentNote('Przyjęto zmianę. Decyzja została zapisana w historii dokumentu.', out.retainedCommentsNote)
           : out.decisionMessage,
         out.result.status === 'applied' ? 'info' : 'error',
       );
@@ -961,7 +959,7 @@ export default function App() {
       reviewFlow.afterChangeDecision(changeId, out.result.status, beforeVisible, out.snapshot.trackedChanges, options);
       notify(
         out.result.status === 'applied'
-          ? withKeptCommentNote('Odrzucono zmianę. Decyzja została zapisana w historii dokumentu.', out.decisionMessage)
+          ? withKeptCommentNote('Odrzucono zmianę. Decyzja została zapisana w historii dokumentu.', out.retainedCommentsNote)
           : out.decisionMessage,
         out.result.status === 'applied' ? 'info' : 'error',
       );
