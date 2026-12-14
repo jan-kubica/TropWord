@@ -15,7 +15,7 @@ import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
 import type { DocumentSnapshot } from '../core/types';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { ENGINE_KINDS, type EngineKind } from '../core/engine-session';
+import { ENGINE_KINDS, type EngineKind } from '../../tests/helpers/engines';
 import { collectForeignElements, describeForeignInvariantViolation } from '../core/foreign-invariant';
 import type { ForeignChangeKey } from '../core/ooxml-engine';
 import { applyPolishTypographyToText } from '../core/legal-audit';
@@ -79,7 +79,7 @@ async function open(t: TestContext, engine: EngineKind, body: string) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-r5b-review-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'Przeglad.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, 'Mecenas Testowy', engine);
+  const hub = new LexDocxHubService(dir, 'Mecenas Testowy');
   const opened = await hub.openDocument('Przeglad.docx');
   return { hub, docId: opened.docId, dir };
 }
@@ -90,14 +90,6 @@ const inspect = async (hub: LexDocxHubService, docId: string) =>
   await hub.executeMcpTool('inspect_document', { docId }) as DocumentSnapshot;
 
 /** The text between the comment's range start and end in the saved working copy (all text, inserted included). */
-async function coveredText(dir: string): Promise<string> {
-  const zip = await JSZip.loadAsync(await fs.readFile(path.join(dir, 'Przeglad.asystent.docx')));
-  const xml = await zip.file('word/document.xml')!.async('string');
-  const start = xml.search(/<w:commentRangeStart\b[^>]*w:id="1"/);
-  const end = xml.search(/<w:commentRangeEnd\b[^>]*w:id="1"/);
-  assert.ok(start >= 0 && end > start, 'the range is still there');
-  return [...xml.slice(start, end).matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((match) => match[1]).join('');
-}
 
 const B1_CASES = {
   'covers the insertion': `<w:p>${START}${run('Umowa ')}${ins(2, 'w domu - 5 zł')}${END}${run(' koniec.')}</w:p>`,

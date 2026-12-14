@@ -14,7 +14,7 @@ import test, { type TestContext } from 'node:test';
 import JSZip from 'jszip';
 import { WebSocket } from 'ws';
 import { createServer } from '../../server';
-import { ENGINE_KINDS, type EngineKind } from '../core/engine-session';
+import { ENGINE_KINDS, type EngineKind } from '../../tests/helpers/engines';
 import { documentParagraphPlaces } from '../core/ooxml-structure';
 import { paraIdAt } from '../core/para-ids';
 import { decodeXmlBytes } from '../core/xml-text';

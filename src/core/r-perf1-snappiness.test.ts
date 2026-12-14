@@ -7,7 +7,6 @@ import JSZip from 'jszip';
 import { documentXml } from './folio-engine-session';
 import { LexDocxHubService } from '../hub/hub-service';
 import { createServer } from '../../server';
-import { pinnedEngine } from '../../tests/helpers/engine-pin';
 import type { ParagraphBlock } from './types';
 
 async function docxWith(text: string): Promise<Uint8Array> {
@@ -32,7 +31,7 @@ test('PERF1 documentXml decodes once per Uint8Array instance and never serves st
 test('PERF1 audit memo is reused only for identical (model, revision, flags, checks, orphan option)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lex-perf1-'));
   try {
-    const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski', pinnedEngine());
+    const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski');
     await hub.ensureSampleContracts();
     const opened = await hub.openDocument('Umowa_wspolpracy_IT_2026.docx', 'review');
     const { docId, model } = opened;

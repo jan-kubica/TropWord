@@ -109,7 +109,7 @@ async function openWorkspace(t: test.TestContext, bytes: Buffer, engine: 'folio'
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fileName = 'umowa-gdocs.docx';
   fs.writeFileSync(path.join(dir, fileName), bytes);
-  const hub = new LexDocxHubService(dir, LAWYER, engine);
+  const hub = new LexDocxHubService(dir, LAWYER);
   t.after(() => hub.close());
   const opened = await hub.openDocument(fileName, 'review');
   return { dir, fileName, hub, opened };

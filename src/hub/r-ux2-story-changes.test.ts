@@ -53,7 +53,7 @@ test('R-UX2 #5 [folio]: footnote, header and footer changes are actionable, incl
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-rux2-folio-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fileName = await writeStoryChangesFixture(dir, { includeForeignHeader: true });
-  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski', 'folio');
+  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski');
   t.after(() => hub.close());
 
   const opened = await hub.openDocument(fileName, 'review');
@@ -117,7 +117,7 @@ test('R-UX2 #5 [folio]: clean export (.final.docx) is NOT blocked by Assistant o
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-rux2-clean-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fileName = await writeStoryChangesFixture(dir, { includeForeignHeader: false });
-  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski', 'folio');
+  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski');
   t.after(() => hub.close());
 
   const opened = await hub.openDocument(fileName, 'review');
@@ -134,7 +134,7 @@ test('R-UX2 #5 [ooxml]: legacy ooxml engine keeps footnote/header/footer changes
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-rux2-ooxml-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fileName = await writeStoryChangesFixture(dir, { includeForeignHeader: true });
-  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski', 'ooxml');
+  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski');
   t.after(() => hub.close());
 
   const opened = await hub.openDocument(fileName, 'review');

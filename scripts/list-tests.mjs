@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * The one list of test files for `npm test`, `npm run test:ooxml` and every CI test job (.github/workflows/ci.yml).
+ * The one list of test files for `npm test` and every CI test job (.github/workflows/ci.yml).
  * A new `*.test.ts` file in one of TEST_GLOBS is picked up everywhere; there is no second copy of the globs.
  *
  * Files are split into two buckets for CI:
  *   - `soffice`: the file runs LibreOffice (directly or through tests/acceptance/soffice.ts), including the ones that
  *     only run it when installed. They run in the `test-soffice` job, the only one that installs libreoffice-writer,
  *     so an optional LibreOffice check is never skipped silently on CI.
- *   - `plain`: everything else (the sharded `test` / `test-ooxml` jobs, no LibreOffice).
+ *   - `plain`: everything else (the sharded `test` job, no LibreOffice).
  * The buckets are disjoint and together are exactly `all` (scripts/prebuilt.test.ts checks it).
  *
  * Usage: node scripts/list-tests.mjs [all|plain|soffice]   (prints one path per line)

@@ -1,7 +1,6 @@
 import type express from 'express';
 import type { LexDocxHubService } from '../../hub/hub-service';
 import type { BrowserSessions } from '../browser-sessions';
-import type { UiKind } from '../http-guards';
 
 /** Shared dependencies of the HTTP route registrars (`registerXRoutes(ctx)`). */
 export interface ServerRouteContext {
@@ -12,7 +11,6 @@ export interface ServerRouteContext {
   withStateStamp: <T extends object>(out: T) => T & { stateSeq?: number; hubEpoch?: string };
   defaultAuthor: string;
   sessionToken: string;
-  ui: UiKind;
   getPort: () => number;
   launchUrl: () => string;
   sessions: BrowserSessions;

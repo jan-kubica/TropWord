@@ -7,7 +7,6 @@ import JSZip from 'jszip';
 import { collectForeignElements, readForeignPackageParts } from '../core/foreign-invariant';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { testOnOoxml, pinnedEngine } from '../../tests/helpers/engine-pin';
 
 const ns =
   'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
@@ -24,7 +23,7 @@ async function openPackage(t: TestContext, body: string, extras: Record<string, 
   for (const [part, xml] of Object.entries(extras)) zip.file(part, xml);
   const bytes = await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' });
   fs.writeFileSync(path.join(dir, 'Umowa.docx'), bytes);
-  const hub = new LexDocxHubService(dir, lawyer, pinnedEngine());
+  const hub = new LexDocxHubService(dir, lawyer);
   return { dir, hub, opened: await hub.openDocument('Umowa.docx'), bytes };
 }
 
@@ -66,24 +65,6 @@ test('R2 redline export replaces every matching author attribute on a revision',
 const conflictingAuthors = /sprzeczne wartości w atrybutach autora/;
 const conflictingChange =
   '<w:ins w:id="11" w:author="Asystent" w15:author="Anna Nowak"><w:r><w:t>Wstawka</w:t></w:r></w:ins>';
-
-testOnOoxml('R2 a revision with conflicting author attributes has no author or available decision', async (t) => {
-  const { hub, opened, bytes } = await openPackage(t, `<w:p>${conflictingChange}</w:p>`);
-  const [change] = opened.snapshot.trackedChanges;
-  assert.ok(change);
-  assert.match(change.resolutionMessage ?? '', conflictingAuthors);
-  assert.equal(change.author, 'Nieznany');
-  const guarded = collectForeignElements(await readForeignPackageParts(bytes), new Set(['Asystent', lawyer]));
-  assert.ok(guarded.some((element) => element.outerXml === conflictingChange));
-  for (const action of ['accept', 'reject'] as const) {
-    const decision = await hub.resolveChange(opened.docId, change.changeId, action);
-    assert.equal(decision.result.status, 'rejected');
-    assert.match(decision.result.reason ?? '', conflictingAuthors);
-  }
-  const { workingPath, originalPath } = opened.model;
-  const currentPath = fs.existsSync(workingPath) ? workingPath : originalPath;
-  assert.ok((await readPart(currentPath, 'word/document.xml')).includes(conflictingChange));
-});
 
 test('R2 both client exports report conflicting authorship before writing a file', async (t) => {
   const { dir, hub, opened } = await openPackage(t, `<w:p>${conflictingChange}</w:p>`);

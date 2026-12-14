@@ -12,8 +12,7 @@ const FLAGGED = 'Odszkodowanie przysługuje na zasadach art. 471 k.c.';
 const PLAIN = 'Strony mogą zmienić umowę wyłącznie na piśmie.';
 
 for (const engine of ENGINES) {
-  const knownGap = engine === 'ooxml' ? 'old engine fails T-17 (A16); first failing assertion: both proposals are listed after the restart' : false;
-  test(`[${engine}] T-17 a flag stays with its change after a restart and a renumbering`, { todo: knownGap }, async (t) => {
+  test(`[${engine}] T-17 a flag stays with its change after a restart and a renumbering`, async (t) => {
     const c = await openCase(engine, 'umowa-lo');
     t.after(c.cleanup);
     const flagged = await call(c, 'propose_insert_paragraph', { afterAnchorId: 'p_005', text: FLAGGED, reason: 'Podstawa odpowiedzialności.' });

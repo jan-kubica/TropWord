@@ -1740,47 +1740,6 @@ export async function parseDocxBuffer(
   return model;
 }
 
-export interface StoryPartSnapshot {
-  file: string;
-  xml: string;
-  dirty: boolean;
-  bodyAnchors?: string[];
-}
-
-export function snapshotStoryParts(model: DocumentModel): StoryPartSnapshot[] {
-  return [...(storyPartsByDocument.get(model) ?? [])].map(([file, part]) => ({
-    file,
-    xml: part.xml,
-    dirty: part.dirty,
-    bodyAnchors: part.bodyAnchors ? [...part.bodyAnchors] : undefined,
-  }));
-}
-
-export function restoreStoryParts(model: DocumentModel, snapshot: readonly StoryPartSnapshot[]): void {
-  const parts = new Map<string, StoryPart>();
-  for (const item of snapshot) {
-    parts.set(item.file, {
-      xml: item.xml,
-      dirty: item.dirty,
-      bodyAnchors: item.bodyAnchors ? [...item.bodyAnchors] : undefined,
-    });
-  }
-  storyPartsByDocument.set(model, parts);
-}
-
-export function rebaseStoryParts(model: DocumentModel, checkpoint: DocumentModel): void {
-  const parts = storyPartsByDocument.get(checkpoint);
-  if (!parts) return;
-  const body = parts.get(bodyPartName);
-  if (body) body.bodyAnchors = model.blocks.map((block) => block.kind === 'paragraph' ? block.anchorId : block.tableId);
-  storyPartsByDocument.set(model, parts);
-  const passive = passiveWordParts.get(checkpoint);
-  if (passive) passiveWordParts.set(model, passive);
-  const packageParts = packageExportParts.get(checkpoint);
-  if (packageParts) packageExportParts.set(model, packageParts);
-}
-
-
 function findFirstParaText(blocks: DocumentBlock[], anchorId: string): string {
   for (const b of blocks) {
     if (b.kind === 'paragraph' && b.anchorId === anchorId) {
@@ -2454,12 +2413,8 @@ export function getClientExportBlockerLists(model: DocumentModel, lawyerAuthor?:
   }, lawyerAuthor);
 }
 
-export function getClientExportBlockers(model: DocumentModel, lawyerAuthor?: string): string[] {
-  return getClientExportBlockerLists(model, lawyerAuthor).redline;
-}
-
 /**
- * Old-engine export: serialise the working copy, then hand the bytes to the export layer.
+ * Serialise the model's working copy, then hand the bytes to the export layer.
  */
 export async function exportDocxForClient(
   model: DocumentModel,

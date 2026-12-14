@@ -94,9 +94,6 @@ export interface BootstrapInfo {
   authorConfigured?: boolean;
   workspaceDir: string;
   hubPort?: number;
-  /** R3: which window to show (`LEXDOCX_UI`); absent from older hubs = sheet. */
-  ui?: 'sheet' | 'folio';
-  engine?: 'ooxml' | 'folio';
 }
 
 export interface HubWsEvent extends StateStamp {
@@ -531,22 +528,6 @@ class HubApiClient {
       const data = await res.json().catch(() => ({}));
       throw new Error(hubErrorText(data.error) || 'Błąd zmiany trybu pracy.');
     }
-  }
-
-  async applyManualEdit(
-    docId: string,
-    anchorId: string,
-    newText: string
-  ): Promise<{ result: ApplyResult; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport } & StateStamp> {
-    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/manual-edit`, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json' }),
-      credentials: 'same-origin',
-      body: JSON.stringify({ anchorId, newText }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się zapisać edycji ręcznej.');
-    return data;
   }
 
   async resolveChange(

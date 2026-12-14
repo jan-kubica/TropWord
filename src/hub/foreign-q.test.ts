@@ -6,14 +6,11 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { DocumentSheet } from '../components/DocumentSheet';
 import { ExportClientModal } from '../components/ExportClientModal';
-import { InspectorPanel } from '../components/InspectorPanel';
 import { collectForeignElements, readForeignPackageParts } from '../core/foreign-invariant';
-import type { DocumentModel, TrackedChangeSummary } from '../core/types';
+import type { TrackedChangeSummary } from '../core/types';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { testOnOoxml, pinnedEngine } from '../../tests/helpers/engine-pin';
 
 const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 const lawyer = 'r.pr. Jan Kowalski';
@@ -27,7 +24,7 @@ async function openPackage(t: TestContext, body: string, extras: Record<string, 
   for (const [part, xml] of Object.entries(extras)) zip.file(part, xml);
   const bytes = await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' });
   fs.writeFileSync(path.join(dir, 'Umowa.docx'), bytes);
-  const hub = new LexDocxHubService(dir, defaultAuthor, pinnedEngine());
+  const hub = new LexDocxHubService(dir, defaultAuthor);
   return { hub, opened: await hub.openDocument('Umowa.docx'), bytes };
 }
 
@@ -80,69 +77,17 @@ test('Q1 clean export accepts the lawyer’s own table property exception', asyn
   assert.doesNotMatch(await documentXml(out.outputPath), /w:tblPrExChange/);
 });
 
-function sheetHtml(model: DocumentModel, activeChangeId: string): string {
-  return renderToStaticMarkup(createElement(DocumentSheet, {
-    model,
-    lawyerAuthor: lawyer,
-    highlightedAnchorId: null,
-    activeChangeId,
-    onSelectChange: () => undefined,
-    onAcceptChange: () => undefined,
-    onRejectChange: () => undefined,
-    onManualEdit: async () => false,
-    onInsertClause: async () => undefined,
-    onReplyComment: async () => undefined,
-    onAddComment: async () => undefined,
-    onResolveComment: async () => undefined,
-    onApplyTypography: async () => undefined,
-  }));
-}
-
 test('Q2 the inline review bar lets an explicitly recorded author named Nieznany be resolved', async (t) => {
   const body = '<w:p><w:ins w:id="41" w:author="Nieznany"><w:r><w:t>Postanowienie</w:t></w:r></w:ins></w:p>';
   const { hub, opened } = await openPackage(t, body);
-  const html = sheetHtml(opened.model, 'chg_41');
-  assert.match(html, />Przyjmij</);
-  assert.match(html, />Odrzuć</);
-  assert.doesNotMatch(html, /nie ma zapisanego autora/);
   const accepted = await hub.resolveChange(opened.docId, 'chg_41', 'accept');
   assert.equal(accepted.result.status, 'applied', accepted.result.reason);
-});
-
-testOnOoxml('Q2 an inserted content control with no recorded author offers no decision', async (t) => {
-  const start = '<w:customXmlInsRangeStart w:id="5"/>';
-  const end = '<w:customXmlInsRangeEnd w:id="5"/>';
-  const control = '<w:sdt><w:sdtContent><w:p><w:r><w:t>Kontrolka</w:t></w:r></w:p></w:sdtContent></w:sdt>';
-  const { hub, opened } = await openPackage(t, start + control + end);
-  const [change] = opened.snapshot.trackedChanges;
-  assert.ok(change);
-  assert.match(change.resolutionMessage ?? '', /nie ma zapisanego autora/);
-  const html = modalHtml(opened.snapshot.trackedChanges);
-  assert.doesNotMatch(html, />Przyjmij<|>Odrzuć</);
-  const rejected = await hub.resolveChange(opened.docId, change.changeId, 'accept');
-  assert.equal(rejected.result.status, 'rejected');
-  assert.equal(rejected.result.reason, change.resolutionMessage);
 });
 
 test('Q2 whitespace in a revision author is displayed as Nieznany', async (t) => {
   const body = '<w:p><w:ins w:id="42" w:author="   "><w:r><w:t>Postanowienie</w:t></w:r></w:ins></w:p>';
   const { opened } = await openPackage(t, body);
   assert.equal(opened.snapshot.trackedChanges[0]?.author, 'Nieznany');
-  assert.match(sheetHtml(opened.model, 'chg_42'), /nie ma zapisanego autora/);
-});
-
-testOnOoxml('Q2 authorless insertion is listed separately from a deletion by a named author', async (t) => {
-  const deletion = '<w:del w:id="43" w:author="Nieznany" w:date="2026-01-02T10:00:00Z"><w:r><w:delText>Stare</w:delText></w:r></w:del>';
-  const insertion = '<w:ins w:id="44" w:date="2026-01-02T10:00:00Z"><w:r><w:t>Nowe</w:t></w:r></w:ins>';
-  const { hub, opened } = await openPackage(t, `<w:p>${deletion}${insertion}</w:p>`);
-  const [named, authorless] = opened.snapshot.trackedChanges;
-  assert.equal(named?.changeId, 'chg_43');
-  assert.equal(named.resolutionMessage, undefined);
-  assert.equal(authorless?.changeId, 'chg_44');
-  assert.match(authorless.resolutionMessage ?? '', /nie ma zapisanego autora/);
-  const accepted = await hub.resolveChange(opened.docId, named.changeId, 'accept');
-  assert.equal(accepted.result.status, 'applied', accepted.result.reason);
-  assert.ok((await documentXml(opened.model.workingPath)).includes(insertion));
 });
 
 test('Q3 clean export accepts the lawyer’s deletion nested in the assistant’s insertion', async (t) => {
@@ -155,60 +100,6 @@ test('Q3 clean export accepts the lawyer’s deletion nested in the assistant’
   const xml = await documentXml(out.outputPath);
   assert.match(xml, /Tekst/);
   assert.doesNotMatch(xml, /Skreślenie|<w:(?:del|ins)\b/);
-});
-
-testOnOoxml('Q3 the inspector explains why a nested assistant change cannot be decided directly', async (t) => {
-  const body =
-    `<w:p><w:ins w:id="1" w:author="${anna}"><w:r><w:t>Tekst</w:t></w:r>` +
-    `<w:del w:id="2" w:author="Asystent"><w:r><w:delText>Skreślenie</w:delText></w:r></w:del></w:ins></w:p>`;
-  const { hub, opened } = await openPackage(t, body);
-  const nested = opened.snapshot.trackedChanges.find(({ author }) => author === 'Asystent');
-  assert.ok(nested);
-  const html = renderToStaticMarkup(createElement(InspectorPanel, {
-    trackedChanges: opened.snapshot.trackedChanges,
-    comments: [],
-    audit: null,
-    activeTab: 'changes',
-    activeChangeId: nested.changeId,
-    isAuditing: false,
-    onChangeTab: () => undefined,
-    onJumpToAnchor: () => undefined,
-    onAcceptChange: () => undefined,
-    onRejectChange: () => undefined,
-    onAcceptAllAi: () => undefined,
-    onRunAudit: () => undefined,
-    onResolveComment: () => undefined,
-  }));
-  assert.match(html, /zagnieżdżona w innej zmianie/);
-  assert.doesNotMatch(html, />Przyjmij<|>Odrzuć</);
-  const rejected = await hub.resolveChange(opened.docId, nested.changeId, 'accept');
-  assert.equal(rejected.result.status, 'rejected');
-  assert.equal(rejected.result.reason, nested.resolutionMessage);
-});
-
-testOnOoxml('Q4 promoting two nested revisions without Word IDs keeps two independent changes', async (t) => {
-  const first = `<w:del w:author="${anna}"><w:r><w:delText>Pierwsze</w:delText></w:r></w:del>`;
-  const second = `<w:del w:author="${anna}"><w:r><w:delText>Drugie</w:delText></w:r></w:del>`;
-  const body = `<w:p><w:ins w:id="1" w:author="Asystent">${first}</w:ins><w:r><w:t> i </w:t></w:r><w:ins w:id="2" w:author="Asystent">${second}</w:ins></w:p>`;
-  const { hub, opened } = await openPackage(t, body);
-  for (const id of ['chg_1', 'chg_2']) {
-    const { result } = await hub.resolveChange(opened.docId, id, 'accept');
-    assert.equal(result.status, 'applied', result.reason);
-  }
-  const { model, snapshot } = await hub.openDocument('Umowa.docx');
-  const paragraph = model.blocks[0];
-  assert.ok(paragraph?.kind === 'paragraph');
-  const ids = paragraph.segments.map(({ id }) => id);
-  assert.equal(new Set(ids).size, ids.length);
-  const changes = snapshot.trackedChanges.filter(({ author }) => author === anna);
-  assert.deepEqual(changes.map(({ oldText }) => oldText), ['Pierwsze', 'Drugie']);
-  const html = modalHtml(snapshot.trackedChanges);
-  assert.match(html, /nie ma identyfikatora/);
-  assert.doesNotMatch(html, />Przyjmij<|>Odrzuć</);
-  assert.doesNotMatch(sheetHtml(model, changes[0].changeId), />Przyjmij<|>Odrzuć</);
-  const xml = await documentXml(model.workingPath);
-  assert.ok(xml.includes(first));
-  assert.ok(xml.includes(second));
 });
 
 test('Q5 the configured lawyer name is trimmed before the redline author collision check', async (t) => {
@@ -315,19 +206,6 @@ test('Q9 the export test distinguishes a disabled attribute from a Tailwind clas
   assert.doesNotMatch(source, /<button\[\^>\]\*type="submit"\[\^>\]\*disabled\[\^>\]\*>/);
 });
 
-testOnOoxml('Q10 the configured name Nieznany leaves authorless revisions protected', async (t) => {
-  const authorless = '<w:ins w:id="7" w:rsidR="00AA11BB"><w:r><w:t>Niezmienione</w:t></w:r></w:ins>';
-  const { hub, opened, bytes } = await openPackage(t, `<w:p>${authorless}</w:p>`, {}, 'Nieznany');
-  const { result } = await hub.applyManualEdit(opened.docId, 'p_001', 'Zmienione');
-  assert.equal(result.status, 'rejected');
-  assert.match(result.reason ?? '', /bez zapisanego autora/);
-  const parts = await readForeignPackageParts(bytes);
-  const foreign = collectForeignElements(parts, new Set(['Asystent', 'Nieznany']));
-  assert.ok(foreign.some(({ outerXml }) => outerXml === authorless));
-  const output = await hub.exportForClient(opened.docId, 'redline');
-  assert.ok((await documentXml(output.outputPath)).includes(authorless));
-});
-
 test('Q10 an authorless revision does not reserve the client export name Nieznany', async (t) => {
   const authorless = '<w:ins w:id="7"><w:r><w:t>Niezmienione</w:t></w:r></w:ins>';
   const assistant = '<w:ins w:id="8" w:author="Asystent"><w:r><w:t>Dodane</w:t></w:r></w:ins>';
@@ -338,13 +216,3 @@ test('Q10 an authorless revision does not reserve the client export name Nieznan
   assert.match(xml, /w:author="Nieznany"/);
 });
 
-testOnOoxml('Q11 nested revisions at the same offset in separate wrappers stay visible before clean export', async (t) => {
-  const wrapper = (id: number, innerAuthor: string) =>
-    `<w:ins w:id="${id}" w:author="Asystent"><w:del w:author="${innerAuthor}"><w:r><w:delText>Skreślenie</w:delText></w:r></w:del></w:ins>`;
-  const { hub, opened } = await openPackage(t, `<w:p>${wrapper(1, lawyer)}${wrapper(2, anna)}</w:p>`);
-  const changes = opened.snapshot.trackedChanges;
-  assert.ok(changes.some(({ author }) => author === lawyer));
-  assert.ok(changes.some(({ author }) => author === anna));
-  assert.equal(submitButtonDisabled(modalHtml(changes)), true);
-  await assert.rejects(() => hub.exportForClient(opened.docId, 'clean'), /zmiany innych autorów/);
-});

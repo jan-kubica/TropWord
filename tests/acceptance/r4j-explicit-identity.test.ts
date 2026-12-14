@@ -52,18 +52,12 @@ async function swapWithoutParaIds(c: Case, editFirst: boolean): Promise<Save> {
   return c.hub.editorSave(c.docId, docRevision, await zip.generateAsync({ type: 'uint8array' })) as Promise<Save>;
 }
 
-const NEEDS_FOLIO = /silnik\w* folio/;
-
 for (const engine of ENGINES) {
   test(`[${engine}] R4j an internal mark: swapped numbers without paraIds and an edit of the marked comment never send the edited comment`, async (t) => {
     const c = await openCase(engine, 'umowa-lo');
     t.after(c.cleanup);
     const firstAnchor = await twoIdentical(c, 'lawyer');
     const marked = (await threadsOf(c)).find((thread) => thread.anchorId === firstAnchor)!;
-    if (engine === 'ooxml') {
-      await assert.rejects(() => c.hub.setCommentInternal(c.docId, keyOf(marked), true), NEEDS_FOLIO);
-      return;
-    }
     await c.hub.setCommentInternal(c.docId, keyOf(marked), true);
     const saved = await swapWithoutParaIds(c, true);
     if (saved.status === 'rejected') {
@@ -79,10 +73,6 @@ for (const engine of ENGINES) {
     const firstAnchor = await twoIdentical(c, 'assistant');
     const first = (await threadsOf(c)).find((thread) => thread.anchorId === firstAnchor)!;
     const options = { includeAssistantCommentIds: [keyOf(first)], includeAssistantCommentFingerprints: { [keyOf(first)]: first.fingerprint ?? 'x' } } as never;
-    if (engine === 'ooxml') {
-      await assert.rejects(() => c.hub.exportForClient(c.docId, 'redline', NAME, options), NEEDS_FOLIO);
-      return;
-    }
     const saved = await swapWithoutParaIds(c, false);
     if (saved.status === 'rejected') {
       assert.match(saved.reason ?? '', /paraId/);
@@ -96,10 +86,6 @@ for (const engine of ENGINES) {
     t.after(c.cleanup);
     const firstAnchor = await twoIdentical(c, 'lawyer');
     const marked = (await threadsOf(c)).find((thread) => thread.anchorId === firstAnchor)!;
-    if (engine === 'ooxml') {
-      await assert.rejects(() => c.hub.setCommentInternal(c.docId, keyOf(marked), true), NEEDS_FOLIO);
-      return;
-    }
     await c.hub.setCommentInternal(c.docId, keyOf(marked), true);
     const { bytes, docRevision } = await c.hub.getWorkingCopy(c.docId);
     const zip = await JSZip.loadAsync(bytes);

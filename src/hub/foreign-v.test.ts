@@ -12,7 +12,6 @@ import { remapAssistantAuthorInDocxZip, scanDocxZipForLeaks } from '../core/expo
 import { isChangeActionAvailable, type DocumentSnapshot, type ExportMode } from '../core/types';
 import { describeLeak, LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { testOnOoxml, pinnedEngine } from '../../tests/helpers/engine-pin';
 
 const ns =
   'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
@@ -29,7 +28,7 @@ async function openPackage(t: TestContext, body: string, extras: Record<string, 
   for (const [part, xml] of Object.entries(extras)) zip.file(part, xml);
   const bytes = await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' });
   fs.writeFileSync(path.join(dir, 'Umowa.docx'), bytes);
-  const hub = new LexDocxHubService(dir, lawyer, pinnedEngine());
+  const hub = new LexDocxHubService(dir, lawyer);
   return { dir, hub, opened: await hub.openDocument('Umowa.docx'), bytes };
 }
 
@@ -473,16 +472,6 @@ test('V11 a foreign revision inside a foreign w:tblGridChange offers no Przyjmij
     }
   }
   assert.deepEqual(failures, []);
-});
-
-testOnOoxml('V11 a foreign revision in a plain header paragraph is still resolvable', async (t) => {
-  const header = `<w:hdr ${ns}><w:p><w:ins w:id="12" w:author="${anna}" w:date="2026-01-02T10:00:00Z"><w:r><w:t>Nagłówek</w:t></w:r></w:ins></w:p></w:hdr>`;
-  const { hub, opened } = await openPackage(t, paragraph, { 'word/header1.xml': header });
-  const change = opened.snapshot.trackedChanges.find((item) => item.author === anna);
-  assert.ok(change);
-  assert.equal(isChangeActionAvailable(change, 'accept'), true);
-  const res = await hub.resolveChange(opened.docId, change.changeId, 'accept');
-  assert.equal(res.result.status, 'applied');
 });
 
 const relsNs = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"';

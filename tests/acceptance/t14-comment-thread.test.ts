@@ -32,8 +32,7 @@ function assertNativeReply(parts: Map<string, Uint8Array>, body: string): void {
 }
 
 for (const engine of ENGINES) {
-  const knownGap = engine === 'ooxml' ? 'old engine: a reply of a Word thread is read as a thread of its own and written with [reply: (A9)' : false;
-  test(`[${engine}] T-14 a Word thread is read as a thread and a reply to it is a native Word reply`, { todo: knownGap }, async (t) => {
+  test(`[${engine}] T-14 a Word thread is read as a thread and a reply to it is a native Word reply`, async (t) => {
     const c = await openCase(engine, 'recenzja-lo');
     t.after(c.cleanup);
     const threads = (await inspect(c)).comments as unknown as Thread[];

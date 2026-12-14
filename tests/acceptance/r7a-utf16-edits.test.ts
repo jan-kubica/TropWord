@@ -28,7 +28,7 @@ async function inUtf16(bytes: Uint8Array, only: RegExp = /^word\/[^/]+\.xml$/): 
 }
 
 for (const engine of ENGINES) {
-  test(`[${engine}] R7a-B2 three comments of the lawyer added one after another in a file whose comments part is UTF-16 are all in the working copy, also after a restart`, { skip: engine === 'ooxml' && 'the old engine refuses to touch a UTF-16 comments part' }, async (t) => {
+  test(`[${engine}] R7a-B2 three comments of the lawyer added one after another in a file whose comments part is UTF-16 are all in the working copy, also after a restart`, async (t) => {
     const { bytes, names } = await inUtf16(word('komentarz-poi'), /^word\/comments[^/]*\.xml$/);
     assert.ok(names.includes('word/comments.xml'));
     const c = await openCase(engine, 'komentarz-poi', LAWYER, bytes);
@@ -52,8 +52,7 @@ for (const engine of ENGINES) {
     for (const body of [...bodies, 'Czwarta uwaga.']) assert.ok(text.includes(body), `after the restart: "${body}" is in the working copy`);
   });
 
-  // The old engine does not read a word/document.xml in UTF-16 at all (it says so: "brak elementu <w:body>"); that is a refusal, not a loss.
-  test(`[${engine}] R7a-B2 three edits one after another in a file whose document part is UTF-16 are all in the working copy, also after a restart`, { skip: engine === 'ooxml' && 'the old engine refuses a UTF-16 document part' }, async (t) => {
+  test(`[${engine}] R7a-B2 three edits one after another in a file whose document part is UTF-16 are all in the working copy, also after a restart`, async (t) => {
     const { bytes } = await inUtf16(fixtureBytes('umowa-lo'));
     const c = await openCase(engine, 'umowa-lo', LAWYER, bytes);
     t.after(c.cleanup);

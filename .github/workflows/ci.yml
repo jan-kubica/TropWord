@@ -5,8 +5,8 @@ name: CI
 #
 # Test files come from ONE list: scripts/list-tests.mjs (run by scripts/run-tests.mjs, also behind `npm test`).
 # It splits them into two disjoint buckets that together are every test file (checked by scripts/prebuilt.test.ts):
-#   - plain:   the sharded `test` and `test-ooxml` jobs (no LibreOffice installed);
-#   - soffice: files that run LibreOffice (`test-soffice`, both engines, the only job installing libreoffice-writer).
+#   - plain:   the sharded `test` job (no LibreOffice installed);
+#   - soffice: files that run LibreOffice (`test-soffice`, the only job installing libreoffice-writer).
 on:
   push:
     branches: [main]
@@ -38,8 +38,7 @@ jobs:
       - run: npm run build
       - run: npm run test:fuzz
 
-  # R5: folio is the default engine and window. Every test file except the LibreOffice ones, in 4 parallel shards
-  # (acceptance tests and random tests run on both engines: LEXDOCX_ACCEPTANCE_ENGINES defaults to ooxml,folio).
+  # Every test file except the LibreOffice ones, in 4 parallel shards (folio is the only engine).
   test:
     name: Test (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
@@ -64,53 +63,12 @@ jobs:
       - name: Run test shard ${{ matrix.shard }}/4
         run: node scripts/run-tests.mjs --bucket plain --shard ${{ matrix.shard }}/4
 
-  # R5: the legacy ooxml engine stays behind the flag until R8 and keeps its whole suite (minus the LibreOffice files,
-  # which run in test-soffice) in 2 parallel shards.
-  test-ooxml:
-    name: Test ooxml (${{ matrix.shard }}/2)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    env:
-      LEXDOCX_ENGINE: ooxml
-      LEXDOCX_UI: sheet
-      LEXDOCX_ACCEPTANCE_ENGINES: ooxml
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - name: xmllint (tests validate XML)
-        run: |
-          if command -v xmllint >/dev/null; then xmllint --version 2>&1 | head -1; exit 0; fi
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/mssql-release.list
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::ForceIPv4=true update -q
-          sudo apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends libxml2-utils
-      - run: npm ci --no-audit --no-fund
-      - name: Run ooxml test shard ${{ matrix.shard }}/2
-        run: node scripts/run-tests.mjs --bucket plain --shard ${{ matrix.shard }}/2
-
-  # Test files that run LibreOffice (PDF conversion of exports, optional soffice checks), on both engines with the
-  # same environment as `test` (folio) and `test-ooxml` (ooxml, via package.json "test:ooxml"; keep that env in sync
-  # with the test-ooxml job). The only job that installs libreoffice-writer.
+  # Test files that run LibreOffice (PDF conversion of exports, optional soffice checks). The only job that installs
+  # libreoffice-writer.
   test-soffice:
-    name: Test LibreOffice (${{ matrix.engine }})
+    name: Test LibreOffice
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [folio, ooxml]
-        include:
-          # `npm test` (no engine variables, as in `test`) and `npm run test:ooxml` (the env of `test-ooxml`).
-          - engine: folio
-            script: test
-          - engine: ooxml
-            script: test:ooxml
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -124,8 +82,8 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends libreoffice-writer libxml2-utils
           soffice --version
       - run: npm ci --no-audit --no-fund
-      - name: Run LibreOffice tests (${{ matrix.engine }})
-        run: npm run ${{ matrix.script }} -- --bucket soffice
+      - name: Run LibreOffice tests
+        run: npm test -- --bucket soffice
 
   # Browser E2E suite (Chromium Playwright) in 2 parallel shards.
   # It builds dist/ itself (`npm run build` takes ~2 s on CI) instead of downloading it from lint-build-fuzz: a

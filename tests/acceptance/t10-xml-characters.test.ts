@@ -184,7 +184,7 @@ for (const engine of ENGINES) {
   });
 
   test(`[${engine}] PROP-09 an author name with an XML-illegal character is refused with one sentence, at start and at export`, async (t) => {
-    assert.throws(() => new LexDocxHubService(os.tmpdir(), 'r.pr. Jan\u000bKowalski', engine), /^Error: Nazwisko autora zawiera znak niedozwolony w XML \(U\+000B\)/);
+    assert.throws(() => new LexDocxHubService(os.tmpdir(), 'r.pr. Jan\u000bKowalski'), /^Error: Nazwisko autora zawiera znak niedozwolony w XML \(U\+000B\)/);
     const c = await openCase(engine, 'umowa-lo');
     t.after(c.cleanup);
     await assert.rejects(c.hub.exportForClient(c.docId, 'redline', 'Anna\u0001Nowak'), /^Error: Nazwisko autora zawiera znak niedozwolony w XML \(U\+0001\)/);

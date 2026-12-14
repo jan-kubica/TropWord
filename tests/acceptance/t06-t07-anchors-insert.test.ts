@@ -44,8 +44,7 @@ for (const engine of ENGINES) {
     });
   }
 
-  const insertGap = engine === 'ooxml' ? 'old engine fails T-07 (measured in R2): the paragraph inserted after a list item has no numbering' : false;
-  test(`[${engine}] T-07 a paragraph after a list item joins the list; Heading1 gets the template heading style`, { todo: insertGap }, async (t) => {
+  test(`[${engine}] T-07 a paragraph after a list item joins the list; Heading1 gets the template heading style`, async (t) => {
     const c = await openCase(engine, 'umowa-lo');
     t.after(c.cleanup);
     const { anchors } = await inspect(c);

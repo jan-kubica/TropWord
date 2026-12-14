@@ -42,7 +42,7 @@ test('R-WC2 window displays Polish warning banner on externally edited X.asysten
   fs.writeFileSync(path.join(workspace, 'recenzja-lo.docx'), origBytes);
 
   // Session 1: create X.asystent.docx + X.asystent.session.json with 3 Assistant changes (one carrying verifications).
-  const firstHub = new LexDocxHubService(workspace, 'r.pr. Jan Kowalski', 'folio');
+  const firstHub = new LexDocxHubService(workspace, 'r.pr. Jan Kowalski');
   const opened = await firstHub.openDocument('recenzja-lo.docx', 'review');
   const target = opened.snapshot.anchors.find((a) => !a.hasTrackedChanges && a.visibleText.trim().length > 10)!;
   const firstWord = target.visibleText.trim().split(/\s+/)[0];

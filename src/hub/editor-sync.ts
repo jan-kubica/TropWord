@@ -1,5 +1,5 @@
 /**
- * R3: the protocol between the hub and the editing window (LEXDOCX_UI=folio).
+ * R3: the protocol between the hub and the editing window.
  *
  * The hub is the single source of truth (docs/PLAN-folio.md §1). The window saves the lawyer's edits through
  * `POST /api/documents/:docId/editor-save` with the revision it edited; the hub checks the bytes with the guards
@@ -11,7 +11,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
-import type { EngineKind } from '../core/engine-session';
 import type { CommentThread, DocumentModel, DocumentSnapshot } from '../core/types';
 import { documentParagraphPlaces } from '../core/ooxml-structure';
 import { paraIdAt, w14Prefixes } from '../core/para-ids';
@@ -208,7 +207,7 @@ export function agentTargetAnchors(toolName: string, args: Record<string, unknow
  * - a comment reply lands in the parent thread: the paragraphs from its first to its last marker (commentRangeStart,
  *   commentRangeEnd, commentReference) and the thread's anchor; the `anchorId` a reply names is not used by it;
  * - an insert after a table (`tbl_N`) lands right before the body paragraph that follows the table, which folio uses as
- *   its insertion reference, so folio's target is that paragraph; the ooxml insert does not touch it (R3p B3b).
+ *   its insertion reference, so the target is that paragraph (R3p B3b).
  * `*` for an operation over the whole document; null for an operation that is not an agent's proposal.
  */
 export async function agentTargetParagraphs(
@@ -216,7 +215,6 @@ export async function agentTargetParagraphs(
   toolName: string,
   args: Record<string, unknown>,
   comments: readonly CommentThread[],
-  engine: EngineKind = 'folio',
 ): Promise<string[] | null> {
   const named = agentTargetAnchors(toolName, args);
   if (!named || named.includes('*')) return named;
@@ -246,9 +244,7 @@ export async function agentTargetParagraphs(
     return [...out];
   }
   if (toolName === 'propose_insert_paragraph' && /^tbl_\d+$/.test(named[0])) {
-    // R3p B3b: only folio anchors the insert to the paragraph after the table (it inserts before it). The ooxml insert
-    // leaves that paragraph's text and paraId as they are, so the caret there does not refuse it.
-    if (engine !== 'folio') return [...out];
+    // R3p B3b: folio anchors the insert to the paragraph after the table (it inserts before it).
     const table = named[0];
     const cell = places.find((place) => place.anchorId.startsWith(`${table}.`));
     const body = indexXmlElements(xml).find((e) => e.name === 'w:document')?.children.find((e) => e.name === 'w:body');

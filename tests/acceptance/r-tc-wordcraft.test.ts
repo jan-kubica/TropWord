@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import type { EngineKind } from '../../src/core/engine-session';
+import type { EngineKind } from '../helpers/engines';
 import { compareVersions } from '../../src/core/compare-versions';
 import { exportCleanDocxToPdf } from '../../src/core/export-pdf';
 import { extractPdfPages } from '../../src/core/pdf-text-extract';
@@ -75,7 +75,7 @@ async function openSynthetic(
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `lex-r-tc-${engine}-`));
   const fileName = `${name}.docx`;
   fs.writeFileSync(path.join(dir, fileName), bytes);
-  const hub = new LexDocxHubService(dir, author, engine);
+  const hub = new LexDocxHubService(dir, author);
   const opened = await hub.openDocument(fileName, mode);
   return {
     engine,
@@ -156,10 +156,10 @@ for (const engine of ENGINES) {
 }
 
 test(
-  '[ooxml] TC-01: saving draft copy with expanded <w:trackRevisions></w:trackRevisions> keeps word/settings.xml well-formed',
+  '[folio] TC-01: saving draft copy with expanded <w:trackRevisions></w:trackRevisions> keeps word/settings.xml well-formed',
   async (t) => {
     const { a } = await buildTc01Fixtures();
-    const c = await openSynthetic('ooxml', 'tc01-draft', a, LAWYER, 'draft');
+    const c = await openSynthetic('folio', 'tc01-draft', a, LAWYER, 'draft');
     t.after(c.cleanup);
 
     const snap = await inspect(c);
@@ -175,7 +175,7 @@ test(
 
     const workingBytes = fs.readFileSync(c.workingPath);
     const findings = await checkPackage(workingBytes);
-    assert.equal(findings.length, 0, `ooxml draft save checkPackage findings:\n${describeFindings(findings)}`);
+    assert.equal(findings.length, 0, `folio draft save checkPackage findings:\n${describeFindings(findings)}`);
   },
 );
 
@@ -642,15 +642,6 @@ for (const engine of ENGINES) {
     const snap = await inspect(c);
     assert.equal(snap.comments.length, 2, `${engine}: inspect_document must list both lawyer comments in header/footnote`);
 
-    if (engine === 'ooxml') {
-      await assert.rejects(
-        () => c.hub.setCommentInternal(c.docId, snap.comments[0]!.id, true),
-        /folio/i,
-        'ooxml engine must clearly refuse setCommentInternal (folio-only feature)',
-      );
-      return;
-    }
-
     for (const comment of snap.comments) {
       await c.hub.setCommentInternal(c.docId, comment.id, true);
     }
@@ -724,7 +715,7 @@ for (const engine of ENGINES) {
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     fs.writeFileSync(path.join(dir, 'tc12-stress.docx'), bytes);
 
-    const hub = new LexDocxHubService(dir, LAWYER, engine);
+    const hub = new LexDocxHubService(dir, LAWYER);
     const opened = await hub.openDocument('tc12-stress.docx', 'review');
 
     const snap = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as {
@@ -753,7 +744,7 @@ for (const engine of ENGINES) {
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     fs.writeFileSync(path.join(dir, 'tc12-perf.docx'), bytes);
 
-    const hub = new LexDocxHubService(dir, LAWYER, engine);
+    const hub = new LexDocxHubService(dir, LAWYER);
     const t0 = performance.now();
     const opened = await hub.openDocument('tc12-perf.docx', 'review');
     const tOpen = performance.now();
@@ -816,7 +807,7 @@ for (const engine of ENGINES) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), `lex-r-tc13-dup-${engine}-`));
       t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
       fs.writeFileSync(path.join(dir, 'tc13-dup.docx'), commentDup);
-      const hub = new LexDocxHubService(dir, LAWYER, engine);
+      const hub = new LexDocxHubService(dir, LAWYER);
       let opened: Awaited<ReturnType<typeof hub.openDocument>> | null = null;
       try {
         opened = await hub.openDocument('tc13-dup.docx', 'review');

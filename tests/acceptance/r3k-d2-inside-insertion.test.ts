@@ -45,8 +45,7 @@ for (const engine of ENGINES) {
     const assistant = after.trackedChanges.filter((change) => change.author === 'Asystent') as Array<{ changeId: string; needsVerification?: boolean; newText: string }>;
     const lawyer = after.trackedChanges.filter((change) => change.author === LAWYER);
     assert.ok(lawyer.some((change) => change.newText.includes('bezpośrednio')), 'the typing is the lawyer\'s tracked insertion');
-    const ids = engine === 'ooxml' ? [] : before; // the old engine's changeId contains a hash of the text (see todo below)
-    for (const change of ids) assert.ok(assistant.some((now) => now.changeId === change.changeId), `${change.changeId} is still listed`);
+    for (const change of before) assert.ok(assistant.some((now) => now.changeId === change.changeId), `${change.changeId} is still listed`);
     assert.ok(assistant.length >= before.length);
     for (const part of assistant.filter((change) => /odpowiada|Zgodnie/.test(change.newText))) {
       assert.equal(part.needsVerification, true, `the flag covers the part "${part.newText}" (${part.changeId})`);

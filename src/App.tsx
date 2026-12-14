@@ -9,7 +9,6 @@ import type {
   ExportPdfOptions,
   ExternalChangeNotice,
   LegalAuditReport,
-  ParagraphStyle,
   RedlinePreviewData,
   SessionLogEntry,
   WorkMode,
@@ -29,7 +28,6 @@ import { createDocStateGate, type DocStateGate } from './api/doc-state-gate';
 import type { FolioDocumentViewHandle } from './components/FolioDocumentView';
 import type { RedlinePreviewHandle } from './components/RedlinePreviewView';
 
-// R3: the folio window is loaded lazily and the sheet bundle does not carry it. R5: folio is the default window (the hub says so in the boot reply); LEXDOCX_UI=sheet shows the old one.
 /** R3g: input refused in the old document while a switch was in progress (it is in no document). */
 export const SWITCH_DROPPED_MESSAGE = (count: number) =>
   `Nie przyjęto znaków wpisanych podczas przełączania dokumentu (liczba odrzuconych naciśnięć klawiszy, wpisanych tekstów, wklejeń lub upuszczeń: ${count}). Tych znaków nie ma w żadnym dokumencie; jeśli były potrzebne, otwórz poprzedni dokument i wpisz je ponownie.`;
@@ -98,7 +96,6 @@ const FolioDocumentView = lazy(() => import('./components/FolioDocumentView').th
 const RedlinePreviewView = lazy(() => import('./components/RedlinePreviewView').then((m) => ({ default: m.RedlinePreviewView })));
 import { TopBar, type FolioSyncBannerState } from './components/TopBar';
 import { collapseCompanionParagraphMarks } from './components/review-flow';
-const DocumentSheet = lazy(() => import('./components/DocumentSheet').then((m) => ({ default: m.DocumentSheet })));
 import { InspectorPanel } from './components/InspectorPanel';
 import { RedlinePreviewPanel } from './components/RedlinePreviewPanel';
 const ExportClientModal = lazy(() => import('./components/ExportClientModal').then((m) => ({ default: m.ExportClientModal })));
@@ -134,7 +131,8 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [connectionState, setConnectionState] = useState<HubConnectionState>('reconnecting');
-  const [ui, setUi] = useState<'sheet' | 'folio'>('sheet');
+  /** True once the hub has answered the boot request: the editing window is listening and the input guard below hands over to it. */
+  const [windowReady, setWindowReady] = useState(false);
   const folioRef = useRef<FolioDocumentViewHandle>(null);
   const redlinePreviewRef = useRef<RedlinePreviewHandle>(null);
   const redlineSeq = useRef(0);
@@ -177,7 +175,6 @@ export default function App() {
   const [filterFocusNonce, setFilterFocusNonce] = useState(0);
   const autoCollapsedSidebarForCommentsRef = useRef(false);
   const [inspectorTab, setInspectorTab] = useState<'changes' | 'audit'>('changes');
-  const [highlightedAnchorId, setHighlightedAnchorId] = useState<string | null>(null);
   const [activeChangeId, setActiveChangeId] = useState<string | null>(null);
   const [editorHasFocus, setEditorHasFocus] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -276,7 +273,7 @@ export default function App() {
   );
   // Warm the folio editor chunk while the lawyer is still looking at the file list / the first paint.
   useEffect(() => {
-    if (connectionState !== 'connected' || ui !== 'folio') return;
+    if (connectionState !== 'connected' || !windowReady) return;
     const warm = () => { void import('./components/FolioDocumentView'); };
     const w = window as Window & { requestIdleCallback?: (cb: () => void) => number; cancelIdleCallback?: (id: number) => void };
     if (typeof w.requestIdleCallback === 'function') {
@@ -285,7 +282,7 @@ export default function App() {
     }
     const id = window.setTimeout(warm, 200);
     return () => window.clearTimeout(id);
-  }, [connectionState, ui]);
+  }, [connectionState, windowReady]);
 
   // Notices live in an external store: notify() never re-renders App (only <NoticeHost/> subscribes).
   const notify = pushNotice;
@@ -330,7 +327,7 @@ export default function App() {
       return true;
     } catch (err) {
       const message = err instanceof Error ? hubErrorText(err.message) || err.message : '';
-      const hasWindowEdits = ui === 'folio' && (folioRef.current?.hasUnsavedWindowEdits() ?? false);
+      const hasWindowEdits = windowReady && (folioRef.current?.hasUnsavedWindowEdits() ?? false);
       setHubSessionLost({
         ...lost,
         reason: hubSessionReopenFailedMessage(lost.fileName, message, hasWindowEdits),
@@ -368,7 +365,7 @@ export default function App() {
         setAuthorConfigured(freshBoot.authorConfigured ?? Boolean(freshBoot.author?.trim()));
       }
     }
-    const view = ui === 'folio' ? folioRef.current : null;
+    const view = windowReady ? folioRef.current : null;
     const hasWindowEdits = view?.hasUnsavedWindowEdits() ?? false;
     const shown = model && model.docId === docId ? model : null;
     const plan = planSessionRecovery({
@@ -405,7 +402,7 @@ export default function App() {
 
   const handleReopenLostSession = async () => {
     if (!hubSessionLost || isReopeningSession) return;
-    const hasWindowEdits = (ui === 'folio' && folioRef.current?.hasUnsavedWindowEdits()) || false;
+    const hasWindowEdits = (windowReady && folioRef.current?.hasUnsavedWindowEdits()) || false;
     if (hasWindowEdits && !window.confirm(
       'Ponowne otwarcie wczyta dokument z sesji zapisanej przez Hub. Niezapisane poprawki z tego okna zostaną utracone. '
       + 'Jeśli chcesz je zachować, anuluj i najpierw pobierz swoją wersję z okna (.docx). Otworzyć dokument ponownie?',
@@ -414,7 +411,7 @@ export default function App() {
   };
 
   const handleDownloadWindowVersion = async () => {
-    const bytes = ui === 'folio' ? await folioRef.current?.exportCurrentBytes() : null;
+    const bytes = windowReady ? await folioRef.current?.exportCurrentBytes() : null;
     if (!bytes) {
       notify('Okno nie ma wersji do pobrania (dokument nie jest otwarty w edytorze).', 'error');
       return;
@@ -484,10 +481,9 @@ export default function App() {
         if (!active) return;
         setDefaultAuthor(boot.author || '');
         setAuthorConfigured(boot.authorConfigured ?? Boolean(boot.author?.trim()));
-        const nextUi = boot.ui === 'folio' ? 'folio' : 'sheet';
         // PR5: the Folio window never reads model.blocks/comments, so it asks for slim models before the first one.
-        hubClient.setSlimModel(nextUi === 'folio');
-        setUi(nextUi);
+        hubClient.setSlimModel(true);
+        setWindowReady(true);
         setWorkspaceDir(boot.workspaceDir);
 
         const [session, ws] = await Promise.all([
@@ -529,12 +525,6 @@ export default function App() {
       unsubscribeReconnect();
     };
   }, []);
-
-  // BEZ-09: this tab receives events of the document it shows only (the folio window subscribes itself, with flush).
-  const watchedDocId = model?.docId ?? null;
-  useEffect(() => {
-    if (ui === 'sheet') hubClient.watchDocument(watchedDocId);
-  }, [ui, watchedDocId]);
 
   // Close open modals on Escape + global Agent-First shortcuts (⌘K, ⌘⌥R, ⌘\, ⌘S, /)
   const saveWorkingCopyRef = useRef<() => void>(() => undefined);
@@ -595,7 +585,7 @@ export default function App() {
 
       // ⌘\ / Ctrl+\: Toggle Document Outline (Konspekt)
       if (mod && !e.altKey && (e.key === '\\' || e.code === 'Backslash')) {
-        if (!redlinePreview && ui === 'folio') {
+        if (!redlinePreview && windowReady) {
           e.preventDefault();
           setOutlineOpen((open) => !open);
         }
@@ -604,7 +594,7 @@ export default function App() {
 
       // ⌘⌥R / Ctrl+Alt+R: Toggle Formatting Toolbar (on macOS Option+R produces '®', so match e.code === 'KeyR' too)
       if (mod && e.altKey && (lower === 'r' || e.code === 'KeyR')) {
-        if (!redlinePreview && ui === 'folio') {
+        if (!redlinePreview && windowReady) {
           e.preventDefault();
           setFormattingOpen((open) => !open);
         }
@@ -634,7 +624,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [redlinePreview, isSaving, ui, showExportModal, showCompareModal, showMcpModal, showDocPicker, showNewDocModal, showCommandPalette]);
+  }, [redlinePreview, isSaving, windowReady, showExportModal, showCompareModal, showMcpModal, showDocPicker, showNewDocModal, showCommandPalette]);
 
   /**
    * R3f item B / R3g: a committed document switch (another document, an upload, a reset). From the commit until the
@@ -645,7 +635,7 @@ export default function App() {
    */
   const switchDocument = async <T,>(open: () => Promise<T>, apply: (out: T) => void) => {
     const seq = ++switchSeq.current;
-    const view = ui === 'folio' ? folioRef.current : null;
+    const view = windowReady ? folioRef.current : null;
     view?.freeze();
     let out: T;
     try {
@@ -683,7 +673,7 @@ export default function App() {
   });
 
   const handleJumpToAnchor = useStableHandler((anchorId: string, changeId?: string, options?: { silent?: boolean }) => {
-    if (ui === 'folio' && model) {
+    if (windowReady && model) {
       const targetChange = changeId ? snapshot?.trackedChanges.find((c) => c.changeId === changeId) : undefined;
       const targetRevisionIds = targetChange?.revisionIds;
       if (changeId) setActiveChangeId(changeId);
@@ -718,10 +708,6 @@ export default function App() {
       });
       return;
     }
-    setHighlightedAnchorId(null);
-    window.requestAnimationFrame(() => {
-      setHighlightedAnchorId(anchorId);
-    });
     if (changeId) {
       setActiveChangeId(changeId);
     }
@@ -749,7 +735,7 @@ export default function App() {
   });
 
   /** R3h item 2: an action that reads the hub's copy first saves the window's edits and waits for the hub. */
-  const flushWindow = async () => ui !== 'folio' || !folioRef.current || folioRef.current.leave();
+  const flushWindow = async () => !windowReady || !folioRef.current || folioRef.current.leave();
 
   // R3h item 4: the document the window shows is remembered for this tab (a reload reopens it).
   const currentDocId = model?.docId ?? null;
@@ -766,8 +752,8 @@ export default function App() {
 
   // R3h item 5: until the window's own choke point listens, the lawyer's input is counted here.
   useEffect(() => {
-    if (inputGuarded && ui === 'folio') return;
-    if (!loading && ui !== 'folio') return;
+    if (inputGuarded && windowReady) return;
+    if (!loading && !windowReady) return;
     let count = 0;
     let keyCounted = false;
     const onInput = (event: Event) => {
@@ -796,7 +782,7 @@ export default function App() {
       for (const type of types) document.removeEventListener(type, onInput, true);
       if (count > 0) setConnectingDropped((previous) => previous + count);
     };
-  }, [loading, ui, inputGuarded]);
+  }, [loading, windowReady, inputGuarded]);
 
   const handleSaveWorkingCopy = useStableHandler(async () => {
     if (!model) return;
@@ -824,61 +810,6 @@ export default function App() {
   });
   saveWorkingCopyRef.current = () => {
     void handleSaveWorkingCopy();
-  };
-
-  const handleManualEdit = useStableHandler(async (anchorId: string, newText: string) => {
-    if (!model) return false;
-    const out = await hubClient.applyManualEdit(model.docId, anchorId, newText);
-    applyDocState(out);
-    if (out.result.status === 'rejected') {
-      notify(out.result.reason || 'Nie udało się zapisać edycji ręcznej.', 'error');
-      return false;
-    }
-    notify(`Zapisano edycję ręczną w ${anchorId} i zaktualizowano kopię roboczą.`);
-    return true;
-  });
-
-  const handleInsertClause = async (
-    afterAnchorId: string,
-    text: string,
-    style: ParagraphStyle
-  ) => {
-    if (!model) return;
-    const { result } = await hubClient.applyLawyerProposal<{ status: string; reason?: string; anchorId?: string }>(
-      model.docId,
-      'propose_insert_paragraph',
-      {
-        afterAnchorId,
-        text,
-        style,
-        reason: 'Klauzula dodana bezpośrednio przez prawnika w edytorze.',
-      }
-    );
-    if (result.status === 'rejected') {
-      notify(result.reason || 'Nie udało się wstawić klauzuli.', 'error');
-    } else if (result.anchorId) {
-      handleJumpToAnchor(result.anchorId);
-      notify(`Dodano nową klauzulę (${result.anchorId}).`);
-    }
-  };
-
-  const handleAddComment = async (anchorId: string, quote: string, body: string) => {
-    if (!model) return;
-    const { result } = await hubClient.applyLawyerProposal<{ status: string; reason?: string }>(
-      model.docId,
-      'propose_comment',
-      {
-        anchorId,
-        quote,
-        body,
-        category: 'drafting',
-      }
-    );
-    if (result.status === 'rejected') {
-      notify(result.reason || 'Nie udało się dodać komentarza.', 'error');
-    } else {
-      notify(`Dodano komentarz w ${anchorId}.`);
-    }
   };
 
   const handleReplyComment = async (commentId: string, body: string): Promise<boolean> => {
@@ -1086,9 +1017,6 @@ export default function App() {
     );
     if (!matched) return;
     setActiveChangeId(matched.changeId);
-    if (matched.anchorId) {
-      setHighlightedAnchorId(matched.anchorId);
-    }
     if (sidebarOpenRef.current) {
       setInspectorTab('changes');
     }
@@ -1179,23 +1107,6 @@ export default function App() {
     }
   });
 
-  const handleApplyTypography = async (
-    scope: 'new_changes_only' | 'full_clean_no_track_changes'
-  ) => {
-    if (!model) return;
-    const { result } = await hubClient.callMcpTool<{
-      status: string;
-      reason?: string;
-      updatedSegments?: number;
-    }>('apply_typography', { docId: model.docId, scope });
-
-    if (result.status === 'rejected') {
-      notify(result.reason || 'Zablokowano operację typografii.', 'error');
-    } else {
-      notify(`Zastosowano polską typografię (zaktualizowano segmentów: ${result.updatedSegments ?? 0}).`);
-    }
-  };
-
   const handleExecuteMcpTool = async (tool: string, args: Record<string, unknown>) => {
     const { result } = await hubClient.callMcpTool(tool, args);
     const resObj = result as { status?: string; reason?: string; anchorId?: string } | null;
@@ -1215,7 +1126,7 @@ export default function App() {
    */
   const handleReloadFromDisk = async (confirm = false, windowEditsConfirmed = false) => {
     if (!model || isReloading) return;
-    const windowEdits = ui === 'folio' && !redlinePreview && (folioRef.current?.hasUnsavedWindowEdits() ?? false);
+    const windowEdits = windowReady && !redlinePreview && (folioRef.current?.hasUnsavedWindowEdits() ?? false);
     if (windowEdits && !windowEditsConfirmed) {
       if (!window.confirm(reloadFromDiskQuestion(true, null))) return;
       windowEditsConfirmed = true;
@@ -1272,7 +1183,7 @@ export default function App() {
   };
 
   const captureWindowBytes = async (): Promise<Uint8Array | undefined> => {
-    if (ui !== 'folio' || !folioRef.current) return undefined;
+    if (!windowReady || !folioRef.current) return undefined;
     try {
       const bytes = await folioRef.current.exportCurrentBytes();
       if (bytes && bytes.byteLength > 0) return bytes;
@@ -1346,7 +1257,7 @@ export default function App() {
 
   const handleOpenRedlinePreview = async (relativePath: string) => {
     const seq = ++redlineSeq.current;
-    const leavingEditor = !redlinePreview && ui === 'folio' ? folioRef.current : null;
+    const leavingEditor = !redlinePreview && windowReady ? folioRef.current : null;
     setIsOpeningRedline(true);
     leavingEditor?.freeze();
     try {
@@ -1429,7 +1340,7 @@ export default function App() {
         description: 'Narzędzia stylów, pogrubienia, list numerowanych i linijki',
         shortcut: '⌘⌥R',
         keywords: 'formatuj edycja pasek narzędzi styl pogrubienie',
-        disabled: isRedlinePreview || ui !== 'folio',
+        disabled: isRedlinePreview || !windowReady,
         active: formattingOpen,
         onSelect: () => setFormattingOpen((v) => !v),
       },
@@ -1439,7 +1350,7 @@ export default function App() {
         description: 'Lewy pasek nawigacji po nagłówkach umowy',
         shortcut: '⌘\\',
         keywords: 'konspekt spis treści nagłówki outline',
-        disabled: isRedlinePreview || ui !== 'folio',
+        disabled: isRedlinePreview || !windowReady,
         active: outlineOpen,
         onSelect: () => setOutlineOpen((v) => !v),
       },
@@ -1540,7 +1451,7 @@ export default function App() {
     ];
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formattingOpen, outlineOpen, isRedlinePreview, ui, isSaving, model?.mode, sidebarOpen, isDarkTheme, handleToggleTheme]);
+  }, [formattingOpen, outlineOpen, isRedlinePreview, windowReady, isSaving, model?.mode, sidebarOpen, isDarkTheme, handleToggleTheme]);
 
   // Cards name a paragraph by its real place in the body ("akapit 7"), not by the digits of its internal id.
   const anchorLabeler = useMemo(
@@ -1583,7 +1494,7 @@ export default function App() {
         fileName={redlinePreview ? redlinePreview.fileName : model.fileName}
         mode={model.mode}
         wsConnected={wsConnected}
-        folioSync={redlinePreview || ui !== 'folio' ? null : folioSync}
+        folioSync={redlinePreview || !windowReady ? null : folioSync}
         hubSessionLost={!redlinePreview && Boolean(hubSessionLost)}
         isSaving={isSaving}
         isComparing={isComparing}
@@ -1599,8 +1510,8 @@ export default function App() {
         isDarkTheme={isDarkTheme}
         onOpenDocPicker={handleOpenDocPicker}
         onChangeMode={handleChangeMode}
-        onToggleOutline={ui === 'folio' ? handleToggleOutline : undefined}
-        onToggleFormatting={ui === 'folio' ? handleToggleFormatting : undefined}
+        onToggleOutline={windowReady ? handleToggleOutline : undefined}
+        onToggleFormatting={windowReady ? handleToggleFormatting : undefined}
         onOpenMcpModal={handleOpenMcpModal}
         onOpenCompareModal={handleOpenCompareModalClick}
         onSaveWorkingCopy={handleSaveWorkingCopy}
@@ -1758,7 +1669,7 @@ export default function App() {
         <div role="alert" data-testid="hub-session-lost-banner" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-2.5 border-b bg-danger-soft text-danger border-danger-strong">
           <span className="min-w-0 flex-1">{hubSessionLost.reason}</span>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {ui === 'folio' && (
+            {windowReady && (
               <button
                 type="button"
                 onClick={() => void handleDownloadWindowVersion()}
@@ -1804,7 +1715,7 @@ export default function App() {
                 onNotice={notify}
               />
             </Suspense>
-          ) : ui === 'folio' ? (
+          ) : (
             <Suspense fallback={<div className="flex-1 p-6 text-label">Wczytywanie edytora…</div>}>
               <FolioDocumentView
                 key={`${model.docId}:${reloadNonce}`}
@@ -1825,24 +1736,6 @@ export default function App() {
                 outerAlertMessage={hubSessionLost ? hubSessionLost.reason : (externalChange?.message ?? null)}
                 sessionLost={Boolean(hubSessionLost)}
               />
-            </Suspense>
-          ) : (
-            <Suspense fallback={<div className="flex-1 p-6 text-label">Wczytywanie…</div>}>
-            <DocumentSheet
-              model={model}
-              lawyerAuthor={defaultAuthor || 'Prawnik'}
-              highlightedAnchorId={highlightedAnchorId}
-              activeChangeId={activeChangeId}
-              onSelectChange={setActiveChangeId}
-              onAcceptChange={handleAcceptChange}
-              onRejectChange={handleRejectChange}
-              onManualEdit={handleManualEdit}
-              onInsertClause={handleInsertClause}
-              onReplyComment={handleReplyComment}
-              onAddComment={handleAddComment}
-              onResolveComment={handleResolveComment}
-              onApplyTypography={handleApplyTypography}
-            />
             </Suspense>
           )}
 

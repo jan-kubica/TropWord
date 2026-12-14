@@ -7,10 +7,9 @@ import JSZip from 'jszip';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ExportClientModal } from '../components/ExportClientModal';
-import { isChangeActionAvailable, type DocumentSnapshot, type ExportMode } from '../core/types';
+import { type DocumentSnapshot, type ExportMode } from '../core/types';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { testOnOoxml, pinnedEngine } from '../../tests/helpers/engine-pin';
 
 const ns =
   'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
@@ -27,7 +26,7 @@ async function openPackage(t: TestContext, body: string, extras: Record<string, 
   for (const [part, xml] of Object.entries(extras)) zip.file(part, xml);
   const bytes = await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' });
   fs.writeFileSync(path.join(dir, 'Umowa.docx'), bytes);
-  const hub = new LexDocxHubService(dir, lawyer, pinnedEngine());
+  const hub = new LexDocxHubService(dir, lawyer);
   return { dir, hub, opened: await hub.openDocument('Umowa.docx'), bytes };
 }
 
@@ -52,39 +51,9 @@ function submitDisabled(snapshot: DocumentSnapshot, initialMode: ExportMode): bo
 }
 
 const piotr = 'Piotr Zieliński';
-const deletion = `<w:del w:id="12" w:author="${piotr}"><w:r><w:delText>Usunięte</w:delText></w:r></w:del>`;
 const mark = `<w:p><w:pPr><w:rPr><w:ins w:id="12" w:author="${piotr}"/></w:rPr></w:pPr><w:r><w:t>Nagłówek</w:t></w:r></w:p>`;
-const insertion = (author: string) => `<w:p><w:ins w:id="10" w:author="${author}">${deletion}</w:ins></w:p>`;
 const grid = `<w:tbl><w:tblGrid><w:tblGridChange w:id="10" w:author="${anna}"><w:tblGrid>${mark}</w:tblGrid></w:tblGridChange></w:tblGrid><w:tr><w:tc>${paragraph}</w:tc></w:tr></w:tbl>`;
 const header = (inner: string) => ({ 'word/header1.xml': `<w:hdr ${ns}>${inner}</w:hdr>` });
-
-testOnOoxml('W1 a header revision inside a protected change has no resolution actions and names both authors', async (t) => {
-  for (const [label, inner] of [['wstawienie', insertion(anna)], ['zmiana siatki tabeli', grid]]) {
-    await t.test(label, async (t) => {
-      const { hub, opened } = await openPackage(t, paragraph, header(inner));
-      const change = opened.snapshot.trackedChanges.find((item) => item.author === piotr);
-      assert.ok(change);
-      assert.equal(isChangeActionAvailable(change, 'accept'), false);
-      assert.equal(isChangeActionAvailable(change, 'reject'), false);
-      assert.match(change.resolutionMessage ?? '', new RegExp(`${label} autora ${anna} zawiera zmianę autora ${piotr}`));
-      const { result } = await hub.resolveChange(opened.docId, change.changeId, 'accept');
-      assert.equal(result.status, 'rejected');
-      assert.equal(result.reason, change.resolutionMessage);
-    });
-  }
-});
-
-testOnOoxml('W1 standalone header revisions and revisions inside the lawyer’s own insertion remain resolvable', async (t) => {
-  for (const inner of [mark, `<w:p>${deletion}</w:p>`, insertion(lawyer)]) {
-    const { hub, opened } = await openPackage(t, paragraph, header(inner));
-    const change = opened.snapshot.trackedChanges.find((item) => item.author === piotr);
-    assert.ok(change);
-    assert.equal(isChangeActionAvailable(change, 'accept'), true);
-    assert.equal(isChangeActionAvailable(change, 'reject'), true);
-    const { result } = await hub.resolveChange(opened.docId, change.changeId, 'accept');
-    assert.equal(result.status, 'applied', result.reason);
-  }
-});
 
 test('W2 nested revisions identify conflicting authorship on the outer property change', async (t) => {
   const conflicting = `w:author="${anna}" w15:author="${piotr}"`;

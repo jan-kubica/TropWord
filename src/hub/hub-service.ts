@@ -55,10 +55,9 @@ import {
   validateProposeComment,
   validateProposeEdit,
 } from '../core/anchor-validator';
-import { engineFromEnvironment, openEngineSession } from '../core/engine-registry';
 import { normalizeDuplicateRevisions } from '../core/noop-revisions';
 import { FOLIO_STORY_RESOLUTION_MESSAGE, FolioEngineSession } from '../core/folio-engine-session';
-import type { EngineKind, EngineOpenMeta, EngineSession, ForeignChangeKey, SessionMetadata, VerifiedBytes } from '../core/engine-session';
+import type { EngineOpenMeta, EngineSession, ForeignChangeKey, SessionMetadata, VerifiedBytes } from '../core/engine-session';
 import { exportBytesForClient, roundDateToMinuteIso } from '../core/export-layer';
 import { listFormattingRevisions } from '../core/format-revisions';
 import { commentIdentityRefusal, protectedCommentsRefusal } from './editor-comment-identity';
@@ -151,7 +150,6 @@ import {
   hiddenTextLogSentence,
   internalMarkLostMessage,
   modelTokens,
-  needsFolioMessage,
   threadChangedMessage,
   threadFingerprintsMissingMessage,
   validateExportOptions,
@@ -270,7 +268,6 @@ export class LexDocxHubService {
   /** QA R3 P1: docs edited by the lawyer while unconfigured (under placeholder "Prawnik"), so remembering the real name adopts that alias instead of treating it as a foreign author. */
   private readonly placeholderEditedDocs = new Set<string>();
   private readonly onRememberAuthor?: (author: string) => void;
-  readonly engine: EngineKind;
   private sessions = new Map<string, EngineSession>();
   /** EKS-08: the trial export behind the lists of blockers, kept for the revision it was made for. */
   private exportInfoCache = new WeakMap<
@@ -353,10 +350,8 @@ export class LexDocxHubService {
   constructor(
     workspaceDir: string,
     defaultAuthor = '',
-    engine: EngineKind = engineFromEnvironment(),
     options: { watchDebounceMs?: number; enableDiskWatch?: boolean; onRememberAuthor?: (author: string) => void } = {},
   ) {
-    this.engine = engine;
     this.onRememberAuthor = options.onRememberAuthor;
     const host = this.createHost();
     this.externalWatch = new ExternalWatch(host, options);
@@ -578,7 +573,7 @@ export class LexDocxHubService {
       buildSampleBipContractModel, buildSampleItContractModel, buildSampleNdaContractModel, generateSampleDocxBytes,
     } = await import('../core/sample-contracts');
     // Demo seeding builds models without a session; it reads their reasons the way a session would.
-    const { collectSessionMetadata } = await import('../core/ooxml-engine-session');
+    const { collectSessionMetadata } = await import('../core/session-metadata');
     const existing = fs
       .readdirSync(this.realWorkspaceDir)
       .filter((f) => f.toLowerCase().endsWith('.docx') && !isDerivedArtifactName(f));
@@ -870,7 +865,7 @@ export class LexDocxHubService {
 
   private async openSession(bytes: Uint8Array, meta: Partial<EngineOpenMeta> & Pick<EngineOpenMeta, 'docId' | 'fileName'>): Promise<EngineSession> {
     const prepared = await normalizeDuplicateRevisions(bytes);
-    return openEngineSession(this.engine, prepared, {
+    return FolioEngineSession.open(prepared, {
       originalPath: '',
       workingPath: '',
       sessionPath: '',
@@ -1405,7 +1400,7 @@ export class LexDocxHubService {
       collectForeignElements(left, own),
       collectForeignElements(right, own),
       resolved,
-      { dropComments, allowAddedCopies, canonical: this.engine === 'folio', edit },
+      { dropComments, allowAddedCopies, canonical: true, edit },
     );
   }
 
@@ -2478,7 +2473,6 @@ export class LexDocxHubService {
     return this.enqueueForDoc(docId, async () => {
       const session = this.sessions.get(docId);
       if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
-      if (internal && session.engine !== 'folio') throw new Error(needsFolioMessage('Oznaczanie komentarzy jako wewnętrznych'));
       const model = session.projection;
       const bytes = await session.serialize();
       const { byWid, found } = await this.reconcileIdentities(docId, bytes);
@@ -2809,7 +2803,6 @@ export class LexDocxHubService {
       };
       let wanted: string[] | undefined;
       if (options.includeAssistantCommentIds !== undefined) {
-        if (session.engine !== 'folio') throw new Error(needsFolioMessage('Wybór wątków komentarzy Asystenta do wysłania'));
         const fingerprints = options.includeAssistantCommentFingerprints;
         if (fingerprints === undefined) throw new Error(threadFingerprintsMissingMessage);
         const threads = await listAssistantThreads(serialized);
@@ -4020,7 +4013,7 @@ export class LexDocxHubService {
       // R4h C: an anchor in a header, a footer or a note is read through inspect_document; a proposal on it is refused with the part named.
       if (proposal) {
         const stories = await this.storyAnchorsOf(session);
-        const refusal = stories.length > 0 ? storyAnchorRefusal(stories, String(args.anchorId || ''), toolName as 'propose_edit', this.engine) : null;
+        const refusal = stories.length > 0 ? storyAnchorRefusal(stories, String(args.anchorId || ''), toolName as 'propose_edit', 'folio') : null;
         if (refusal) {
           this.appendLog(docId, { tool: toolName, status: 'rejected', anchorId: String(args.anchorId), summary: `Odrzucono ${toolName} w ${String(args.anchorId)}: kotwica w nagłówku, stopce lub przypisie.`, reason: refusal });
           return { status: 'rejected', reason: refusal };
@@ -4069,9 +4062,9 @@ export class LexDocxHubService {
         if (result.status === 'applied') {
           // R2e: an edit folio writes untracked (draft mode) leaves no markup to discount, so the foreign comment
           // guard gets its own place and length change; a marker may shift by exactly that. A tracked edit (folio in
-          // review mode, the old engine in both modes) is discounted by its markup as before.
+          // review mode) is discounted by its markup as before.
           const { anchorId, matchStart, matchEnd, newText } = validation.command;
-          const untracked = this.engine === 'folio' && session.projection.mode === 'draft';
+          const untracked = session.projection.mode === 'draft';
           const blocked = await this.commitSession(session, [], untracked
             ? editOf(anchorId, matchStart, matchEnd, newText)
             : undefined);
@@ -4128,7 +4121,7 @@ export class LexDocxHubService {
         if (result.status === 'applied') {
           // R5b-E (E2): folio writes the new paragraph untracked in draft mode; the foreign comment guard is told which
           // paragraph is new, so its mark is not read as a paragraph added elsewhere.
-          const untracked = this.engine === 'folio' && session.projection.mode === 'draft' && result.anchorId;
+          const untracked = session.projection.mode === 'draft' && result.anchorId;
           const blocked = await this.commitSession(session, [], untracked
             ? { anchorId: result.anchorId!, start: 0, end: 0, delta: 0, newParagraph: true }
             : undefined);
@@ -4410,7 +4403,7 @@ export class LexDocxHubService {
     const bytes = await withParaIds(current.lastGoodBytes);
     // R3o B3: the paragraphs the operation really modifies or anchors to (a cell alias, a reply's parent thread, the
     // paragraph after a table for an insert), not only the anchor its arguments name.
-    const real = (await agentTargetParagraphs(bytes, toolName, args, current.projection.comments, this.engine)) ?? agentTargetAnchors(toolName, args) ?? [];
+    const real = (await agentTargetParagraphs(bytes, toolName, args, current.projection.comments)) ?? agentTargetAnchors(toolName, args) ?? [];
     // R3n D3b: never in the paragraph that holds the lawyer's caret (the rest of the document stays open).
     const atCaret = caret.length ? anchorsOverlap(await anchorsForParaIds(bytes, caret), real) : [];
     if (atCaret.length) {
@@ -4486,7 +4479,7 @@ export class LexDocxHubService {
       // Enter in the window: text typed into the NEW paragraph carries no run properties (a Times New Roman 12 table cell
       // came out in the style font). The new paragraph's property-less text runs get the split neighbour's run properties
       // (src/core/inherit-run-format.ts); every guard below sees these bytes. The window's own bytes stay the savedFrom hash.
-      const bytes = session.engine === 'folio' ? await inheritNewRunFormatting(beforeWithIds, windowBytes, this.defaultAuthor) : windowBytes;
+      const bytes = await inheritNewRunFormatting(beforeWithIds, windowBytes, this.defaultAuthor);
       const refuse = (reason: string) => {
         this.appendLog(docId, { tool: 'editor_save', status: 'rejected', summary: 'Nie zapisano poprawek z okna.', reason });
         return { status: 'rejected' as const, docRevision: model.docRevision, reason };
@@ -4498,11 +4491,9 @@ export class LexDocxHubService {
       }
       const removedParts = await removedPackageParts(before, bytes);
       if (removedParts.length) return refuse(removedPartsMessage(removedParts));
-      // R4j C: the window does not change the identity (w14:paraId) of an existing comment; only the engine that writes paraIds is held to it.
-      if (session.engine === 'folio') {
-        const idRefusal = await commentIdentityRefusal(before, bytes);
-        if (idRefusal) return refuse(idRefusal);
-      }
+      // R4j C: the window does not change the identity (w14:paraId) of an existing comment.
+      const idRefusal = await commentIdentityRefusal(before, bytes);
+      if (idRefusal) return refuse(idRefusal);
 
       let next: EngineSession;
       try {

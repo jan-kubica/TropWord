@@ -16,7 +16,7 @@ import test, { type TestContext } from 'node:test';
 import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
 import type { DocumentSnapshot } from '../core/types';
-import { ENGINE_KINDS, type EngineKind } from '../core/engine-session';
+import { ENGINE_KINDS, type EngineKind } from '../../tests/helpers/engines';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
 
 const LAWYER = 'Mecenas Testowy';
@@ -42,7 +42,7 @@ async function openFixture(t: TestContext, engine: EngineKind, fixture: string, 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-r5e-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.copyFile(path.resolve(FIXTURES[fixture]), path.join(dir, FILE));
-  const hub = new LexDocxHubService(dir, LAWYER, engine);
+  const hub = new LexDocxHubService(dir, LAWYER);
   const opened = await hub.openDocument(FILE);
   if (draft) await hub.setWorkMode(opened.docId, 'draft');
   return { hub, docId: opened.docId, dir, engine, draft };
@@ -277,7 +277,7 @@ async function lawyerDeletesInside(t: TestContext, c: Case): Promise<Case> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-r5f-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, FILE), await zip.generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, LAWYER, c.engine);
+  const hub = new LexDocxHubService(dir, LAWYER);
   const opened = await hub.openDocument(FILE);
   return { hub, docId: opened.docId, dir, engine: c.engine, draft: false };
 }
@@ -308,11 +308,6 @@ for (const engine of ENGINE_KINDS) {
               { acceptedCount?: number; rejectedCount?: number; decisionMessage?: string };
             status = (bulk.acceptedCount ?? bulk.rejectedCount) === 1 ? 'applied' : 'rejected';
             reason = bulk.decisionMessage;
-          }
-          if (engine === 'ooxml') {
-            assert.equal(status, 'rejected', 'the old engine decides no nested change');
-            assert.deepEqual(await covered(c, 'accept'), acceptedBefore);
-            return;
           }
           assert.equal(status, 'applied', reason);
           assert.deepEqual(await covered(c, 'reject'), rejected, 'the comment covers the same original text');
@@ -367,7 +362,7 @@ async function openThread(t: TestContext, engine: EngineKind, firstReplyMarked: 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-r5f-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, FILE), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, LAWYER, engine);
+  const hub = new LexDocxHubService(dir, LAWYER);
   const opened = await hub.openDocument(FILE);
   return { hub, docId: opened.docId, dir, engine, draft: false };
 }

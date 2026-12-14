@@ -24,7 +24,7 @@ import { collectForeignElements, describeForeignInvariantViolation, readForeignP
 import { normalizeDuplicateRevisions } from '../../src/core/noop-revisions';
 import { foreignChangeKeys, type ForeignChangeKey } from '../../src/core/ooxml-engine';
 import { LexDocxHubService } from '../../src/hub/hub-service';
-import type { EngineKind } from '../../src/core/engine-session';
+import type { EngineKind } from '../helpers/engines';
 import { buildFx6, FX6_CASES, type Fx6Case } from '../fixtures/gen/cases';
 import { ENGINES, LAWYER } from './helpers';
 import { foreignContent } from '../helpers/word-output-checks';
@@ -68,7 +68,7 @@ function workspaceOf(fx6: Fx6Case, engine: EngineKind): Workspace {
     fileName,
     working: path.join(dir, fileName.replace(/\.docx$/, '.asystent.docx')),
     frozen,
-    hub: new LexDocxHubService(dir, LAWYER, engine),
+    hub: new LexDocxHubService(dir, LAWYER),
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
   };
 }
@@ -86,7 +86,7 @@ async function foreignViolation(before: Buffer, after: Buffer, keys: readonly Fo
     collectForeignElements(await readForeignPackageParts(baseline), OWN),
     collectForeignElements(await readForeignPackageParts(after), OWN),
     keys,
-    { ...options, canonical: engine === 'folio' },
+    { ...options, canonical: true },
   );
 }
 
@@ -114,8 +114,8 @@ test('R5 the property can fail: a changed foreign deletion, a dropped foreign co
   for (const [name, part, change] of cases) {
     const original = fs.readFileSync(path.join(frozenDir, `${name}.docx`));
     const mutant = await mutate(name, part, change);
-    for (const engine of ['ooxml', 'folio'] as const) assert.notEqual(await foreignViolation(original, mutant, [], engine), null, `${name} ${part} ${engine}`);
-    for (const engine of ['ooxml', 'folio'] as const) assert.equal(await foreignViolation(original, original, [], engine), null, `${name} unchanged ${engine}`);
+    assert.notEqual(await foreignViolation(original, mutant, [], 'folio'), null, `${name} ${part}`);
+    assert.equal(await foreignViolation(original, original, [], 'folio'), null, `${name} unchanged`);
   }
 });
 

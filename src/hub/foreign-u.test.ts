@@ -10,7 +10,6 @@ import { ExportClientModal } from '../components/ExportClientModal';
 import type { DocumentSnapshot, ExportMode } from '../core/types';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { testOnOoxml, pinnedEngine } from '../../tests/helpers/engine-pin';
 
 const ns =
   'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
@@ -27,7 +26,7 @@ async function openPackage(t: TestContext, body: string, extras: Record<string, 
   for (const [part, xml] of Object.entries(extras)) zip.file(part, xml);
   const bytes = await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' });
   fs.writeFileSync(path.join(dir, 'Umowa.docx'), bytes);
-  const hub = new LexDocxHubService(dir, lawyer, pinnedEngine());
+  const hub = new LexDocxHubService(dir, lawyer);
   return { dir, hub, opened: await hub.openDocument('Umowa.docx'), bytes };
 }
 
@@ -172,38 +171,6 @@ test('U2 repeated header revision ids and an unpaired content-control marker do 
   const before = storyIds(short.opened.snapshot);
   assert.ok(before.length >= 3, JSON.stringify(before));
   assert.deepEqual(storyIds(long.opened.snapshot), before);
-});
-
-testOnOoxml('U2 the repeated header revision of another author keeps its id after the assistant revision before it is resolved', async (t) => {
-  const header =
-    `<w:hdr ${ns}><w:p><w:ins w:id="1" w:author="Asystent"><w:r><w:t>Wstęp </w:t></w:r></w:ins>` +
-    `<w:ins w:id="5" w:author="${lawyer}"><w:r><w:t>Pierwsza </w:t></w:r></w:ins>` +
-    `<w:ins w:id="5" w:author="${anna}"><w:r><w:t>Druga</w:t></w:r></w:ins></w:p></w:hdr>`;
-  const { hub, opened } = await openPackage(t, paragraph, { 'word/header1.xml': header });
-  const inHeader = (snapshot: DocumentSnapshot, author: string) =>
-    snapshot.trackedChanges.find((change) => change.author === author && change.partName === 'word/header1.xml');
-  const first = inHeader(opened.snapshot, 'Asystent');
-  const second = inHeader(opened.snapshot, anna);
-  assert.ok(first && second);
-  const resolved = await hub.resolveChange(opened.docId, first.changeId, 'accept');
-  assert.equal(resolved.result.status, 'applied', resolved.result.reason);
-  assert.equal(inHeader(resolved.snapshot, anna)?.changeId, second.changeId);
-});
-
-testOnOoxml('U2 the session file keeps no story, package or nested change id as a lookup key', async (t) => {
-  const header =
-    `<w:hdr ${ns}><w:p><w:ins w:id="5" w:author="Asystent"><w:r><w:t>Wstęp</w:t></w:r></w:ins></w:p></w:hdr>`;
-  const { hub, opened } = await openPackage(t, `<w:p><w:r><w:t>Akapit.</w:t></w:r></w:p>${structureTable}`, { 'word/header1.xml': header });
-  const change = opened.snapshot.trackedChanges.find(({ partName }) => partName === 'word/header1.xml');
-  assert.ok(change);
-  const resolved = await hub.resolveChange(opened.docId, change.changeId, 'accept');
-  assert.equal(resolved.result.status, 'applied', resolved.result.reason);
-  const sidecar = JSON.parse(fs.readFileSync(opened.model.sessionPath, 'utf8')) as {
-    changeReasons?: Record<string, unknown>; decisions?: unknown[];
-  };
-  assert.deepEqual(Object.keys(sidecar.changeReasons ?? {}).filter((key) => /^(?:part|pkg|nested):/.test(key)), []);
-  // The decision journal names the id only as history; nothing reads it back as a key.
-  assert.ok((sidecar.decisions?.length ?? 0) >= 1);
 });
 
 // ---- U3 (T5-over): identity on markup the clean export deletes anyway ----

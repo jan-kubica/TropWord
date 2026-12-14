@@ -82,7 +82,7 @@ async function open(t: TestContext, engine: 'folio' | 'ooxml', paragraph: string
   zip.file('word/document.xml', `<w:document ${NS}><w:body>${plain('Tytuł umowy', '00000010')}${paragraph}${plain('Ostatni akapit.', '00000030')}${extraParagraph}</w:body></w:document>`);
   zip.file('word/comments.xml', `<w:comments ${NS}>${comment(16, 'Czy to wystarczy?')}${extraParagraph ? comment(30, 'Uwaga Bartosza', bob) : ''}</w:comments>`);
   fs.writeFileSync(path.join(dir, 'Umowa.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, lawyer, engine);
+  const hub = new LexDocxHubService(dir, lawyer);
   const opened = await hub.openDocument('Umowa.docx');
   return { dir, hub, docId: opened.docId, snapshot: opened.snapshot };
 }
@@ -467,7 +467,7 @@ test('[folio] D15 Candy case: rejecting an inserted paragraph mark inside Google
   zip.file('word/document.xml', `<w:document ${NS}><w:body>${candyBody}</w:body></w:document>`);
   zip.file('word/comments.xml', `<w:comments ${NS}>${comment(16, 'Czy to wystarczy?')}${comment(30, 'Uwaga Bartosza', bob)}</w:comments>`);
   fs.writeFileSync(path.join(dir, 'Umowa.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  const hub = new LexDocxHubService(dir, lawyer);
   const { docId } = await hub.openDocument('Umowa.docx');
   const res = await hub.rejectAllChanges(docId, anna);
   assert.equal(res.rejectedCount, 1, res.decisionMessage);
@@ -492,7 +492,7 @@ for (const engine of ['folio', 'ooxml'] as const) {
     zip.file('word/document.xml', `<w:document ${NS}><w:body>${plain('Tytuł', '00000010')}${p}${bobParagraph}</w:body></w:document>`);
     zip.file('word/comments.xml', `<w:comments ${NS}>${comment(5, 'Uwaga piąta')}${comment(6, 'Uwaga szósta')}${comment(30, 'Uwaga Bartosza', bob)}</w:comments>`);
     fs.writeFileSync(path.join(dir, 'Umowa.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-    const hub = new LexDocxHubService(dir, lawyer, engine);
+    const hub = new LexDocxHubService(dir, lawyer);
     const { docId, snapshot } = await hub.openDocument('Umowa.docx');
     const change = snapshot.trackedChanges.find((c) => c.author === anna)!;
     const out = await hub.resolveChange(docId, change.changeId, 'reject');
@@ -510,7 +510,7 @@ for (const engine of ['folio', 'ooxml'] as const) {
     }
     assertBartoszUntouched(parts, `[${engine}] overlap`);
     // Reopen in a fresh hub to verify the repaired DOCX reloads cleanly.
-    const reopened = await new LexDocxHubService(dir, lawyer, engine).openDocument('Umowa.docx');
+    const reopened = await new LexDocxHubService(dir, lawyer).openDocument('Umowa.docx');
     assert.equal(reopened.snapshot.comments.length, 3);
   });
 }

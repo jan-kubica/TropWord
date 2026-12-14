@@ -18,7 +18,7 @@ import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
 import type { DocumentSnapshot } from '../core/types';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { ENGINE_KINDS, type EngineKind } from '../core/engine-session';
+import { ENGINE_KINDS, type EngineKind } from '../../tests/helpers/engines';
 import { collectForeignElements, describeForeignInvariantViolation, type OperationEdit, TYPOGRAPHY_SUBSTITUTIONS } from '../core/foreign-invariant';
 import type { ForeignChangeKey } from '../core/ooxml-engine';
 
@@ -195,7 +195,7 @@ async function open(t: TestContext, engine: EngineKind, body: string) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-r5d-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'Zakres.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, 'Mecenas Testowy', engine);
+  const hub = new LexDocxHubService(dir, 'Mecenas Testowy');
   const opened = await hub.openDocument('Zakres.docx');
   return { hub, docId: opened.docId, dir };
 }
@@ -266,15 +266,6 @@ for (const engine of ENGINE_KINDS) {
     for (const at of ['inside', 'end'] as const) {
       for (const action of ['accept', 'reject'] as const) {
         test(`[${engine}] R5b-F (F2): a deletion by ${author} inside an open own insertion ${at === 'inside' ? 'inside the range' : 'at the range end'}, ${action}ed`, async (t) => {
-          if (engine === 'ooxml') {
-            // The old engine decides no nested change (a known limit, it says so); nothing changes.
-            const { hub, docId } = await open(t, engine, nested(author, at));
-            const target = (await inspect(hub, docId)).trackedChanges.find((change) => change.author === author)!;
-            const result = await hub.resolveChange(docId, target.changeId, action);
-            assert.equal(result.result.status, 'rejected');
-            assert.match(result.result.reason ?? '', /zagnieżdżona/);
-            return;
-          }
           const covered = await decide(t, engine, nested(author, at), (change) => change.author === author, action);
           const kept = action === 'accept' ? 'nowa treść' : 'nowa stara treść';
           assert.equal(covered, `Umowa ${kept}${at === 'inside' ? ' dalej' : ''}`);
@@ -283,7 +274,6 @@ for (const engine of ENGINE_KINDS) {
       test(`[${engine}] R5b-F (F2): a deletion by ${author} inside an open own insertion ${at === 'inside' ? 'inside the range' : 'at the range end'}, accept_all by author`, async (t) => {
         const { hub, docId, dir } = await open(t, engine, nested(author, at));
         const result = await hub.acceptAllChanges(docId, author) as { acceptedCount?: number; decisionMessage?: string };
-        if (engine === 'ooxml') return; // the old engine decides no nested change (a known limit)
         assert.equal(result.acceptedCount, 1, result.decisionMessage);
         assert.equal(await coveredText(dir), `Umowa nowa treść${at === 'inside' ? ' dalej' : ''}`);
       });
@@ -302,7 +292,7 @@ async function reopenEdited(dir: string, edit: (xml: string) => string) {
   const zip = await JSZip.loadAsync(await fs.readFile(working));
   zip.file('word/document.xml', edit(await zip.file('word/document.xml')!.async('string')));
   await fs.writeFile(working, await zip.generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, 'Mecenas Testowy', 'folio');
+  const hub = new LexDocxHubService(dir, 'Mecenas Testowy');
   const opened = await hub.openDocument('Zakres.docx');
   return { hub, docId: opened.docId };
 }
@@ -360,7 +350,7 @@ for (const action of ['accept', 'reject'] as const) {
     zip.file('word/document.xml', xml.replace(runWith, (_w, rPr: string) =>
       `<w:r>${rPr}<w:t xml:space="preserve">NOWY </w:t></w:r>${lawyerDel(9001, 'STARY ').replace('<w:r>', `<w:r>${rPr}`)}<w:r>${rPr}<w:t>TEKST</w:t></w:r>`));
     await fs.writeFile(working, await zip.generateAsync({ type: 'nodebuffer' }));
-    const again = new LexDocxHubService(dir, 'Mecenas Testowy', 'folio');
+    const again = new LexDocxHubService(dir, 'Mecenas Testowy');
     const reopened = await again.openDocument('Zakres.docx');
     const changes = (await inspect(again, reopened.docId)).trackedChanges;
     const nested = changes.find((change) => change.author === 'Mecenas Testowy');
@@ -404,7 +394,7 @@ for (const engine of ENGINE_KINDS) {
     xml = first[1] ? `${xml.slice(0, at)}${MARK_DELETED}${xml.slice(at)}` : `${xml.slice(0, at)}<w:pPr>${MARK_DELETED}</w:pPr>${xml.slice(at)}`;
     zip.file('word/document.xml', xml);
     await fs.writeFile(working, await zip.generateAsync({ type: 'nodebuffer' }));
-    const again = new LexDocxHubService(dir, 'Mecenas Testowy', engine);
+    const again = new LexDocxHubService(dir, 'Mecenas Testowy');
     const reopened = await again.openDocument('Zakres.docx');
     const listed = (await inspect(again, reopened.docId)).trackedChanges.length;
     const all = await again.acceptAllChanges(reopened.docId) as { acceptedCount: number; unresolved: Array<{ changeId: string }>; decisionMessage: string };

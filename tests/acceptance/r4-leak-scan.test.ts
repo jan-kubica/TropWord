@@ -11,7 +11,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { ENGINES, LAWYER, call, fixtureBytes, inspect, occurrenceOf } from './helpers';
 import { LexDocxHubService } from '../../src/hub/hub-service';
-import type { EngineKind } from '../../src/core/engine-session';
+import type { EngineKind } from '../helpers/engines';
 import { scanDocxZipForLeaks } from '../../src/core/export-layer';
 
 async function caseIn(engine: EngineKind, folder: string, fixture = 'umowa-lo') {
@@ -19,7 +19,7 @@ async function caseIn(engine: EngineKind, folder: string, fixture = 'umowa-lo') 
   const dir = path.join(base, folder);
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, `${fixture}.docx`), fixtureBytes(fixture));
-  const hub = new LexDocxHubService(dir, LAWYER, engine);
+  const hub = new LexDocxHubService(dir, LAWYER);
   const opened = await hub.openDocument(`${fixture}.docx`, 'review');
   const c = { hub, docId: opened.docId, dir, engine, fileName: `${fixture}.docx`, original: fixtureBytes(fixture), workingPath: opened.model.workingPath, cleanup: () => fs.rmSync(base, { recursive: true, force: true }) };
   return c;

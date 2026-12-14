@@ -47,8 +47,7 @@ for (const engine of ENGINES) {
     });
   }
 
-  // The old engine's foreign guard keeps a nested revision whatever happens to the outer one (fuzz O9); todo.
-  test(`R2h ${engine} (finding 3): rejecting all of Alice's changes, one insertion nested in another`, { todo: engine === 'ooxml' ? 'stary silnik: zagnieżdżone wstawienie przy odrzuceniu zewnętrznego (R2h, todo)' : false }, async (t) => {
+  test(`R2h ${engine} (finding 3): rejecting all of Alice's changes, one insertion nested in another`, async (t) => {
     const c = await openCase(engine, 'a1-lo', undefined, await bodyDocument(nestedSameAuthor));
     t.after(c.cleanup);
     const result = await c.hub.rejectAllChanges(c.docId, 'Alice') as { decisionMessage?: string };
@@ -67,9 +66,7 @@ for (const engine of ENGINES) {
     assert.equal(await pending(c), 0);
   });
 
-  // The old engine decides a change nested in another one only after the outer one, and its bulk decision makes one pass.
-  const ooxmlTodo = engine === 'ooxml' ? 'stary silnik: zbiorcza decyzja robi jedno przejście (R2h, todo)' : false;
-  test(`R2h ${engine} (finding 2): one Accept All settles Alice's insertion and Bob's deletion nested in it`, { todo: ooxmlTodo }, async (t) => {
+  test(`R2h ${engine} (finding 2): one Accept All settles Alice's insertion and Bob's deletion nested in it`, async (t) => {
     const c = await openCase(engine, 'a1-lo', undefined, await bodyDocument(crossAuthor));
     t.after(c.cleanup);
     const result = await c.hub.acceptAllChanges(c.docId) as { decisionMessage?: string };
@@ -83,10 +80,6 @@ for (const engine of ENGINES) {
       t.after(c.cleanup);
       const bob = (await inspect(c)).trackedChanges.find((change) => change.author === 'Bob')!;
       const { result } = await c.hub.resolveChange(c.docId, bob.changeId, action);
-      if (engine === 'ooxml') {
-        assert.equal(result.reason, 'Zmiana w miejscu p_001 jest zagnieżdżona w innej zmianie. Najpierw rozstrzygnij zmianę, w której jest zagnieżdżona, albo zrób to w Wordzie.');
-        return;
-      }
       assert.equal(result.status, 'applied', result.reason);
       assert.deepEqual(await texts(c), [expected]);
       assert.deepEqual((await inspect(c)).trackedChanges.map((change) => change.author), ['Alice']);

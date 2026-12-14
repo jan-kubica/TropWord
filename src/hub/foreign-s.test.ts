@@ -12,7 +12,6 @@ import { scanDocxZipForLeaks } from '../core/export-layer';
 import type { DocumentSnapshot, ExportMode } from '../core/types';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { testOnOoxml, pinnedEngine } from '../../tests/helpers/engine-pin';
 
 const ns =
   'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
@@ -29,7 +28,7 @@ async function openPackage(t: TestContext, body: string, extras: Record<string, 
   for (const [part, xml] of Object.entries(extras)) zip.file(part, xml);
   const bytes = await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' });
   fs.writeFileSync(path.join(dir, 'Umowa.docx'), bytes);
-  const hub = new LexDocxHubService(dir, lawyer, pinnedEngine());
+  const hub = new LexDocxHubService(dir, lawyer);
   return { dir, hub, opened: await hub.openDocument('Umowa.docx'), bytes };
 }
 
@@ -169,24 +168,6 @@ test('S4 repeated section revision IDs in a nested table and a body paragraph bo
   assert.match(foreign[0].resolutionMessage ?? '', /zmiana właściwości sekcji/);
   assert.equal(submitButtonDisabled(modalHtml(opened.snapshot)), true);
   await assert.rejects(() => hub.exportForClient(opened.docId, 'clean'), /zmiana właściwości sekcji/);
-});
-
-testOnOoxml('S4 a repeated nested revision ID identifies the same edit after another wrapper is resolved', async (t) => {
-  const wrapper = (id: number, author: string, text: string) =>
-    `<w:ins w:id="${id}" w:author="Asystent"><w:del w:id="5" w:author="${author}"><w:r><w:delText>${text}</w:delText></w:r></w:del></w:ins>`;
-  const { hub, opened } = await openPackage(t, `<w:p>${wrapper(1, lawyer, 'Pierwsza')}${wrapper(2, anna, 'Druga')}</w:p>`);
-  const nested = (snapshot: DocumentSnapshot, author: string) =>
-    snapshot.trackedChanges.find((change) => change.changeId.startsWith('nested:') && change.author === author);
-  const first = nested(opened.snapshot, lawyer);
-  const second = nested(opened.snapshot, anna);
-  assert.ok(first && second);
-  assert.notEqual(first.changeId, second.changeId);
-  const resolved = await hub.resolveChange(opened.docId, 'chg_1', 'accept');
-  assert.equal(resolved.result.status, 'applied', resolved.result.reason);
-  assert.equal(nested(resolved.snapshot, anna)?.changeId, second.changeId);
-  const stale = await hub.resolveChange(opened.docId, first.changeId, 'accept');
-  assert.equal(stale.result.status, 'rejected');
-  assert.equal(nested(stale.snapshot, anna)?.changeId, second.changeId);
 });
 
 test('S5 conflicting revision authors disable both export buttons with the package location', async (t) => {

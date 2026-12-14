@@ -6,7 +6,6 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { pinnedEngine } from '../../tests/helpers/engine-pin';
 
 const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 const author = 'Anna Nowak';
@@ -51,7 +50,7 @@ test('N1 merge-gate inputs keep foreign markup byte-identical or refuse without 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lex-n1-'));
     try {
       await writePackage(dir, fileName, body, extras);
-      const hub = new LexDocxHubService(dir, lawyer, pinnedEngine());
+      const hub = new LexDocxHubService(dir, lawyer);
       const opened = await hub.openDocument(fileName);
       const before = packageBytes(dir, fileName);
       const beforeExport = fs.readdirSync(dir);

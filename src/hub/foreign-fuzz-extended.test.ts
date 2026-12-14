@@ -27,7 +27,7 @@ import { indexXmlElements, type XmlElementSpan } from '../core/xml-spans';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
 import { ENGINES } from '../../tests/acceptance/helpers';
-import type { EngineKind } from '../core/engine-session';
+import type { EngineKind } from '../../tests/helpers/engines';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const ns = `xmlns:w="${W}"`;
@@ -298,13 +298,13 @@ interface FailureRecord {
 }
 
 /**
- * T-31 (R5): the same random run on every engine. The old engine leaves foreign markup byte for byte; folio rewrites the
+ * T-31 (R5): the random run on folio. Folio rewrites the
  * paragraph it edits and the comment parts (it adds w14:paraId, namespace declarations), so on folio the oracles compare
  * the canonical form of a foreign element (without w:id, dates, rsid; the guard of src/core/foreign-invariant.ts) and
  * refusing is allowed, a silent change is not.
  */
-export async function runExtendedForeignFuzz(engine: EngineKind = 'ooxml') {
-  const canonical = engine === 'folio';
+export async function runExtendedForeignFuzz(engine: EngineKind = 'folio') {
+  const canonical = true;
   const startMs = Date.now();
   const ops = [
     'edit',
@@ -345,7 +345,7 @@ export async function runExtendedForeignFuzz(engine: EngineKind = 'ooxml') {
       for (const [k, v] of Object.entries(files)) zip.file(k, v);
       fs.writeFileSync(path.join(dir, fileName), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
 
-      const hub = new LexDocxHubService(dir, lawyer, engine);
+      const hub = new LexDocxHubService(dir, lawyer);
       const opened = await hub.openDocument(fileName);
 
       for (let step = 0; step < OPS_PER_SEED; step += 1) {

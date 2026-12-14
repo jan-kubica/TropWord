@@ -25,7 +25,6 @@
     "start": "node scripts/start-hub.mjs",
     "mcp": "tsx src/mcp/stdio-server.ts",
     "test": "node scripts/run-tests.mjs",
-    "test:ooxml": "LEXDOCX_ENGINE=ooxml LEXDOCX_UI=sheet LEXDOCX_ACCEPTANCE_ENGINES=ooxml node scripts/run-tests.mjs",
     "test:fuzz": "LEX_FUZZ_SEEDS=320 LEX_FUZZ_OPS=15 tsx --test src/hub/foreign-fuzz-extended.test.ts",
     "build": "vite build && node scripts/build-server.mjs",
     "build:server": "node scripts/build-server.mjs",

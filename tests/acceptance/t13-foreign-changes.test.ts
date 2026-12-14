@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import JSZip from 'jszip';
 import { extractRawRevisionElements } from '../../src/core/canon-xml';
 import { canonicalForeignXml } from '../../src/core/foreign-invariant';
-import type { EngineKind } from '../../src/core/engine-session';
+import type { EngineKind } from '../helpers/engines';
 import { ENGINES, call, inspect, loadParts, occurrenceOf, openCase, partText, workingParts, type Case } from './helpers';
 
 const JAN = 'Jan Kowalski';
@@ -29,8 +29,8 @@ function foreignComments(commentsXml: string): string[] {
  * (e.g. `<w:rPr></w:rPr>` -> `<w:rPr/>`), so for it the elements are compared canonically: owner decision 1
  * (docs/DECYZJE-folio.md), a deliberate deviation from OBC-01 "byte for byte".
  */
-function foreignElements(parts: Map<string, Uint8Array>, engine: EngineKind = 'ooxml') {
-  const form = engine === 'folio' ? canonicalForeignXml : (xml: string) => xml;
+function foreignElements(parts: Map<string, Uint8Array>, engine: EngineKind = 'folio') {
+  const form = canonicalForeignXml;
   return {
     revisions: extractRawRevisionElements(partText(parts, 'word/document.xml'), JAN).map(form),
     comments: foreignComments(partText(parts, 'word/comments.xml')).map(form),
@@ -116,8 +116,7 @@ for (const engine of ENGINES) {
   // Known limitation of the old engine: it writes comment range markers for the reply of the other author (a
   // LibreOffice reply has only a reference), which changes foreign comment material, so the guard refuses
   // every comment in this document. Safe, but the lawyer cannot comment. The new engine (R2) must pass this.
-  const knownGap = engine === 'ooxml' ? 'old engine: range markers of a foreign reply change, the guard refuses the comment (R2)' : false;
-  test(`[${engine}] T-13b a comment can be added to a document that holds a foreign comment thread`, { todo: knownGap }, async (t) => {
+  test(`[${engine}] T-13b a comment can be added to a document that holds a foreign comment thread`, async (t) => {
     const c = await openCase(engine, 'recenzja-lo');
     t.after(c.cleanup);
     const baseline = foreignElements(await loadParts(c.original), engine);

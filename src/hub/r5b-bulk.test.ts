@@ -29,7 +29,7 @@ async function open(t: TestContext) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-r5b-bulk-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'Zbiorczo.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, 'Mecenas Testowy', 'folio');
+  const hub = new LexDocxHubService(dir, 'Mecenas Testowy');
   const doc = await hub.openDocument('Zbiorczo.docx');
   for (const [anchorId, oldText, newText] of [['p_001', 'dzieło', 'świadczenie usług'], ['p_003', 'wynagrodzeniem', 'zapłatą'], ['p_004', 'terminach', 'datach']]) {
     const result = await hub.executeMcpTool('propose_edit', { docId: doc.docId, anchorId, oldText, newText, reason: 'Próba' }) as { status: string; reason?: string };

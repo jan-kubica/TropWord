@@ -36,7 +36,7 @@ for (const engine of ENGINES) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), `lex-t11-${engine}-`));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     fs.writeFileSync(path.join(dir, 'recenzja-lo.docx'), fixtureBytes('recenzja-lo'));
-    const hub = new LexDocxHubService(dir, LAWYER, engine);
+    const hub = new LexDocxHubService(dir, LAWYER);
     const opened = await hub.executeMcpTool('open_document', { filePath: 'recenzja-lo.docx', mode: 'draft' }) as { docId: string; mode: string; modeNotice?: string };
     assert.equal(opened.mode, 'review');
     assert.match(opened.modeNotice ?? '', AGENT_MODE);

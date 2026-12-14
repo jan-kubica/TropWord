@@ -100,7 +100,7 @@ test('Stage 3 #1a: FolioEngineSession populates revisionIds (both del & ins w:id
     await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }),
   );
 
-  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  const hub = new LexDocxHubService(dir, lawyer);
   t.after(() => hub.close());
   const opened = await hub.openDocument('Umowa.docx');
   const targetAnchor = opened.snapshot.anchors.find((a) => a.visibleText.includes('14 dni'));
@@ -346,7 +346,7 @@ test('Hill-climb P0 regression: demo .docx uses standard OOXML /word/people.xml 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-p0-compare-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  const hub = new LexDocxHubService(dir, lawyer);
   t.after(() => hub.close());
   await hub.ensureSampleContracts();
 
@@ -411,7 +411,7 @@ test('Live-test regression: top-down propose_insert_paragraph chains Heading1 ->
     await zip.generateAsync({ type: 'nodebuffer' }),
   );
 
-  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  const hub = new LexDocxHubService(dir, lawyer);
   t.after(() => hub.close());
   let doc = await hub.openDocument('Pismo.docx', 'review');
 
@@ -499,7 +499,7 @@ test('Live-test safety: propose_insert_paragraph NEVER moves a foreign-authored 
     await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }),
   );
 
-  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  const hub = new LexDocxHubService(dir, lawyer);
   t.after(() => hub.close());
   const doc = await hub.openDocument('Obcy.docx', 'review');
   const tailAnchor = doc.snapshot.anchors.at(-1)!.anchorId;

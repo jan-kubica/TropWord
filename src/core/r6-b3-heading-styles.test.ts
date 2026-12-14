@@ -36,7 +36,7 @@ async function openFixtureWorkingCopy(t: TestContext, fixturePath: string, fileN
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-b3-'));
   const target = path.join(dir, fileName);
   fs.copyFileSync(fixturePath, target);
-  const hub = new LexDocxHubService(dir, LAWYER, 'folio', { enableDiskWatch: false });
+  const hub = new LexDocxHubService(dir, LAWYER, { enableDiskWatch: false });
   t.after(async () => {
     await hub.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -143,7 +143,7 @@ test('R6-B3-4 getWorkingCopy creates valid word/styles.xml when package has no s
   );
   fs.writeFileSync(docPath, await zip.generateAsync({ type: 'nodebuffer' }));
 
-  const hub = new LexDocxHubService(dir, LAWYER, 'folio', { enableDiskWatch: false });
+  const hub = new LexDocxHubService(dir, LAWYER, { enableDiskWatch: false });
   t.after(async () => {
     await hub.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -182,7 +182,7 @@ test('R6-B3-5 injected Heading1 style preserves foreign revisions in styles.xml 
   const docPath = path.join(dir, 'umowa-foreign-style.docx');
   fs.writeFileSync(docPath, await zip.generateAsync({ type: 'nodebuffer' }));
 
-  const hub = new LexDocxHubService(dir, LAWYER, 'folio', { enableDiskWatch: false });
+  const hub = new LexDocxHubService(dir, LAWYER, { enableDiskWatch: false });
   t.after(async () => {
     await hub.close();
     fs.rmSync(dir, { recursive: true, force: true });

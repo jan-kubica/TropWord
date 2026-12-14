@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { engineFromEnvironment, openEngineSession } from './engine-registry';
+import { FolioEngineSession } from './folio-engine-session';
 import type { EngineOpenMeta, EngineSession } from './engine-session';
 import { validateProposeEdit } from './anchor-validator';
 
@@ -21,8 +21,9 @@ const meta: EngineOpenMeta = {
 };
 
 async function open(): Promise<{ session: EngineSession; bytes: Uint8Array }> {
-  const bytes = new Uint8Array(fs.readFileSync(fixture));
-  return { session: await openEngineSession('ooxml', bytes, meta), bytes };
+  const session = await FolioEngineSession.open(new Uint8Array(fs.readFileSync(fixture)), meta);
+  // folio gives every paragraph a paraId when it opens a file, so the last good bytes are the opened state, not the file's bytes.
+  return { session, bytes: session.lastGoodBytes };
 }
 
 /** Edits the first word of the n-th longer paragraph (R2e: a second edit must not land in the first one's insertion). */
@@ -37,16 +38,8 @@ async function editFirstWord(session: EngineSession, newText: string, nth = 0) {
   return session.proposeEdit(validation.command);
 }
 
-test('R1-3 the engine is chosen by name and an unknown name is refused', () => {
-  assert.equal(engineFromEnvironment(''), 'folio', 'R5: folio is the default (an empty flag is no flag)');
-  assert.equal(engineFromEnvironment(' ooxml '), 'ooxml', 'R5: the old engine stays selectable by the flag');
-  assert.equal(engineFromEnvironment('folio'), 'folio', 'folio can be named explicitly');
-  assert.throws(() => engineFromEnvironment('word'), /Nieznany silnik „word” w LEXDOCX_ENGINE\. Dostępne: ooxml, folio\./);
-});
-
 test('R1-3 a session opens from bytes, shows a projection and serialises without changing', async () => {
   const { session, bytes } = await open();
-  assert.equal(session.engine, 'ooxml');
   assert.equal(session.lastGoodBytes, bytes);
   assert.ok(session.projection.blocks.length > 0);
   const snapshot = await session.snapshot('Jan Kowalski');

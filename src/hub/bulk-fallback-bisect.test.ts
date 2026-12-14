@@ -49,7 +49,7 @@ async function open(t: TestContext, engine: 'folio' | 'ooxml', withComments: boo
   zip.file('word/document.xml', `<w:document ${NS}><w:body>${paragraphs.join('')}</w:body></w:document>`);
   zip.file('word/comments.xml', `<w:comments ${NS}>${comments.join('')}</w:comments>`);
   fs.writeFileSync(path.join(dir, 'Umowa.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, lawyer, engine);
+  const hub = new LexDocxHubService(dir, lawyer);
   const opened = await hub.openDocument('Umowa.docx');
   return { hub, docId: opened.docId, snapshot: opened.snapshot };
 }

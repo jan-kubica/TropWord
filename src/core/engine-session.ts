@@ -30,10 +30,6 @@ import type { ForeignChangeKey } from './ooxml-structure';
  * - the bytes of the last good state never change except through markSaved.
  */
 
-export type EngineKind = 'ooxml' | 'folio';
-
-export const ENGINE_KINDS: readonly EngineKind[] = ['ooxml', 'folio'];
-
 /** P3000: what a raw snapshot may leave out because its caller does not read it. */
 export interface SnapshotOptions {
   /** false: no `clientExportBlockers`/`cleanExportBlockers` (the hub's export lists replace or drop them). Default true. */
@@ -109,8 +105,6 @@ export interface ResolveByAuthorOutcome {
 }
 
 export interface EngineSession {
-  readonly engine: EngineKind;
-
   /** The read projection of the document (what validators, audit, inspector and MCP answers read). */
   readonly projection: DocumentModel;
   /** The bytes of the last state that was written and verified, or the bytes the session was opened from. */

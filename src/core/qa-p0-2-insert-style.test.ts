@@ -50,7 +50,7 @@ async function syntheticDocx(): Promise<Buffer> {
 async function open(t: TestContext, bytes: Buffer, mode: 'review' | 'draft') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lex-p02-'));
   fs.writeFileSync(path.join(dir, 'umowa.docx'), bytes);
-  const hub = new LexDocxHubService(dir, LAWYER, 'folio', { enableDiskWatch: false });
+  const hub = new LexDocxHubService(dir, LAWYER, { enableDiskWatch: false });
   t.after(async () => {
     await hub.close();
     fs.rmSync(dir, { recursive: true, force: true });

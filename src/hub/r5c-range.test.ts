@@ -18,7 +18,7 @@ import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
 import type { DocumentSnapshot } from '../core/types';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { ENGINE_KINDS, type EngineKind } from '../core/engine-session';
+import { ENGINE_KINDS, type EngineKind } from '../../tests/helpers/engines';
 import { collectForeignElements, describeForeignInvariantViolation } from '../core/foreign-invariant';
 import type { ForeignChangeKey } from '../core/ooxml-engine';
 
@@ -133,7 +133,7 @@ async function open(t: TestContext, engine: EngineKind, body: string) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-r5c-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'Zakres.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, 'Mecenas Testowy', engine);
+  const hub = new LexDocxHubService(dir, 'Mecenas Testowy');
   const opened = await hub.openDocument('Zakres.docx');
   return { hub, docId: opened.docId, dir };
 }

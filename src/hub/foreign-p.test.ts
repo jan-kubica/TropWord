@@ -6,15 +6,11 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { DocumentSheet } from '../components/DocumentSheet';
 import { ExportClientModal } from '../components/ExportClientModal';
-import { editorAdapter } from '../core/editor-adapter';
 import { foreignInvariantSentence } from '../core/foreign-invariant';
-import { parseDocxBuffer } from '../core/ooxml-engine';
 import type { TrackedChangeSummary } from '../core/types';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { testOnOoxml, pinnedEngine } from '../../tests/helpers/engine-pin';
 
 const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:w16cex="http://schemas.microsoft.com/office/word/2018/wordml/cex"';
 const lawyer = 'r.pr. Jan Kowalski';
@@ -27,7 +23,7 @@ async function openPackage(body: string, extras: Record<string, string> = {}, de
   zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${ns}><w:body>${body}</w:body></w:document>`);
   for (const [name, xml] of Object.entries(extras)) zip.file(name, xml);
   fs.writeFileSync(path.join(dir, fileName), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, defaultAuthor, pinnedEngine());
+  const hub = new LexDocxHubService(dir, defaultAuthor);
   const opened = await hub.openDocument(fileName);
   const working = path.join(dir, 'Umowa.asystent.docx');
   const readCurrent = () => fs.readFileSync(fs.existsSync(working) ? working : path.join(dir, fileName));
@@ -85,7 +81,7 @@ test('P1 an open foreign table-exception change is listed and does not ship in t
 test('P2 a revision with no author is explained up front and an empty author is not a blank name', async () => {
   const missing = `<w:p><w:ins w:id="28"><w:r><w:t>BezAutora</w:t></w:r></w:ins></w:p>`;
   const empty = `<w:p><w:ins w:id="33" w:author=""><w:r><w:t>PustyAutor</w:t></w:r></w:ins></w:p>`;
-  for (const [body, changeId] of [[missing, 'chg_28'], [empty, 'chg_33']] as const) {
+  for (const body of [missing, empty]) {
     const doc = await openPackage(body);
     try {
       const change = doc.opened.snapshot.trackedChanges[0];
@@ -97,23 +93,6 @@ test('P2 a revision with no author is explained up front and an empty author is 
       assert.equal(html.includes('>Odrzuć<'), false);
       assert.equal(html.includes('Przyjmij zmiany autora'), false);
       assert.equal(finalButtonDisabled(html), true);
-      const sheet = renderToStaticMarkup(createElement(DocumentSheet, {
-        model: doc.opened.model,
-        lawyerAuthor: lawyer,
-        highlightedAnchorId: null,
-        activeChangeId: changeId,
-        onSelectChange: () => undefined,
-        onAcceptChange: () => undefined,
-        onRejectChange: () => undefined,
-        onManualEdit: async () => false,
-        onInsertClause: async () => undefined,
-        onReplyComment: async () => undefined,
-        onAddComment: async () => undefined,
-        onResolveComment: async () => undefined,
-        onApplyTypography: async () => undefined,
-      }));
-      assert.equal(sheet.includes('>Przyjmij<'), false, changeId);
-      assert.equal(sheet.includes('>Odrzuć<'), false, changeId);
     } finally {
       doc.close();
     }
@@ -130,66 +109,6 @@ test('P2 a revision with no author is explained up front and an empty author is 
     assert.match(await doc.partOf(doc.readCurrent(), 'word/document.xml'), /PustyAutor/);
   } finally {
     doc.close();
-  }
-});
-
-testOnOoxml('P3 a nested foreign revision is explained, then stays listed after the outer change is accepted', async () => {
-  const wrapped =
-    `<w:p><w:r><w:t>Wstęp </w:t></w:r>` +
-    `<w:ins w:id="1" w:author="Asystent" w:date="2026-01-01T10:00:00Z">` +
-    `<w:r><w:t>Tekst </w:t></w:r>` +
-    `<w:del w:id="2" w:author="${anna}" w:date="2026-01-01T11:00:00Z"><w:r><w:delText>CudzeSkreślenie</w:delText></w:r></w:del>` +
-    `</w:ins></w:p>`;
-  const doc = await openPackage(wrapped);
-  try {
-    const nested = doc.opened.snapshot.trackedChanges.find((change) => change.changeId.startsWith('nested:'));
-    assert.ok(nested);
-    assert.match(nested.resolutionMessage ?? '', /zagnieżdżon/);
-    assert.match(nested.resolutionMessage ?? '', /Wordzie/);
-    const before = modalHtml(doc.opened.snapshot.trackedChanges);
-    assert.equal(before.includes('>Przyjmij<'), false);
-    assert.equal(before.includes('>Odrzuć<'), false);
-    const clicked = await doc.hub.resolveChange(doc.opened.docId, nested.changeId, 'accept');
-    assert.equal(clicked.result.status, 'rejected');
-    assert.match(clicked.result.reason ?? '', /zagnieżdżon/);
-    assert.doesNotMatch(clicked.result.reason ?? '', /Nie znaleziono zmiany/);
-
-    const accepted = await doc.hub.resolveChange(doc.opened.docId, 'chg_1', 'accept');
-    assert.equal(accepted.result.status, 'applied', accepted.result.reason);
-    const promoted = accepted.snapshot.trackedChanges.find((change) => change.author === anna);
-    assert.ok(promoted);
-    assert.equal(promoted.changeId.startsWith('nested:'), false);
-    const xml = await doc.partOf(doc.readCurrent(), 'word/document.xml');
-    assert.match(xml, new RegExp(`<w:del w:id="2" w:author="${anna}"`));
-    assert.equal(xml.includes('<w:ins w:id="1"'), false);
-    assert.equal(finalButtonDisabled(modalHtml(accepted.snapshot.trackedChanges)), true);
-  } finally {
-    doc.close();
-  }
-
-  const onlyInner =
-    `<w:p><w:r><w:t>Początek </w:t></w:r>` +
-    `<w:ins w:id="1" w:author="Asystent" w:date="2026-01-01T10:00:00Z">` +
-    `<w:del w:id="2" w:author="${anna}" w:date="2026-01-01T11:00:00Z"><w:r><w:delText>TylkoSkreslenie</w:delText></w:r></w:del>` +
-    `</w:ins></w:p>`;
-  const inner = await openPackage(onlyInner);
-  try {
-    const accepted = await inner.hub.resolveChange(inner.opened.docId, 'chg_1', 'accept');
-    assert.equal(accepted.result.status, 'applied', accepted.result.reason);
-    const anchors = inner.opened.model.blocks.map((block) => block.kind === 'paragraph' ? block.anchorId : block.tableId);
-    const reread = await editorAdapter.getStructuredSnapshot(await parseDocxBuffer(
-      inner.readCurrent(),
-      { docId: inner.opened.docId, fileName: 'Umowa.docx' },
-      anchors,
-    ));
-    assert.deepEqual(
-      accepted.snapshot.trackedChanges.map((change) => change.changeId).sort(),
-      reread.trackedChanges.map((change) => change.changeId).sort(),
-    );
-    assert.equal(accepted.snapshot.anchors[0]?.visibleText, reread.anchors[0]?.visibleText);
-    assert.ok(accepted.snapshot.trackedChanges.some((change) => change.author === anna));
-  } finally {
-    inner.close();
   }
 });
 

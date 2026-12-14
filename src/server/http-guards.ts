@@ -5,16 +5,6 @@ import path from 'node:path';
 import type express from 'express';
 import type { DocumentModel, DocumentSnapshot } from '../core/types';
 
-export type UiKind = 'sheet' | 'folio';
-
-/** `LEXDOCX_UI` picks the window (`folio` by default since R5; `sheet` stays selectable by the flag). */
-export function uiFromEnvironment(value: string | undefined = process.env.LEXDOCX_UI): UiKind {
-  const wanted = value?.trim();
-  if (!wanted) return 'folio';
-  if (wanted === 'sheet' || wanted === 'folio') return wanted;
-  throw new Error(`Nieznany interfejs „${wanted}” w LEXDOCX_UI. Dostępne: sheet, folio.`);
-}
-
 export function safeTimingEqual(a: string, b: string): boolean {
   const ba = Buffer.from(a);
   const bb = Buffer.from(b);

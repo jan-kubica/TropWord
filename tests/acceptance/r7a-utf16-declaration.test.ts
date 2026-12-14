@@ -26,8 +26,7 @@ const mismatches = async (bytes: Uint8Array, label: string): Promise<string> =>
   describeFindings((await checkPackage(bytes)).filter((finding) => finding.code === 'encoding-declaration-mismatch')) || `${label}: none`;
 
 for (const engine of ENGINES) {
-  // The old engine does not read a UTF-16 word/document.xml (it refuses the file with a message); there is nothing to write.
-  test(`[${engine}] R7a-C2 a UTF-16 document part without paragraph ids: every part the product writes declares the encoding of its bytes`, { skip: engine === 'ooxml' && 'the old engine refuses a UTF-16 document part' }, async (t) => {
+  test(`[${engine}] R7a-C2 a UTF-16 document part without paragraph ids: every part the product writes declares the encoding of its bytes`, async (t) => {
     const source = await inUtf16(fixtureBytes('umowa-lo'));
     assert.doesNotMatch(partText(await loadParts(source), 'word/document.xml'), /paraId/, 'precondition: the file has no paragraph ids');
     assert.equal(await mismatches(source, 'source'), 'source: none', 'precondition: the source is consistent');
@@ -51,7 +50,7 @@ for (const engine of ENGINES) {
 // Audit of the other writers after a UTF-16 view: comment parts (and their threading parts) rewritten by comments of the
 // lawyer and of the assistant, the working copy, and both exports.
 for (const engine of ENGINES) {
-  test(`[${engine}] R7a-C2 UTF-16 comment parts: comments of the lawyer and the assistant, working copy and exports declare the encoding of their bytes`, { skip: engine === 'ooxml' && 'the old engine refuses to touch a UTF-16 comments part' }, async (t) => {
+  test(`[${engine}] R7a-C2 UTF-16 comment parts: comments of the lawyer and the assistant, working copy and exports declare the encoding of their bytes`, async (t) => {
     const zip = await JSZip.loadAsync(fs.readFileSync(path.join(import.meta.dirname, '..', 'fixtures', 'word', 'komentarz-poi.docx')));
     for (const name of Object.keys(zip.files)) {
       if (!/^word\/comments[^/]*\.xml$/.test(name)) continue;

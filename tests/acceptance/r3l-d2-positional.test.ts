@@ -9,7 +9,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { decodeXmlBytes } from '../../src/core/xml-text';
-import { ambiguousSplitMessage } from '../../src/hub/editor-save-identity';
 import { ENGINES, LAWYER, call, inspect, openCase, type Case } from './helpers';
 import { bodyDocument } from './proposal-model';
 
@@ -53,13 +52,6 @@ for (const engine of ENGINES) {
     assert.equal((await call(c, 'propose_insert_paragraph', { afterAnchorId: first.anchorId, text: 'AlphaBeta', reason: 'Powod dzielony' })).status, 'applied');
     assert.equal((await call(c, 'propose_insert_paragraph', { afterAnchorId: second.anchorId, text: 'AlphaBeta', reason: 'Powod nietkniety' })).status, 'applied');
     const answer = await editXml(c, (xml) => splitInsertion(xml, 'Asystent', 'AlphaBeta', 5, 0, 'X'));
-    if (engine === 'ooxml') {
-      // The old engine's changeIds are not w:ids, and both proposals have the same text: the hub cannot tell which one
-      // was split, so it refuses rather than guess (the flag is never moved to the wrong change).
-      assert.equal(answer.status, 'rejected');
-      assert.ok('reason' in answer && answer.reason === ambiguousSplitMessage(1, 'Asystent'), 'reason' in answer ? answer.reason : '');
-      return;
-    }
     assert.equal(answer.status, 'applied', 'reason' in answer ? answer.reason : '');
     const parts = (await inspect(c)).trackedChanges.filter((change) => change.author === 'Asystent' && /^(Alpha|Beta)$/.test(change.newText)) as Array<{ changeId: string; newText: string; reason?: string }>;
     assert.ok(parts.length >= 2, JSON.stringify(parts));

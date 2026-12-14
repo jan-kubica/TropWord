@@ -71,19 +71,15 @@ for (const engine of ENGINES) {
         assert.equal(after.trackedChanges.filter(({ author }) => author === ASSISTANT).length, 0);
         const { law, doc } = await decidedParagraph(c);
         // On rejection, Folio removes the assistant's mark so the lawyer's text joins the following
-        // paragraph. OOXML keeps typed text in its own paragraph, but drops an empty split paragraph
-        // along with the lawyer's Enter. Folio leaves the lawyer's Enter pending.
+        // paragraph. Folio leaves the lawyer's Enter pending.
         const accepted = { inside: 'AlphaXBeta\n', end: 'AlphaBeta egz.\n', Enter: 'Alpha\nBeta\n' };
         const rejected = { inside: 'X', end: ' egz.', Enter: '\n' };
-        const dropsEnter = engine === 'ooxml' && edit === 'Enter' && action === 'reject';
-        const contents = action === 'accept' ? accepted[edit] : dropsEnter ? '' : rejected[edit] + (engine === 'ooxml' ? '\n' : '');
+        const contents = action === 'accept' ? accepted[edit] : rejected[edit];
         const expected = `Przed.\n${contents}Po.\n`;
         assert.equal(doc, expected);
-        assert.deepEqual(law, dropsEnter ? [] : [{ id: 9901, text: rejected[edit] }]);
+        assert.deepEqual(law, [{ id: 9901, text: rejected[edit] }]);
         const journal = c.hub.getDecisionLog(c.docId).flatMap(({ changeIds }) => changeIds);
-        const expectedIds = engine === 'folio'
-          ? [proposal.changeId, 'chg_1', ...(edit !== 'end' ? ['chg_9902'] : [])]
-          : pending.map(({ changeId }) => changeId);
+        const expectedIds = [proposal.changeId, 'chg_1', ...(edit !== 'end' ? ['chg_9902'] : [])];
         assert.deepEqual(journal.sort(), expectedIds.sort());
       });
     }

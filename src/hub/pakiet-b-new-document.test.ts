@@ -11,7 +11,7 @@ const lawyer = 'r.pr. Jan Kowalski';
 test('P1-7c: "Nowy dokument" refusals ask to rename the new document; uploads keep the upload wording', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-new-doc-msg-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  const hub = new LexDocxHubService(dir, lawyer);
   t.after(() => hub.close());
 
   await hub.createDocumentFromTemplate({ fileName: 'Umowa_nowa', template: 'blank', fontPreset: 'calibri' });
@@ -47,7 +47,7 @@ test('P1-7c: "Nowy dokument" refusals ask to rename the new document; uploads ke
 test('QA R2 P2-12: "Nowy dokument" refuses path separators and forbidden characters instead of silently sanitizing to c_.docx', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-new-doc-badname-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  const hub = new LexDocxHubService(dir, lawyer);
   t.after(() => hub.close());
 
   for (const bad of ['a/b\\c?.docx', 'folder/umowa.docx', 'umowa?test.docx', 'a:b.docx', '.docx', '...']) {

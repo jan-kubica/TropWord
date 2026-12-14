@@ -107,7 +107,7 @@ for (const engine of ENGINES) test(`[${engine}] N2 fuzz seeds ${seeds.join(',')}
       zip.file('word/footer1.xml', footer);
       zip.file('word/comments.xml', comments);
       fs.writeFileSync(path.join(dir, fileName), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-      const hub = new LexDocxHubService(dir, lawyer, engine);
+      const hub = new LexDocxHubService(dir, lawyer);
       const opened = await hub.openDocument(fileName);
       const names = ['edit', 'insert', 'comment', 'resolve', 'accept', 'reject', 'redline', 'clean'] as const;
       for (let step = 0; step < operationsPerSeed; step += 1) {

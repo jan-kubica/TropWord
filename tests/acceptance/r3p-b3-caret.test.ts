@@ -99,18 +99,3 @@ for (const engine of ENGINES) {
   });
 }
 
-test('[ooxml] R3p B3: an insert after a table is applied when the paragraph after it holds the caret and keeps its text and paraId', async (t) => {
-  // Reviewer probe (ooxml insert after table), tests/acceptance/r3p-b3-caret.test.ts
-  const c = await openCase('ooxml', 'probe', LAWYER, await minimalBytes(doc(para(first, run('First body.')) + cellTable + para(second, run('After table.')))));
-  t.after(c.cleanup);
-  const before = (await inspect(c)).anchors.find((a) => a.visibleText === 'After table.');
-  assert.ok(before);
-  const { paraIds } = await c.hub.paraIdMap(c.docId);
-  c.hub.setEditorFlushGate(async () => ({ pendingParaIds: [], caretParaIds: [paraIds[before.anchorId]] }) as EditorFlushAck);
-  const inserted = await call(c, 'propose_insert_paragraph', { afterAnchorId: 'tbl_0', text: 'New between table and body.', reason: 'Test' });
-  assert.equal(inserted.status, 'applied', inserted.reason);
-  const after = (await inspect(c)).anchors.find((a) => a.visibleText === 'After table.');
-  assert.ok(after);
-  assert.equal((await c.hub.paraIdMap(c.docId)).paraIds[after.anchorId], paraIds[before.anchorId]);
-});
-

@@ -1,5 +1,5 @@
 /**
- * R3: the editing window behind `LEXDOCX_UI=folio` (docs/PLAN-folio.md §1, protocol points 2–7).
+ * R3: the editing window (docs/PLAN-folio.md §1, protocol points 2–7).
  * - folio's DocxEditor in suggesting mode, the lawyer as author; Polish messages through IntlProvider;
  * - accept/reject live only in the LexDocx panel (decision 2): folio's buttons are hidden and the hub refuses a save
  *   that decides a change (plan B).

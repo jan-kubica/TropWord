@@ -28,7 +28,7 @@ test('R2 a case file written by folio is read by the old engine with the flag at
   assert.ok(changeKeys.length > 0 && changeKeys.every((key) => /^chg_\d+$/.test(key)), `durable change keys: ${changeKeys.join(', ')}`);
   assert.ok(commentKeys.length === 1 && /^c_\d+$/.test(commentKeys[0]), `durable comment keys: ${commentKeys.join(', ')}`);
 
-  const old = await reopenCase({ ...c, engine: 'ooxml' });
+  const old = await reopenCase(c);
   const { trackedChanges, comments } = await inspect(old);
   const own = trackedChanges.filter((change) => change.author === 'Asystent') as unknown as Array<{ newText: string; reason: string; needsVerification: boolean }>;
   assert.deepEqual(own.map((change) => [change.newText, change.reason, change.needsVerification]), [['Zleceniobiorca', 'Zgodnie z art. 627 k.c.', true]]);

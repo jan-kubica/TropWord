@@ -65,7 +65,7 @@ test('Legal Design v0: LexDocxHubService.createDocumentFromTemplate creates, ope
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-legal-design-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  const hub = new LexDocxHubService(dir, lawyer);
   t.after(() => hub.close());
 
   // 1. Create Light Legal Design contract (auto-appends .docx)

@@ -9,10 +9,11 @@ import fs from 'node:fs';
 import JSZip from 'jszip';
 import { call, ENGINES, fixtureBytes, inspect, LAWYER, openCase } from '../../tests/acceptance/helpers';
 import type { EngineSession } from '../core/engine-session';
+import type { EngineKind } from '../../tests/helpers/engines';
 
 const QUOTED = '<w:t>w wysokości 10% wynagrodzenia</w:t>';
 
-async function withMutantSave(engine: 'ooxml' | 'folio', mutate: (xml: string) => string, t: { after: (fn: () => void) => void }) {
+async function withMutantSave(engine: EngineKind, mutate: (xml: string) => string, t: { after: (fn: () => void) => void }) {
   const c = await openCase(engine, 'recenzja-lo');
   t.after(c.cleanup);
   await c.hub.saveWorkingCopy(c.docId);

@@ -1,4 +1,4 @@
-/** Starts a real hub process (built UI) on a workspace with synthetic fixtures. R5: folio is the product default; the e2e tests still name the window and the engine, so a change of the default cannot change what they test. */
+/** Starts a real hub process (built UI) on a workspace with synthetic fixtures. */
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +16,7 @@ export interface RunningHub {
   stop(): Promise<void>;
 }
 
-export async function startHub(files: string[], options: { port?: number; workspace?: string; engine?: string; author?: string; stateDir?: string } = {}): Promise<RunningHub> {
+export async function startHub(files: string[], options: { port?: number; workspace?: string; author?: string; stateDir?: string } = {}): Promise<RunningHub> {
   const workspace = options.workspace ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-e2e-'));
   for (const name of files) {
     const target = path.join(workspace, `${name}.docx`);
@@ -30,8 +30,6 @@ export async function startHub(files: string[], options: { port?: number; worksp
     cwd: root,
     env: {
       ...process.env,
-      LEXDOCX_UI: 'folio',
-      LEXDOCX_ENGINE: options.engine ?? 'folio',
       LEX_HUB_TOKEN: TOKEN,
       // QA P1-2: a restart of the same hub keeps its state directory (browser sessions survive, as in real use).
       LEX_HUB_STATE_DIR: options.stateDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-e2e-state-')),

@@ -98,7 +98,7 @@ test('QA R3 P1 / P2: author validation blocks bidi, newline, >200 chars, "Prawni
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r3-author-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const hub = new LexDocxHubService(dir, '', 'folio');
+  const hub = new LexDocxHubService(dir, '');
   t.after(() => hub.close());
   const fixture = path.resolve(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', 'umowa-lo.docx');
   fs.copyFileSync(fixture, path.join(dir, 'umowa.docx'));
@@ -116,7 +116,7 @@ test('QA R3 P1 / P2: author validation blocks bidi, newline, >200 chars, "Prawni
 test('QA R3 P1: pre-export "Prawnik" edits stay recognized as own after first export remembers real name (clean export unblocked)', async (t: TestContext) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r3-prawnik-alias-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const hub = new LexDocxHubService(dir, '', 'ooxml');
+  const hub = new LexDocxHubService(dir, '');
   t.after(() => hub.close());
   const fixture = path.resolve(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', 'umowa-lo.docx');
   fs.copyFileSync(fixture, path.join(dir, 'umowa.docx'));

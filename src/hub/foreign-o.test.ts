@@ -10,7 +10,6 @@ import { ExportClientModal } from '../components/ExportClientModal';
 import type { TrackedChangeSummary } from '../core/types';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { testOnOoxml, pinnedEngine } from '../../tests/helpers/engine-pin';
 
 const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:w16cex="http://schemas.microsoft.com/office/word/2018/wordml/cex"';
 const lawyer = 'r.pr. Jan Kowalski';
@@ -22,7 +21,7 @@ async function openPackage(body: string, extras: Record<string, string> = {}) {
   zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${ns}><w:body>${body}</w:body></w:document>`);
   for (const [name, xml] of Object.entries(extras)) zip.file(name, xml);
   fs.writeFileSync(path.join(dir, fileName), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
-  const hub = new LexDocxHubService(dir, lawyer, pinnedEngine());
+  const hub = new LexDocxHubService(dir, lawyer);
   const opened = await hub.openDocument(fileName);
   const working = path.join(dir, 'Umowa.asystent.docx');
   const readCurrent = () => fs.readFileSync(fs.existsSync(working) ? working : path.join(dir, fileName));
@@ -36,93 +35,6 @@ async function openPackage(body: string, extras: Record<string, string> = {}) {
     close: () => fs.rmSync(dir, { recursive: true, force: true }),
   };
 }
-
-testOnOoxml('O1 a revision or comment with no author counts as another author', async () => {
-  const cleanBodies = [
-    `<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="50"><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:t>Klauzula</w:t></w:r></w:p>`,
-    `<w:p><w:pPr><w:pPrChange w:id="51"><w:pPr><w:jc w:val="center"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>Klauzula</w:t></w:r></w:p>`,
-    `<w:tbl><w:tblPr><w:tblPrChange w:id="52"><w:tblPr/></w:tblPrChange></w:tblPr>` +
-      `<w:tr><w:trPr><w:trPrChange w:id="53"><w:trPr/></w:trPrChange></w:trPr>` +
-      `<w:tc><w:tcPr><w:tcPrChange w:id="54"><w:tcPr/></w:tcPrChange></w:tcPr>` +
-      `<w:p><w:r><w:t>Komórka</w:t></w:r></w:p></w:tc></w:tr></w:tbl>`,
-    `<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="5" w16cex:author="Anna Nowak"><w:rPr/></w:rPrChange></w:rPr><w:t>Tekst</w:t></w:r></w:p>`,
-  ];
-  for (const body of cleanBodies) {
-    const doc = await openPackage(body);
-    try {
-      await assert.rejects(() => doc.hub.exportForClient(doc.opened.docId, 'clean'), /blokuje plik \.final\.docx|Eksport czysty \(\.final\.docx\) jest zablokowany/);
-      assert.equal(fs.existsSync(path.join(doc.dir, 'Umowa.final.docx')), false);
-    } finally {
-      doc.close();
-    }
-  }
-
-  const hidden = `<w:del w:id="55"><w:r><w:delText>BezAutora</w:delText></w:r></w:del>`;
-  const wrapped = `<w:p><w:r><w:t>Wstęp </w:t></w:r><w:ins w:id="1" w:author="Asystent" w:date="2026-01-01T10:00:00Z"><w:r><w:t>Tekst </w:t></w:r>${hidden}</w:ins></w:p>`;
-  const accepted = await openPackage(wrapped);
-  try {
-    const result = await accepted.hub.resolveChange(accepted.opened.docId, 'chg_1', 'accept');
-    const xml = await accepted.partOf(accepted.readCurrent(), 'word/document.xml');
-    const kept = result.result.status === 'rejected' || xml.includes('BezAutora');
-    assert.equal(kept, true, result.result.reason);
-    if (result.result.status === 'rejected') assert.match(xml, /BezAutora/);
-  } finally {
-    accepted.close();
-  }
-
-  const beside = await openPackage(
-    `<w:p><w:r><w:rPr><w:i/></w:rPr><w:t>Wstęp </w:t></w:r><w:r><w:rPr><w:b/><w:rPrChange w:id="5"><w:rPr/></w:rPrChange></w:rPr><w:t>klauzula</w:t></w:r></w:p>`,
-  );
-  try {
-    const edited = await beside.hub.executeMcpTool('propose_edit', {
-      docId: beside.opened.docId, anchorId: 'p_001', oldText: 'Wstęp', newText: 'Wprowadzenie', reason: 'Korekta',
-    }) as { status: string };
-    const xml = await beside.partOf(beside.readCurrent(), 'word/document.xml');
-    assert.equal(edited.status, 'applied');
-    assert.equal((xml.match(/<w:rPrChange\b/g) ?? []).length, 1);
-    assert.match(xml, /<w:rPrChange w:id="5"><w:rPr\/><\/w:rPrChange>/);
-  } finally {
-    beside.close();
-  }
-
-  const namespaced = await openPackage(
-    `<w:p><w:r><w:t>To jest </w:t></w:r><w:r><w:rPr><w:b/><w:rPrChange w:id="19" w15:author="Anna Nowak" w:date="2026-01-02T10:00:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t>ważne</w:t></w:r><w:r><w:t> postanowienie.</w:t></w:r></w:p>`,
-  );
-  try {
-    const edited = await namespaced.hub.executeMcpTool('propose_edit', {
-      docId: namespaced.opened.docId, anchorId: 'p_001', oldText: 'postanowienie', newText: 'zastrzeżenie', reason: 'Precyzja',
-    }) as { status: string; reason?: string };
-    const xml = await namespaced.partOf(namespaced.readCurrent(), 'word/document.xml');
-    assert.equal(edited.status, 'applied', edited.reason);
-    assert.match(xml, /w15:author="Anna Nowak"/);
-    assert.match(xml, /<w:rPrChange w:id="19" w15:author="Anna Nowak" w:date="2026-01-02T10:00:00Z"><w:rPr\/><\/w:rPrChange>/);
-  } finally {
-    namespaced.close();
-  }
-
-  const comments = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments ${ns}><w:comment w:id="7" w:initials="AN" w:date="2026-01-01T11:00:00Z"><w:p><w:r><w:t>Uwaga z inicjałami</w:t></w:r></w:p></w:comment></w:comments>`;
-  const marked = `<w:p><w:commentRangeStart w:id="7"/><w:r><w:t>A </w:t></w:r><w:ins w:id="1" w:author="Asystent" w:date="2026-01-01T10:00:00Z"><w:r><w:t>Tekst</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r></w:ins></w:p>`;
-  const commentDoc = await openPackage(marked, { 'word/comments.xml': comments });
-  try {
-    const rejected = await commentDoc.hub.resolveChange(commentDoc.opened.docId, 'chg_1', 'reject');
-    const xml = await commentDoc.partOf(commentDoc.readCurrent(), 'word/document.xml');
-    const kept = rejected.result.status === 'rejected' || xml.includes('commentRangeEnd');
-    assert.equal(kept, true, rejected.result.reason);
-    assert.match(xml, /commentRangeEnd/);
-    assert.match(await commentDoc.partOf(commentDoc.readCurrent(), 'word/comments.xml'), /Uwaga z inicjałami/);
-  } finally {
-    commentDoc.close();
-  }
-
-  const redline = await openPackage(`<w:p><w:ins w:id="1" w:rsidR="00AA11BB"><w:r w:rsidR="00AA11BB"><w:t>BezAutora</w:t></w:r></w:ins></w:p>`);
-  try {
-    const out = await redline.hub.exportForClient(redline.opened.docId, 'redline');
-    const xml = await redline.partOf(fs.readFileSync(out.outputPath), 'word/document.xml');
-    assert.match(xml, /w:rsidR="00AA11BB"/);
-  } finally {
-    redline.close();
-  }
-});
 
 test('O2 every XML part under word stays outside another author\'s markup', async () => {
   const anna = 'Anna Nowak';
@@ -303,79 +215,6 @@ test('O4 a table or numbering revision blocks the clean export before it starts'
     assert.equal(cleanButtonDisabled('Umowa.docx', hidden.opened.snapshot.trackedChanges), true);
   } finally {
     hidden.close();
-  }
-});
-
-testOnOoxml('O5 an edit beside a namespaced format change applies, and a foreign property change is left untouched', async () => {
-  const anna = 'Anna Nowak';
-  const run = `<w:r><w:rPr><w:b/><w:rPrChange w:id="19" w15:author="${anna}" w:date="2026-01-02T10:00:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t>ważne</w:t></w:r>`;
-  const beside = await openPackage(`<w:p><w:r><w:t>To jest </w:t></w:r>${run}<w:r><w:t> postanowienie.</w:t></w:r></w:p>`);
-  try {
-    const edited = await beside.hub.executeMcpTool('propose_edit', {
-      docId: beside.opened.docId, anchorId: 'p_001', oldText: 'postanowienie', newText: 'zastrzeżenie', reason: 'Precyzja',
-    }) as { status: string; reason?: string };
-    const xml = await beside.partOf(beside.readCurrent(), 'word/document.xml');
-    assert.equal(edited.status, 'applied', edited.reason);
-    assert.ok(xml.includes(run));
-  } finally {
-    beside.close();
-  }
-
-  const mark = `<w:ins w:id="100" w:author="${anna}" w:date="2026-01-01T10:00:33Z"/>`;
-  const body = `<w:p><w:pPr><w:pPrChange w:id="99" w:author="${anna}" w:date="2026-01-02T10:00:00Z"><w:pPr><w:rPr>${mark}</w:rPr></w:pPr></w:pPrChange></w:pPr><w:r><w:t>Tekst</w:t></w:r></w:p>`;
-  const redline = await openPackage(body);
-  try {
-    const out = await redline.hub.exportForClient(redline.opened.docId, 'redline');
-    const xml = await redline.partOf(fs.readFileSync(out.outputPath), 'word/document.xml');
-    assert.ok(xml.includes(mark));
-    assert.equal(xml.includes('w:author="r.pr. Jan Kowalski"'), false);
-  } finally {
-    redline.close();
-  }
-
-  // A successful redline export keeps the whole foreign property change, with its rsid and date.
-  const foreignChange =
-    `<w:pPrChange w:id="99" w:author="${anna}" w:date="2026-01-02T10:00:33Z" w:rsidR="AAAA1111" w:rsidRPr="BBBB2222">` +
-    `<w:pPr w:rsidR="CCCC3333"><w:jc w:val="both"/><w:rPr w:rsidRPr="DDDD4444"><w:ins w:id="100" w:author="${anna}" w:date="2026-01-01T10:00:33Z" w:rsidR="EEEE5555"/></w:rPr></w:pPr></w:pPrChange>`;
-  const own = `<w:p w:rsidR="FFFF6666"><w:pPr w:rsidR="FFFF7777">${foreignChange}</w:pPr><w:r w:rsidR="FFFF8888"><w:t>Tekst</w:t></w:r></w:p>`;
-  const whole = await openPackage(own);
-  try {
-    const out = await whole.hub.exportForClient(whole.opened.docId, 'redline');
-    const xml = await whole.partOf(fs.readFileSync(out.outputPath), 'word/document.xml');
-    assert.ok(xml.includes(foreignChange), 'the other author\'s property change is byte for byte, with its rsid and date');
-    for (const stripped of ['FFFF6666', 'FFFF7777', 'FFFF8888']) assert.equal(xml.includes(stripped), false, stripped);
-  } finally {
-    whole.close();
-  }
-});
-
-testOnOoxml('O6 a refused save keeps the paragraph anchors from the last checkpoint', async () => {
-  const body =
-    `<w:p><w:r><w:t>Akapit bezpieczny.</w:t></w:r></w:p>` +
-    `<w:p><w:r><w:t>Wstęp </w:t></w:r><w:ins w:id="1" w:author="Asystent" w:date="2026-01-01T10:00:00Z"><w:r><w:t>Tekst </w:t></w:r>` +
-    `<w:del w:id="2" w:author="Anna Nowak" w:date="2026-01-01T11:00:00Z"><w:r><w:delText>Cudze</w:delText></w:r></w:del></w:ins></w:p>`;
-  const doc = await openPackage(body);
-  try {
-    const edited = await doc.hub.executeMcpTool('propose_edit', {
-      docId: doc.opened.docId, anchorId: 'p_001', oldText: 'bezpieczny', newText: 'zmieniony', reason: 'Test',
-    }) as { status: string };
-    const inserted = await doc.hub.executeMcpTool('propose_insert_paragraph', {
-      docId: doc.opened.docId, afterAnchorId: 'p_001', text: 'Wstawiony akapit', reason: 'Test',
-    }) as { status: string };
-    assert.equal(edited.status, 'applied');
-    assert.equal(inserted.status, 'applied');
-    const anchorsBefore = doc.opened.model.blocks.map((block) => block.kind === 'paragraph' ? block.anchorId : block.tableId);
-    const target = doc.opened.model.blocks.find((block) => block.kind === 'paragraph' && block.anchorId === 'p_002');
-    assert.ok(target && target.kind === 'paragraph');
-    target.segments = [{ id: 'x', type: 'text', text: 'Wstęp Tekst' }];
-    target.dirty = true;
-    doc.opened.model.dirtyAnchors = ['p_002'];
-    const saved = await doc.hub.executeMcpTool('save_working_copy', { docId: doc.opened.docId }) as { status?: string };
-    const anchorsAfter = doc.opened.model.blocks.map((block) => block.kind === 'paragraph' ? block.anchorId : block.tableId);
-    assert.equal(saved.status, 'rejected');
-    assert.deepEqual(anchorsAfter, anchorsBefore);
-  } finally {
-    doc.close();
   }
 });
 

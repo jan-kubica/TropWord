@@ -4,21 +4,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inspect, openCase, reopenCase, ENGINES, type Case } from '../../tests/acceptance/helpers';
+import { openCase, reopenCase, ENGINES } from '../../tests/acceptance/helpers';
 import { anchorText, decide, expectedVisible, paragraphsDocument, propose, type ModelProposal } from '../../tests/acceptance/proposal-model';
-
-/** After a reopen the old engine numbers changes anew: pending proposals are found again in document order. */
-async function relink(c: Case, anchorId: string, original: string, proposals: ModelProposal[]): Promise<void> {
-  const changes = (await inspect(c)).trackedChanges.filter((change) => change.anchorId === anchorId);
-  const used = new Set<string>();
-  for (const p of proposals.filter((q) => q.state === 'pending').sort((a, b) => a.start - b.start)) {
-    const found = changes.find((change) => !used.has(change.changeId) &&
-      (p.newText ? change.newText === p.newText : change.oldText === original.slice(p.start, p.end)));
-    assert.ok(found, `proposal at ${p.start} found again after the reopen`);
-    used.add(found.changeId);
-    p.changeId = found.changeId;
-  }
-}
 
 interface Scenario {
   name: string;
@@ -51,7 +38,6 @@ for (const engine of ENGINES) {
         }
         if (reopen) {
           c = await reopenCase(c);
-          if (engine === 'ooxml') await relink(c, 'p_002', scenario.original, proposals);
         }
         for (const [index, action] of scenario.decisions) {
           if (proposals[index].state !== 'pending') continue;

@@ -578,14 +578,12 @@ export function documentXml(bytes: Uint8Array): Promise<string> {
 const KIND_PL: Record<string, string> = { ins: 'wstawienie', del: 'usunięcie' };
 
 /**
- * The folio engine (`@stll/folio-core` FolioDocxReviewer) behind the EngineSession seam (R2, flag
- * LEXDOCX_ENGINE=folio). folio applies the operations and writes the bytes; the read projection (the DocumentModel
+ * The folio engine (`@stll/folio-core` FolioDocxReviewer) behind the EngineSession seam (R2). folio applies the operations and writes the bytes; the read projection (the DocumentModel
  * the validators, the audit and the MCP answers read) is parsed from those bytes after every operation, so
  * anchors stay `p_NNN` / `tbl_…` and change ids are `chg_<w:id>`. Every operation is saved in memory at once and
  * checked by the scope guard; a violation is a refusal and the session returns to its last good bytes.
  */
 export class FolioEngineSession implements EngineSession {
-  readonly engine = 'folio' as const;
   private reviewer: FolioDocxReviewer;
   private current: Uint8Array;
   private good: Uint8Array;

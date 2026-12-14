@@ -8,13 +8,12 @@ import { readSavedAuthor, removeHubDescriptor, writeHubDescriptor, writeSavedAut
 import { openInBrowser } from './src/hub/open-browser';
 import { findPackageRoot, isServerBundleFile } from './src/hub/prebuilt.mjs';
 import { LexDocxHubService } from './src/hub/hub-service';
-import type { EngineKind } from './src/core/engine-session';
 import { EDITOR_FLUSH_TIMEOUT_MS } from './src/hub/editor-sync';
 import type { DocumentSnapshot } from './src/core/types';
 import { parseCliArgs } from './src/server/cli-args';
 import {
   assertUiDirectoriesSafe, createHostOriginGuards, installApiGuards, installAuthLoopbackGuard, isIpv4Loopback,
-  slimModelForFolio, uiFromEnvironment, type UiKind,
+  slimModelForFolio,
 } from './src/server/http-guards';
 import { BROWSER_SESSION_TTL_MS, createBrowserSessions } from './src/server/browser-sessions';
 import { attachLiveSync } from './src/server/live-sync';
@@ -28,9 +27,8 @@ import { registerCompareRoutes } from './src/server/routes/compare';
 import { registerMcpRoutes } from './src/server/routes/mcp';
 
 // Public surface of the server module (tests and launchers import these from here).
-export { BROWSER_SESSION_TTL_MS, uiFromEnvironment, slimModelForFolio };
+export { BROWSER_SESSION_TTL_MS, slimModelForFolio };
 export { slimResponseBody, slimSnapshotForFolio } from './src/server/http-guards';
-export type { UiKind };
 
 /**
  * Directory of this package (not the process cwd): the built UI lives in `<packageRoot>/dist`. Found by walking up
@@ -58,10 +56,6 @@ interface ServerOptions {
   stateDir?: string;
   /** R3: how long an agent's operation waits for the editing window's save (decision 7: up to about 3 s). */
   editorFlushTimeoutMs?: number;
-  /** R3: which window the page shows (`LEXDOCX_UI=sheet|folio`, default `folio` since R5). */
-  ui?: UiKind;
-  /** R5: the engine of the hub; absent = `LEXDOCX_ENGINE`, folio by default. Tests of the old engine name it. */
-  engine?: EngineKind;
   /**
    * R3n D1: keep window sessions across a hub restart (the CLI hub does; tests opt in): SHA-256 hashes of the session
    * ids with their expiry, in `browser-sessions-<port>.json` of the state directory (mode 0600).
@@ -84,8 +78,6 @@ export async function createServer({
   demo = false,
   stateDir = hubStateDir(),
   editorFlushTimeoutMs = EDITOR_FLUSH_TIMEOUT_MS,
-  ui = uiFromEnvironment(),
-  engine,
   persistBrowserSessions = false,
   browserSessionTtlMs = BROWSER_SESSION_TTL_MS,
 }: ServerOptions = {}) {
@@ -100,7 +92,7 @@ export async function createServer({
 
   assertUiDirectoriesSafe({ serveUi, dev, packageRoot, workspaceDir: WORKSPACE_DIR, uiDir, stateDir });
 
-  const hub = new LexDocxHubService(WORKSPACE_DIR, author, engine, {
+  const hub = new LexDocxHubService(WORKSPACE_DIR, author, {
     onRememberAuthor: (remembered) => {
       writeSavedAuthor(remembered, stateDir);
     },
@@ -145,7 +137,7 @@ export async function createServer({
   installAuthLoopbackGuard(app);
 
   const routeContext: ServerRouteContext = {
-    app, hub, requireAuth, withStateStamp, defaultAuthor: DEFAULT_AUTHOR, sessionToken, ui, getPort: () => PORT, launchUrl, sessions, isAllowedOrigin,
+    app, hub, requireAuth, withStateStamp, defaultAuthor: DEFAULT_AUTHOR, sessionToken, getPort: () => PORT, launchUrl, sessions, isAllowedOrigin,
   };
   registerAuthRoutes(routeContext);
   registerWorkspaceRoutes(routeContext);

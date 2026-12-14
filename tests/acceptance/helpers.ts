@@ -1,24 +1,21 @@
 /**
  * Wspolne narzedzia testow akceptacyjnych (R1). Testy chodza przez API huba (LexDocxHubService: narzedzia MCP,
  * decyzje, zapis, eksport) i porownuja pakiety ZIP, wiec nie zalezą od silnika. Parametr silnika:
- * `ENGINES`: domyslnie oba silniki (ooxml, folio), zeby `npm test` i CI sprawdzaly folio; `LEXDOCX_ACCEPTANCE_ENGINES=ooxml` zaweza liste.
+ * `ENGINES`: jedyny silnik to folio (D16: silnik ooxml usuniety); lista zostaje, zeby petle testow zostaly bez zmian.
  * Dane wylacznie syntetyczne (fikstury z tests/fixtures/edytor).
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { ENGINE_KINDS, type EngineKind } from '../../src/core/engine-session';
+import { ENGINES, type EngineKind } from '../helpers/engines';
 import { LexDocxHubService } from '../../src/hub/hub-service';
 import { decodeXmlBytes } from '../../src/core/xml-text';
 import type { PackageParts } from '../../src/core/canon-xml';
 
 export const LAWYER = 'r.pr. Jan Kowalski';
 
-export const ENGINES: readonly EngineKind[] = (process.env.LEXDOCX_ACCEPTANCE_ENGINES ?? 'ooxml,folio')
-  .split(',')
-  .map((name) => name.trim())
-  .filter((name): name is EngineKind => (ENGINE_KINDS as readonly string[]).includes(name));
+export { ENGINES };
 
 const fixturesDir = path.join(import.meta.dirname, '..', 'fixtures', 'edytor');
 
@@ -56,7 +53,7 @@ export async function openCase(engine: EngineKind, fixture: string, author = LAW
   const fileName = `${fixture}.docx`;
   const original = bytes ?? fixtureBytes(fixture);
   fs.writeFileSync(path.join(dir, fileName), original);
-  const hub = new LexDocxHubService(dir, author, engine);
+  const hub = new LexDocxHubService(dir, author);
   const opened = await hub.openDocument(fileName, 'review');
   return {
     engine,
@@ -72,7 +69,7 @@ export async function openCase(engine: EngineKind, fixture: string, author = LAW
 
 /** A new hub over the same workspace: opens again from the working copy on disk, as after a restart. */
 export async function reopenCase(source: Case, author = LAWYER): Promise<Case> {
-  const hub = new LexDocxHubService(source.dir, author, source.engine);
+  const hub = new LexDocxHubService(source.dir, author);
   const opened = await hub.openDocument(source.fileName, 'review');
   return { ...source, hub, docId: opened.docId, cleanup: source.cleanup };
 }

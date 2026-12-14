@@ -10,7 +10,6 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
-import { pinnedEngine } from '../../tests/helpers/engine-pin';
 import { buildDeterministicDocx } from '../../tests/helpers/r-tc-fixtures';
 import { collapseCompanionParagraphMarks } from '../components/review-flow';
 
@@ -35,7 +34,7 @@ async function proposeFirstEdit(hub: LexDocxHubService, docId: string) {
 test('QA R4 P0: an approved Assistant proposal stays tracked for the client and is merged only in the clean export', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-approve-'));
   try {
-    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub = new LexDocxHubService(dir, LAWYER);
     await hub.ensureSampleContracts();
     const opened = await hub.openDocument('Umowa_wspolpracy_IT_2026.docx', 'review');
     const changeId = await proposeFirstEdit(hub, opened.docId);
@@ -60,7 +59,7 @@ test('QA R4 P0: an approved Assistant proposal stays tracked for the client and 
     assert.doesNotMatch(klient, /Asystent/);
 
     // Reopen: the approval comes back from the session file.
-    const hub2 = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub2 = new LexDocxHubService(dir, LAWYER);
     const reopened = await hub2.openDocument('Umowa_wspolpracy_IT_2026.docx', 'review');
     const session = JSON.parse(fs.readFileSync(reopened.model.sessionPath, 'utf8')) as { approvedChangeIds?: string[] };
     assert.ok(session.approvedChangeIds?.includes(changeId));
@@ -83,7 +82,7 @@ test('QA R4 P0: an approved Assistant proposal stays tracked for the client and 
 test('QA R4 P0: approval refuses another author\'s change; the clean export merges an approved change', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-approve2-'));
   try {
-    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub = new LexDocxHubService(dir, LAWYER);
     await hub.ensureSampleContracts();
     const opened = await hub.openDocument('Umowa_wspolpracy_IT_2026.docx', 'review');
     const foreign = opened.snapshot.trackedChanges.find((change) => change.author !== 'Asystent' && change.author !== LAWYER)!;
@@ -113,7 +112,7 @@ test('QA R4 P0: approval refuses another author\'s change; the clean export merg
 test('QA R4 F2: deleting the whole text of a paragraph deletes the paragraph, so no empty numbered item stays behind', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'folio engine only (the legacy engine keeps the mark)' : false }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-delpara-'));
   try {
-    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub = new LexDocxHubService(dir, LAWYER);
     await hub.ensureSampleContracts();
     const opened = await hub.openDocument('Umowa_wspolpracy_IT_2026.docx', 'review');
     const inspected = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as { anchors: Array<{ anchorId: string; visibleText: string; hasTrackedChanges: boolean; hasAutoNumbering?: boolean }> };
@@ -145,7 +144,7 @@ test('QA R4 F2: deleting the whole text of a paragraph deletes the paragraph, so
 test('QA R4 F3: propose_insert_paragraph with afterText refuses an anchor that moved after an earlier insert', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'the legacy engine gives an inserted paragraph a new id, so nothing moves' : false }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-aftertext-'));
   try {
-    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub = new LexDocxHubService(dir, LAWYER);
     await hub.ensureSampleContracts();
     const opened = await hub.openDocument('Umowa_wspolpracy_IT_2026.docx', 'review');
     const inspected = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as { anchors: Array<{ anchorId: string; visibleText: string }> };
@@ -169,7 +168,7 @@ test('QA R4 F3: propose_insert_paragraph with afterText refuses an anchor that m
 test('QA R4 review: an approval bound to other content (split or reused id) is dropped, so the change is open again', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'the legacy engine re-keys changes on reopen' : false }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-approve-fp-'));
   try {
-    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub = new LexDocxHubService(dir, LAWYER);
     await hub.ensureSampleContracts();
     const opened = await hub.openDocument('Umowa_wspolpracy_IT_2026.docx', 'review');
     const changeId = await proposeFirstEdit(hub, opened.docId);
@@ -179,7 +178,7 @@ test('QA R4 review: an approval bound to other content (split or reused id) is d
     // Simulate an id that now names other content (e.g. a split by typing, or an id reused by Word).
     session.approvedFingerprints![changeId] = 'f'.repeat(64);
     fs.writeFileSync(opened.model.sessionPath, JSON.stringify(session, null, 2));
-    const hub2 = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub2 = new LexDocxHubService(dir, LAWYER);
     const reopened = await hub2.openDocument('Umowa_wspolpracy_IT_2026.docx', 'review');
     const again = await hub2.executeMcpTool('inspect_document', { docId: reopened.docId }) as { trackedChanges: Array<{ changeId: string; approved?: boolean }> };
     assert.equal(again.trackedChanges.find((change) => change.changeId === changeId)?.approved, undefined);
@@ -192,7 +191,7 @@ test('QA R4 verify: an approved whole-paragraph deletion leaves no empty numbere
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-delpara-final-'));
   try {
     fs.copyFileSync(path.resolve(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', 'umowa-lo.docx'), path.join(dir, 'umowa-lo.docx'));
-    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub = new LexDocxHubService(dir, LAWYER);
     const opened = await hub.openDocument('umowa-lo.docx', 'review');
     const inspected = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as { anchors: Array<{ anchorId: string; visibleText: string }> };
     const target = inspected.anchors.find((a) => a.visibleText.startsWith('przekazania dokumentacji'))!;
@@ -231,7 +230,7 @@ test('QA R4 verify: comparing a sent .final.docx with a file holding a formattin
     };
     fs.writeFileSync(path.join(dir, 'umowa-lo.final.docx'), await variant((x) => x.replace('dzieła', 'MARKERKLAW')));
     fs.writeFileSync(path.join(dir, 'umowa-fmt.docx'), await variant((x) => x.replace(/(<w:p\b[^>]*>)(<w:pPr>)/, '$1$2<w:jc w:val="center"/><w:pPrChange w:id="991" w:author="Jan Kowalski" w:date="2026-12-01T10:00:00Z"><w:pPr/></w:pPrChange>')));
-    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub = new LexDocxHubService(dir, LAWYER);
     for (const mode of ['accept', 'reject'] as const) {
       const res = await hub.compareWorkspaceDocuments({ left: 'umowa-lo.final.docx', right: 'umowa-fmt.docx', openChanges: { right: mode }, overwrite: true } as never) as { ok: boolean; reason?: string };
       assert.equal(res.ok, true, res.reason);
@@ -261,7 +260,7 @@ test('QA R4 review: a paragraph holding a formula is never deleted whole; only i
       '<w:p w14:paraId="10000002" w14:textId="77777777"><w:r><w:t xml:space="preserve">Wzór kary: </w:t></w:r><m:oMath><m:r><m:t>k=0,1</m:t></m:r></m:oMath></w:p>',
       '<w:p w14:paraId="10000003" w14:textId="77777777"><w:r><w:t>Koniec.</w:t></w:r></w:p>',
     ]));
-    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub = new LexDocxHubService(dir, LAWYER);
     const opened = await hub.openDocument('umowa.docx', 'review');
     const inspected = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as { anchors: Array<{ anchorId: string; visibleText: string }> };
     const target = inspected.anchors.find((a) => a.visibleText.startsWith('Wzór kary'))!;
@@ -283,7 +282,7 @@ test('QA R4 review: a whole-paragraph deletion leaves no empty ghost card, and i
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-ghost-'));
   try {
     fs.copyFileSync(path.resolve(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', 'umowa-lo.docx'), path.join(dir, 'umowa-lo.docx'));
-    const hub = new LexDocxHubService(dir, LAWYER, pinnedEngine());
+    const hub = new LexDocxHubService(dir, LAWYER);
     const opened = await hub.openDocument('umowa-lo.docx', 'review');
     const inspected = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as { anchors: Array<{ anchorId: string; visibleText: string }> };
     const target = inspected.anchors.find((a) => a.visibleText.startsWith('przekazania dokumentacji'))!;

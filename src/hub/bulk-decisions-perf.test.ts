@@ -133,7 +133,7 @@ async function openDoc(t: TestContext, bytes: Buffer) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-bulk-perf-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'Umowa.docx'), bytes);
-  const hub = new LexDocxHubService(dir, 'Mecenas Testowy', 'folio');
+  const hub = new LexDocxHubService(dir, 'Mecenas Testowy');
   t.after(() => hub.close());
   const opened = await hub.openDocument('Umowa.docx');
   return { hub, docId: opened.docId, opened };

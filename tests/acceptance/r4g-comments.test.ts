@@ -52,11 +52,6 @@ for (const engine of ENGINES) {
     const none = await c.hub.exportForClient(c.docId, 'redline', NAME);
     assert.equal(commentCount(partText(await loadParts(fs.readFileSync(none.outputPath)), 'word/comments.xml')), 0, 'default: none included');
 
-    // R4j: choosing threads needs the identity of a comment (a paraId), which only the folio engine writes.
-    if (engine === 'ooxml') {
-      await assert.rejects(() => c.hub.exportForClient(c.docId, 'redline', NAME, { includeAssistantCommentIds: [first.id], includeAssistantCommentFingerprints: { [first.id]: first.fingerprint! } } as never), /silnik\w* folio/);
-      return;
-    }
     const picked = await c.hub.exportForClient(c.docId, 'redline', NAME, { includeAssistantCommentIds: [first.stableId!], includeAssistantCommentFingerprints: { [first.stableId!]: first.fingerprint! } } as never);
     const parts = await loadParts(fs.readFileSync(picked.outputPath));
     const comments = partText(parts, 'word/comments.xml');
@@ -82,8 +77,6 @@ for (const engine of ENGINES) {
     const comments = partText(await loadParts(fs.readFileSync(out.outputPath)), 'word/comments.xml');
     assert.equal(commentCount(comments), 0, 'the whole thread and the other comment are out');
     assert.equal(comments.includes('Odpowiedź prawnika'), false, 'a reply is not left without its comment');
-    // R4j: choosing a thread needs the identity (paraId) of its comment: folio only.
-    if (engine === 'ooxml') return;
     const rootThread = (await threadsOf(c)).find((thread) => thread.id === rootId)!;
     const kept = await c.hub.exportForClient(c.docId, 'redline', NAME, { includeAssistantCommentIds: [rootThread.stableId!], includeAssistantCommentFingerprints: { [rootThread.stableId!]: rootThread.fingerprint! } } as never);
     const keptComments = partText(await loadParts(fs.readFileSync(kept.outputPath)), 'word/comments.xml');
@@ -128,11 +121,6 @@ for (const engine of ENGINES) {
     const assistant = threads.find((thread) => thread.author === 'Asystent')!;
     const workingBefore = partText(await workingParts(c), 'word/comments.xml');
 
-    // R4j: a mark needs the identity (paraId) of the comment: folio only.
-    if (engine === 'ooxml') {
-      await assert.rejects(() => c.hub.setCommentInternal(c.docId, mine.id, true), /silnik\w* folio/);
-      return;
-    }
     await assert.rejects(() => c.hub.setCommentInternal(c.docId, assistant.id, true), /Tylko własne komentarze prawnika/);
     await assert.rejects(() => c.hub.setCommentInternal(c.docId, 'c_9999', true), /Nie ma komentarza o identyfikatorze c_9999/);
     await c.hub.setCommentInternal(c.docId, mine.id, true);

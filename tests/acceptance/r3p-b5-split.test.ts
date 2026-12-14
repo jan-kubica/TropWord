@@ -13,7 +13,7 @@ import JSZip from 'jszip';
 import { FolioDocxReviewer } from '@stll/folio-core/server';
 import { docxForeignPartChanges } from '../../src/components/story-guard';
 import { ENGINES, LAWYER, call, inspect, openCase, type Case } from './helpers';
-import type { EngineKind } from '../../src/core/engine-session';
+import type { EngineKind } from '../helpers/engines';
 
 
 const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';

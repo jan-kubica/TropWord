@@ -28,7 +28,7 @@ for (const engine of ENGINES) {
         '<w:ins w:id="7" w:author="Asystent"><w:r><w:t>art. 471 k.c.</w:t></w:r></w:ins></w:p></w:body></w:document>',
       'word/comments.xml': `${HEAD}<w:comments ${W}><w:comment w:id="3" w:author="Asystent" w:initials="A"><w:p><w:r><w:t>Cytat z art. 471 k.c.</w:t></w:r></w:p></w:comment></w:comments>`,
     }));
-    const hub = new LexDocxHubService(dir, undefined, engine);
+    const hub = new LexDocxHubService(dir, undefined);
     const { docId, model } = await hub.openDocument('Test.docx');
     await hub.saveWorkingCopy(docId);
     const sidecar = JSON.parse(fs.readFileSync(model.sessionPath, 'utf8'));
@@ -48,7 +48,7 @@ for (const engine of ENGINES) {
     }];
     fs.writeFileSync(model.sessionPath, JSON.stringify(sidecar));
 
-    const resumed = new LexDocxHubService(dir, undefined, engine);
+    const resumed = new LexDocxHubService(dir, undefined);
     const opened = await resumed.openDocument('Test.docx');
     const [change] = opened.snapshot.trackedChanges;
     assert.equal(change.verifications[0].checks[0].status, 'checked_found');

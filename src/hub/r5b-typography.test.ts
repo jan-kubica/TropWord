@@ -14,7 +14,7 @@ import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
 import type { DocumentSnapshot } from '../core/types';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
-import { ENGINE_KINDS, type EngineKind } from '../core/engine-session';
+import { ENGINE_KINDS, type EngineKind } from '../../tests/helpers/engines';
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 const FOREIGN = '<w:p><w:ins w:id="7" w:author="Jan Kowalski" w:date="2024-01-01T00:00:00Z"><w:r>' +
@@ -30,7 +30,7 @@ async function open(t: TestContext, engine: EngineKind, body: string, mode: 'rev
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-r5b-typo-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'Typografia.docx'), await synthetic(body));
-  const hub = new LexDocxHubService(dir, 'Mecenas Testowy', engine);
+  const hub = new LexDocxHubService(dir, 'Mecenas Testowy');
   const doc = await hub.openDocument('Typografia.docx', mode);
   return { hub, docId: doc.docId };
 }
@@ -50,9 +50,8 @@ for (const engine of ENGINE_KINDS) {
     assert.equal(proposed.status, 'applied', JSON.stringify(proposed));
     const typography = await call(hub, 'apply_typography', { docId, scope: 'new_changes_only' });
     assert.equal(typography.status, 'applied', JSON.stringify(typography));
-    // The old engine already gives a proposal's new text the typography (editor-adapter); folio writes it as the agent
-    // sent it (ADR-003, T10), so here only folio has something left to rewrite. The result is the same text.
-    assert.equal(typography.updatedSegments, engine === 'ooxml' ? 0 : 1);
+    // Folio writes a proposal's new text as the agent sent it (ADR-003, T10), so here it has something left to rewrite.
+    assert.equal(typography.updatedSegments, 1);
     const snapshot = await inspect(hub, docId);
     assert.deepEqual(texts(snapshot), ['Stary tekst „nowy” w\u00a0domu – 10\u00a0zł umowy.', 'Cudze "w domu" 10 zł - koniec']);
     const own = snapshot.trackedChanges.filter((change) => change.author === 'Asystent');

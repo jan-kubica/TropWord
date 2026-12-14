@@ -65,7 +65,7 @@ test('PB-02 every test file that runs LibreOffice is in the soffice bucket (and 
   }
   // Known LibreOffice users at the time of writing: a regression here means a file silently left the soffice job.
   for (const file of [
-    'src/hub/hub-service.test.ts', 'src/core/r6-b3-heading-styles.test.ts', 'tests/acceptance/r4-folio-markup.test.ts',
+    'src/core/r6-b3-heading-styles.test.ts', 'tests/acceptance/r4-folio-markup.test.ts',
     'tests/acceptance/r7a-word-files.test.ts', 'tests/acceptance/r-wc6-wordcraft-roundtrip.test.ts',
   ]) assert.ok(soffice.includes(file), file);
   // Only the lock functions of the helper: no LibreOffice needed.
@@ -77,22 +77,17 @@ test('PB-02 every test file that runs LibreOffice is in the soffice bucket (and 
 test('PB-03 package.json and ci.yml take their test files only from scripts/run-tests.mjs (no second copy of the globs)', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
   assert.match(pkg.scripts.test, /^node scripts\/run-tests\.mjs$/);
-  assert.match(pkg.scripts['test:ooxml'], /LEXDOCX_ENGINE=ooxml .*node scripts\/run-tests\.mjs$/);
+  assert.equal(pkg.scripts['test:ooxml'], undefined, 'the legacy ooxml engine is gone (D16)');
   for (const [name, script] of Object.entries(pkg.scripts)) {
-    if (name === 'test' || name === 'test:ooxml') assert.doesNotMatch(script, /\*\.test\.ts/, name);
+    if (name === 'test') assert.doesNotMatch(script, /\*\.test\.ts/, name);
   }
   const ci = fs.readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
   assert.doesNotMatch(ci, /\*\.test\.ts/, 'ci.yml lists no test globs of its own');
   assert.match(ci, /node scripts\/run-tests\.mjs --bucket plain --shard \$\{\{ matrix\.shard \}\}\/4/);
-  assert.match(ci, /node scripts\/run-tests\.mjs --bucket plain --shard \$\{\{ matrix\.shard \}\}\/2/);
-  // The soffice job covers both engines, like test (folio) and test-ooxml did before, through the npm scripts.
-  assert.match(ci, /npm run \$\{\{ matrix\.script \}\} -- --bucket soffice/);
-  assert.match(ci, /test-soffice:[\s\S]*engine: \[folio, ooxml\][\s\S]*engine: folio\s+script: test\s[\s\S]*engine: ooxml\s+script: test:ooxml\s/);
-  // test-ooxml and test:ooxml use the same engine variables.
-  for (const variable of ['LEXDOCX_ENGINE=ooxml', 'LEXDOCX_UI=sheet', 'LEXDOCX_ACCEPTANCE_ENGINES=ooxml']) {
-    assert.ok(pkg.scripts['test:ooxml'].includes(variable), variable);
-    assert.ok(ci.includes(variable.replace('=', ': ')), variable);
-  }
+  // The soffice job runs the LibreOffice files through the npm script.
+  assert.match(ci, /npm test -- --bucket soffice/);
+  // The legacy ooxml engine and its CI jobs are gone (D16).
+  assert.doesNotMatch(ci, /test-ooxml|LEXDOCX_ENGINE|LEXDOCX_UI|LEXDOCX_ACCEPTANCE_ENGINES/);
   // Only the soffice job installs LibreOffice.
   assert.equal(ci.match(/apt-get .*install .*libreoffice-writer/g)?.length, 1);
 });

@@ -10,12 +10,11 @@ import { writeHubDescriptor } from '../hub/discovery';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { EngineKind } from '../core/engine-session';
 
-async function startHub(t: TestContext, engine?: EngineKind) {
+async function startHub(t: TestContext) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'lexdocx-server-'));
   const token = 'a'.repeat(64);
-  const { server, close, issueLaunchToken } = await createServer({ workspace, token, port: 0, serveUi: false, demo: true, engine, author: 'r.pr. Jan Kowalski' });
+  const { server, close, issueLaunchToken } = await createServer({ workspace, token, port: 0, serveUi: false, demo: true, author: 'r.pr. Jan Kowalski' });
   t.after(async () => {
     await close();
     await fs.rm(workspace, { recursive: true, force: true });
@@ -282,40 +281,4 @@ test('G7 export labels do not change the configured lawyer or decision author', 
   const response = await post('/changes/accept-all', { onlyAuthor: foreignAuthor, decidedBy: foreignAuthor });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).decision.decidedBy, configuredAuthor);
-});
-
-// R5: manual paragraph edits are a feature of the sheet window (the old engine); folio edits go through editor-save (R3).
-test('[ooxml] G9 manual edits use the configured lawyer and track only review-mode changes', async (t) => {
-  const { origin, token, workspace } = await startHub(t, 'ooxml');
-  const headers = { Origin: origin, 'X-LexDocx-Token': token, 'Content-Type': 'application/json' };
-  const { active } = await fetch(origin + '/api/documents/active', { headers }).then((response) => response.json());
-  const anchor = active.snapshot.anchors.find((item: { visibleText: string; hasTrackedChanges: boolean }) =>
-    item.visibleText.length > 10 && !item.hasTrackedChanges);
-  assert.ok(anchor);
-  const endpoint = `${origin}/api/documents/${active.docId}`;
-  function post(subpath: string, body: object) {
-    return fetch(endpoint + subpath, { method: 'POST', headers, body: JSON.stringify(body) });
-  }
-  const author = 'r.pr. Jan Kowalski';
-  const reviewText = 'Ż' + anchor.visibleText.slice(1);
-  const edit = (newText: string) => post('/manual-edit', { anchorId: anchor.anchorId, newText, author: 'Inny autor' });
-  assert.equal(active.model.mode, 'review');
-  const review = await (await edit(reviewText)).json();
-  assert.equal(review.result.status, 'applied');
-  assert.equal(review.model.metadata.lastModifiedBy, author);
-  const change = review.snapshot.trackedChanges.find((item: { changeId: string }) => item.changeId === review.result.changeId);
-  assert.deepEqual([change.author, change.oldText, change.newText], [author, anchor.visibleText[0], 'Ż']);
-
-  assert.equal((await post('/mode', { mode: 'draft' })).status, 200);
-  const draft = await (await edit(reviewText + '!')).json();
-  assert.equal(draft.result.status, 'applied');
-  assert.equal(draft.model.metadata.lastModifiedBy, author);
-  assert.equal(draft.snapshot.trackedChanges.length, review.snapshot.trackedChanges.length);
-  assert.equal(draft.snapshot.anchors.find((item: { anchorId: string }) => item.anchorId === anchor.anchorId).visibleText, reviewText + '!');
-  const file = await fs.readFile(path.join(workspace, 'Umowa_wspolpracy_IT_2026.asystent.docx'));
-  const zip = await (await import('jszip')).default.loadAsync(file);
-  const xml = await zip.file('word/document.xml')!.async('string');
-  assert.match(xml, /<w:del\b[^>]*w:author="r\.pr\. Jan Kowalski"[^>]*><w:r>.*?<w:delText/);
-  assert.match(xml, /<w:ins\b[^>]*w:author="r\.pr\. Jan Kowalski"[^>]*><w:r>.*?<w:t[^>]*>Ż<\/w:t>/);
-  assert.doesNotMatch(xml, /Inny autor/);
 });

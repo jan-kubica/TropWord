@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Runs the test files from scripts/list-tests.mjs with `tsx --test` (`npm test`, `npm run test:ooxml`, CI jobs).
+ * Runs the test files from scripts/list-tests.mjs with `tsx --test` (`npm test`, CI jobs).
  *
  * Usage: node scripts/run-tests.mjs [--bucket all|plain|soffice] [--shard i/n] [extra node --test flags…]
  *   --bucket  which files (default: all); CI runs `plain` in the sharded jobs and `soffice` in test-soffice

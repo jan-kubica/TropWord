@@ -65,7 +65,7 @@ function paragraphStyles(xml: string): Array<{ style: string; text: string }> {
 function setupHub(t: TestContext, engine?: 'folio' | 'ooxml') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-krok2-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const hub = new LexDocxHubService(dir, LAWYER, engine);
+  const hub = new LexDocxHubService(dir, LAWYER);
   t.after(() => hub.close());
   return { dir, hub };
 }
@@ -108,10 +108,8 @@ for (const mode of ['review', 'draft'] as const) {
     const workingBytes = new Uint8Array(fs.readFileSync(path.join(dir, 'umowa-lo.asystent.docx')));
     await assertWellFormedDocxXml(workingBytes);
     const zip = await JSZip.loadAsync(workingBytes);
-    if (hub.engine === 'folio') {
-      const stylesXml = await zip.file('word/styles.xml')!.async('string');
-      assert.match(stylesXml, /w:styleId="ListParagraph"/);
-    }
+    const stylesXml = await zip.file('word/styles.xml')!.async('string');
+    assert.match(stylesXml, /w:styleId="ListParagraph"/);
     const docXml = await zip.file('word/document.xml')!.async('string');
     const paras = paragraphStyles(docXml);
     const midP = paras.find((p) => p.text.includes('Punkt listy w środku.'));

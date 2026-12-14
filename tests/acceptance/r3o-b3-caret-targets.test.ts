@@ -92,22 +92,16 @@ for (const engine of ENGINES) {
     assert.equal(open.status, 'applied', open.reason);
   });
 
-  test(`[${engine}] R3o B3: an insert after a table is refused in folio and applied in ooxml when the caret is in the paragraph right after the table (R3p B3b)`, REPRO, async (t) => {
+  test(`[${engine}] R3o B3: an insert after a table is refused when the caret is in the paragraph right after the table (R3p B3b)`, REPRO, async (t) => {
     const { c, byText, caretAt, revision } = await setup(engine);
     t.after(c.cleanup);
     caretAt(byText('After table').anchorId);
     const before = await revision();
     const inserted = await call(c, 'propose_insert_paragraph', { afterAnchorId: 'tbl_0', text: 'New paragraph.', reason: 'Probe.' });
-    // R3p B3b (item 2b): the ooxml insert leaves the paragraph after the table unchanged, so the caret there does not
-    // refuse it (applied). Folio keeps the refusal: its insert is anchored to that paragraph.
-    if (engine === 'ooxml') {
-      assert.equal(inserted.status, 'applied', inserted.reason);
-      assert.notEqual(await revision(), before, 'the insert changed the document');
-    } else {
-      assert.equal(inserted.status, 'rejected', inserted.reason);
-      assert.match(inserted.reason ?? '', /kursor/);
-      assert.equal(await revision(), before, 'the document did not change');
-    }
+    // R3p B3b (item 2b): folio refuses it: its insert is anchored to the paragraph after the table.
+    assert.equal(inserted.status, 'rejected', inserted.reason);
+    assert.match(inserted.reason ?? '', /kursor/);
+    assert.equal(await revision(), before, 'the document did not change');
     // The caret two paragraphs further: the insert after the table goes through (or fails for its own reason).
     caretAt(byText('Closing clause').anchorId);
     const open = await call(c, 'propose_insert_paragraph', { afterAnchorId: 'tbl_0', text: 'New paragraph.', reason: 'Probe.' });

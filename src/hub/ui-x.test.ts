@@ -6,8 +6,6 @@ import { join } from 'node:path';
 import JSZip from 'jszip';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { buildSampleItContractModel } from '../core/sample-contracts';
-import { DocumentSheet } from '../components/DocumentSheet';
 import { TopBar } from '../components/TopBar';
 import { InspectorPanel } from '../components/InspectorPanel';
 import { ExportClientModal } from '../components/ExportClientModal';
@@ -294,34 +292,7 @@ test('X4 the changes tab counts every author and the filter identifies the assis
   assert.match(noAssistantChanges, /Wybierz „Wszystkie”, aby zobaczyć zmiany pozostałych autorów\./);
 });
 
-function sheet(lastCheckpointAt: string | null = null): string {
-  const model = buildSampleItContractModel();
-  model.metadata.headerText = 'Nagłówek umowy';
-  model.metadata.footerText = 'Test Ping-Pong OOXML';
-  model.lastCheckpointAt = lastCheckpointAt;
-  return renderToStaticMarkup(createElement(DocumentSheet, {
-    model,
-    lawyerAuthor: lawyer,
-    highlightedAnchorId: null,
-    activeChangeId: null,
-    onSelectChange: noop,
-    onAcceptChange: noop,
-    onRejectChange: noop,
-    onManualEdit: async () => false,
-    onInsertClause: noopAsync,
-    onReplyComment: noopAsync,
-    onAddComment: noopAsync,
-    onResolveComment: noopAsync,
-    onApplyTypography: noopAsync,
-  }));
-}
-
 test('X5 the document, connection, decision and export use plain Polish labels', () => {
-  const document = sheet();
-  assert.match(document, />Nagłówek umowy</);
-  assert.match(document, />Test Ping-Pong OOXML</);
-  assert.doesNotMatch(document, />OOXML</);
-
   const top = renderToStaticMarkup(createElement(TopBar, {
     fileName: 'Umowa.docx', mode: 'review', wsConnected: true, isSaving: false, sidebarOpen: true,
     onOpenDocPicker: noop, onChangeMode: noop, onOpenMcpModal: noop, onSaveWorkingCopy: noop,
@@ -347,7 +318,6 @@ test('X6 export and last-save dates use the same local Polish format', () => {
   const html = modal({ initialResult: exportResult('redline', { exportDateMinute: iso }) });
   assert.ok(html.includes(`Data nadana zmianom tego autora: ${date}`));
   assert.doesNotMatch(html, /2026-12-02T17:30:00Z/);
-  assert.ok(sheet(iso).includes(`Ostatni zapis: ${date}`));
 });
 
 test('X7 the export warning reports the actual open citation types and the number of marked places', () => {
