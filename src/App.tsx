@@ -1736,9 +1736,6 @@ export default function App() {
               />
             </Suspense>
           )}
-
-          {/* Floating bottom-center info toast inside canvas column (0px layout shift, strictly above Canvas Micro-Pill) */}
-          <NoticeHost variant="toast" />
         </div>
 
         {sidebarOpen && (
@@ -1825,6 +1822,10 @@ export default function App() {
           </>
         )}
       </div>
+
+      {/* Floating bottom-center info toast: fixed to the window, outside the isolated workbench (z-10) and above the
+          modals (z-50), so a notice made while a dialog is open (e.g. a bulk decision in "Eksportuj dla klienta") is seen. */}
+      <NoticeHost variant="toast" />
 
       {/* Modals (the heavy ones are lazy chunks, loaded when first opened) */}
       <Suspense fallback={null}>

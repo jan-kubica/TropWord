@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { dismissNotice, getNoticeSnapshot, subscribeNotice } from '../app/notice-store';
 
 interface NoticeHostProps {
-  /** `banner`: high-contrast top banner for error notices. `toast`: floating bottom-center info toast inside the canvas column. */
+  /** `banner`: high-contrast top banner for error notices. `toast`: floating bottom-center info toast, fixed to the window and above open dialogs (render it outside the isolated workbench). */
   variant: 'banner' | 'toast';
   /** Banner only: hide an error that duplicates the external-change banner. */
   suppressExternalChangeDuplicate?: boolean;
@@ -56,7 +56,7 @@ export function NoticeHost({ variant, suppressExternalChangeDuplicate = false, s
     <div
       role="status"
       data-testid="info-toast"
-      className="absolute bottom-14 left-1/2 -translate-x-1/2 z-50 max-w-[min(480px,calc(100%-2rem))] bg-tooltip text-on-tooltip border border-white/10 rounded-ui shadow-dialog px-3.5 py-2 text-label flex items-start gap-2.5"
+      className="fixed bottom-14 left-1/2 -translate-x-1/2 z-[60] max-w-[min(480px,calc(100%-2rem))] bg-tooltip text-on-tooltip border border-white/10 rounded-ui shadow-dialog px-3.5 py-2 text-label flex items-start gap-2.5"
     >
       <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-confirm-dot" aria-hidden="true" />
       <span className="leading-snug break-words min-w-0">{notice.message}</span>
