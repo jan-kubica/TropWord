@@ -8,6 +8,7 @@
  * - P2: Alfa Sp. z o.o. masked before sentence split; Kodeksu cywilnego doesn't swallow "strony"; bidi rejected in reason/legalBasis;
  *   NewDocumentModal bidi message; TopBar offline indicator when wsConnected=false.
  */
+import { windowEdit } from '../../tests/acceptance/window-sim';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -122,11 +123,14 @@ test('QA R3 P1: pre-export "Prawnik" edits stay recognized as own after first ex
   fs.copyFileSync(fixture, path.join(dir, 'umowa.docx'));
   const opened = await hub.openDocument('umowa.docx', 'review');
 
-  // Make a manual edit while unconfigured -> authored as "Prawnik"
+  // Edit in the window while unconfigured -> authored as "Prawnik"
   const plainAnchor = opened.snapshot.anchors.find((a) => a.visibleText.includes('Termin płatności'))!.anchorId;
-  const edited = await hub.applyManualEdit(opened.docId, plainAnchor, 'Termin płatności: 21 dni od dnia doręczenia faktury.');
-  assert.equal(edited.result.status, 'applied', edited.result.reason);
-  assert.ok(edited.snapshot.trackedChanges.some((c) => c.author === 'Prawnik'));
+  const working = await hub.getWorkingCopy(opened.docId);
+  const windowBytes = await windowEdit(working.bytes, plainAnchor, 'Termin', 'Okres', 'Prawnik');
+  const saved = await hub.editorSave(opened.docId, working.docRevision, windowBytes);
+  assert.equal(saved.status, 'applied', 'reason' in saved ? saved.reason : '');
+  const listed = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as { trackedChanges: Array<{ author: string }> };
+  assert.ok(listed.trackedChanges.some((c) => c.author === 'Prawnik'));
 
   // First export enters real lawyer name -> remembers it and adopts "Prawnik" as own alias for this doc
   const redline = await hub.exportForClient(opened.docId, 'redline', 'r.pr. Anna Testowa');
