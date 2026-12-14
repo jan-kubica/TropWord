@@ -1,6 +1,6 @@
 /**
  * T-30 (R5): the measurements WYD-01...WYD-06 and WYD-07 of docs/SPECYFIKACJA.md section 2.10 on FX-7 (p3000-lo: 3000 paragraphs,
- * 300 open changes of Jan Kowalski), through the hub, for every engine of LEXDOCX_ACCEPTANCE_ENGINES, as the median of
+ * 300 open changes of Jan Kowalski), through the hub on folio, as the median of
  * LEXDOCX_PERF_RUNS runs (default 5). Runs only with LEXDOCX_PERF=1 (it takes minutes); prints one line per engine.
  * The two MUST rows (WYD-01 proposal < 1 s, WYD-02 one decision < 1 s) are asserted on folio, the default engine; every
  * other number is recorded in docs/review/runda-r5.md (the targets other than WYD-01 are a proposal awaiting the owner).

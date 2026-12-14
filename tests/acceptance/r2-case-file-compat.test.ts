@@ -1,14 +1,14 @@
 /**
  * R2: the case file written by the folio engine keeps the Trop contract. X.asystent.session.json has the same
- * top-level fields, its metadata keys are only durable ids (chg_<w:id>, c_<w:id>, no `p_NNN:author`), and the old
- * engine opening the same case folder shows the flag and the reason at the same change.
+ * top-level fields, its metadata keys are only durable ids (chg_<w:id>, c_<w:id>, no `p_NNN:author`), and reopening
+ * the same case folder (a new hub session) shows the flag and the reason at the same change.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { call, inspect, openCase, reopenCase } from './helpers';
 
-test('R2 a case file written by folio is read by the old engine with the flag at the same change', async (t) => {
+test('R2 a case file written by folio is read again after a reopen with the flag at the same change', async (t) => {
   const c = await openCase('folio', 'umowa-lo');
   t.after(c.cleanup);
   const edit = await call(c, 'propose_edit', { anchorId: 'p_003', oldText: 'Wykonawca', occurrence: 1, newText: 'Zleceniobiorca', reason: 'Zgodnie z art. 627 k.c.' });

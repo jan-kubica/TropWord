@@ -92,6 +92,10 @@ export async function createServer({
 
   assertUiDirectoriesSafe({ serveUi, dev, packageRoot, workspaceDir: WORKSPACE_DIR, uiDir, stateDir });
 
+  // D16: the legacy ooxml engine and sheet window are removed; an old setting is ignored, but said once.
+  for (const flag of ['LEXDOCX_ENGINE', 'LEXDOCX_UI'] as const) {
+    if (process.env[flag]) console.warn(`[TropWord Hub] Ustawienie ${flag}=${process.env[flag]} jest ignorowane: starszy silnik i starsze okno zostały usunięte, hub działa zawsze na silniku folio.`);
+  }
   const hub = new LexDocxHubService(WORKSPACE_DIR, author, {
     onRememberAuthor: (remembered) => {
       writeSavedAuthor(remembered, stateDir);
