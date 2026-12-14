@@ -1246,9 +1246,23 @@ export class FolioEngineSession implements EngineSession {
     if (!entry) return candidate;
     const afterXml = preloadedAfterXml ?? decodeXmlBytes(await entry.async('uint8array'), false);
     const result = restoreDroppedCommentsXml(beforeXml, afterXml, decided, action);
-    if (!result.restored) return candidate;
-    zip.file('word/document.xml', declaredAsUtf8(result.xml));
     const beforeZip = await JSZip.loadAsync(this.current);
+    if (!result.restored) {
+      // folio's single accept/reject may drop a comment from the comment parts while its markers stay in the text
+      // (D15, real contract): the comment parts come back byte for byte when the decision touched none of them.
+      let differs = false;
+      for (const partName of COMMENT_PARTS) {
+        const was = await beforeZip.file(partName)?.async('string');
+        const now = await zip.file(partName)?.async('string');
+        if (was !== now) differs = true;
+      }
+      if (!differs) return candidate;
+      const commentsBefore = await beforeZip.file('word/comments.xml')?.async('string') ?? '';
+      const decidedInComments = [...commentsBefore.matchAll(/<w:(?:ins|del)\b[^>]*\bw:id="(\d+)"/g)].some((match) => decided.has(Number(match[1])));
+      if (decidedInComments) return candidate;
+    } else {
+      zip.file('word/document.xml', declaredAsUtf8(result.xml));
+    }
     for (const partName of COMMENT_PARTS) {
       const beforePart = beforeZip.file(partName);
       if (beforePart) {
@@ -2034,7 +2048,10 @@ export class FolioEngineSession implements EngineSession {
       seg.type === segKind
       && seg.author === change.author
       && Boolean(seg.ooxmlId && /^\d+$/.test(seg.ooxmlId))
-      && (Number(seg.ooxmlId) === change.id || (!known.has(Number(seg.ooxmlId)) && (allowedIds.has(Number(seg.ooxmlId)) || (textless && seg.text === ''))));
+      && (Number(seg.ooxmlId) === change.id
+        || (!known.has(Number(seg.ooxmlId)) && allowedIds.has(Number(seg.ooxmlId)))
+        // A textless one goes with it even when folio lists it on its own: folio's single decision takes it along anyway.
+        || (textless && seg.text === ''));
     let lo = anchorIdx;
     for (let i = anchorIdx - 1; i >= 0; i -= 1) {
       const seg = para.segments[i]!;

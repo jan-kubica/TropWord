@@ -14,7 +14,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { isDuplicateNotice, NoticeHost } from './NoticeHost';
 import { pushNotice, resetNoticeStoreForTests } from '../app/notice-store';
-import { ACCEPTED_MANY_MESSAGE, hubSessionReopenFailedMessage, RELOAD_WINDOW_EDITS_WARNING, reloadFromDiskQuestion } from '../App';
+import { ACCEPTED_MANY_MESSAGE, withKeptCommentNote, hubSessionReopenFailedMessage, RELOAD_WINDOW_EDITS_WARNING, reloadFromDiskQuestion } from '../App';
 import { TopBar } from './TopBar';
 
 const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -131,4 +131,20 @@ test('QA R2 NEW-1 / NEW-3: hubSessionLost suppresses duplicate folio-conflict, s
   }));
   assert.ok(topBarLostHtml.includes('Brak sesji w Hubie'), topBarLostHtml);
   assert.ok(!topBarLostHtml.includes('Poprawki zapisane w Hubie'), 'must never show green Zapisano when hub session is lost');
+});
+
+test('D15: a single accept or reject notice ends with the hub sentence about a comment kept in place', () => {
+  const base = 'Odrzucono zmianę. Decyzja została zapisana w historii dokumentu.';
+  assert.equal(withKeptCommentNote(base, 'Odrzucono zmianę i zapisano decyzję w .session.json.'), base);
+  assert.equal(
+    withKeptCommentNote(base, 'Odrzucono zmianę i zapisano decyzję w .session.json. Komentarz Anna Kawka zostawiono w akapicie 59.'),
+    `${base} Komentarz Anna Kawka zostawiono w akapicie 59.`,
+  );
+  assert.equal(
+    withKeptCommentNote(base, 'Odrzucono zmianę i zapisano decyzję w .session.json. Komentarze zostawione w miejscu usuniętego tekstu: 2 (akapit 51).'),
+    `${base} Komentarze zostawione w miejscu usuniętego tekstu: 2 (akapit 51).`,
+  );
+  const app = source('../App.tsx');
+  assert.match(app, /withKeptCommentNote\('Odrzucono zmianę\. Decyzja została zapisana w historii dokumentu\.', out\.decisionMessage\)/);
+  assert.match(app, /withKeptCommentNote\('Przyjęto zmianę\. Decyzja została zapisana w historii dokumentu\.', out\.decisionMessage\)/);
 });

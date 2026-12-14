@@ -423,6 +423,22 @@ for (const engine of ['folio', 'ooxml'] as const) {
     assertBartoszUntouched(parts, `[${engine}] del whole range`);
   });
 
+  test(`[${engine}] D15 a single "Odrzuć" on an insertion whose comment reference sits in a later-dated insertion of the same author (real contract) rejects both and keeps the comment`, async (t) => {
+    // Word dated the reference insertion two minutes later, so folio lists it as its own change but takes it along.
+    const later = `<w:ins w:id="17" w:author="${anna}" w:date="2017-02-20T12:26:00Z">${reference(16)}</w:ins>`;
+    const paragraph = `<w:p w14:paraId="00000020">${run('Wytworzone Prace ')}${ins(15, `${run(' ')}<w:commentRangeStart w:id="16"/>${run('w sposób zabezpieczający')}`)}<w:commentRangeEnd w:id="16"/>${later}${ins(18, run(' jakość'))}${run(' i inne.')}</w:p>`;
+    const { hub, docId, snapshot } = await open(t, engine, paragraph, bobParagraph);
+    const change = snapshot.trackedChanges.find((c) => c.author === anna && c.newText.includes('w sposób'));
+    assert.ok(change, JSON.stringify(snapshot.trackedChanges.map((c) => [c.changeId, c.newText])));
+    const out = await hub.resolveChange(docId, change.changeId, 'reject');
+    assert.equal(out.result.status, 'applied', out.result.reason);
+    assert.equal(out.decisionMessage, `Odrzucono zmianę i zapisano decyzję w .session.json. Komentarz ${anna} zostawiono w akapicie 2.`);
+    const parts = await workingParts(hub, docId);
+    assertCommentIntact(parts, `[${engine}] later-dated reference`);
+    assert.equal(commentRangeText(parts.document, '16'), '');
+    assertBartoszUntouched(parts, `[${engine}] later-dated reference`);
+  });
+
   test(`[${engine}] D15 rejecting a deleted paragraph mark on a commented paragraph (keeping paragraphs separate) applies cleanly`, async (t) => {
     const { hub, docId } = await open(t, engine, deletedParagraph, bobParagraph);
     const result = await hub.rejectAllChanges(docId, anna);
