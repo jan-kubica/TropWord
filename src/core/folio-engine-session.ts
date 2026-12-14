@@ -24,7 +24,7 @@ import type { TypographyApplyResult, TypographyUpdate } from './legal-audit';
 import { TYPOGRAPHY_REVIEW_LOCK, hasOpenVerificationFlag, normalizeCitationVerifications, typographyUpdates } from './legal-audit';
 import { textHunks } from './text-hunks';
 import { editorAdapter } from './editor-adapter';
-import { foreignChangeKeys, foreignChangeKeysByChange, parseDocxBuffer, resolveStoryChange, type ForeignChangeKey } from './ooxml-engine';
+import { foreignChangeKeys, foreignChangeKeysByChange, parseDocxBuffer, resolveStoryChange, type ForeignChangeKey } from './docx-model';
 import { applyXmlEdits, documentParagraphPlaces, packageExportParts, passiveWordParts, repairParagraphContainers, storyPartName, storyPartsByDocument, unsupportedStoryChange, type XmlEdit } from './ooxml-structure';
 import { paraIdAt, w14ParaIdOf, w14Prefixes, withParaIds } from './para-ids';
 import { withCommentParaIds } from './comment-para-ids';

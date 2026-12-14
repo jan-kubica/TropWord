@@ -22,7 +22,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { collectForeignElements, describeForeignInvariantViolation, readForeignPackageParts } from '../../src/core/foreign-invariant';
 import { normalizeDuplicateRevisions } from '../../src/core/noop-revisions';
-import { foreignChangeKeys, type ForeignChangeKey } from '../../src/core/ooxml-engine';
+import { foreignChangeKeys, type ForeignChangeKey } from '../../src/core/docx-model';
 import { LexDocxHubService } from '../../src/hub/hub-service';
 import type { EngineKind } from '../helpers/engines';
 import { buildFx6, FX6_CASES, type Fx6Case } from '../fixtures/gen/cases';

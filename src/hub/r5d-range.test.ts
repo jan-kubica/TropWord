@@ -20,7 +20,7 @@ import type { DocumentSnapshot } from '../core/types';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
 import { ENGINE_KINDS, type EngineKind } from '../../tests/helpers/engines';
 import { collectForeignElements, describeForeignInvariantViolation, type OperationEdit, TYPOGRAPHY_SUBSTITUTIONS } from '../core/foreign-invariant';
-import type { ForeignChangeKey } from '../core/ooxml-engine';
+import type { ForeignChangeKey } from '../core/docx-model';
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 const OWN = new Set(['Asystent']);

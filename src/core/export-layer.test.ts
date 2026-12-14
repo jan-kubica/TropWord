@@ -8,7 +8,7 @@ import {
   exportBytesForClient,
   scanDocxZipForLeaks,
 } from './export-layer';
-import { exportDocxForClient, getClientExportBlockerLists, parseDocxBuffer, serializeModelToDocxBuffer } from './ooxml-engine';
+import { exportDocxForClient, getClientExportBlockerLists, parseDocxBuffer, serializeModelToDocxBuffer } from './docx-model';
 import { generateSampleDocxBytes } from './sample-contracts';
 
 const fixturesDir = path.join(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor');

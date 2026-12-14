@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { parseDocxBuffer } from './ooxml-engine';
+import { parseDocxBuffer } from './docx-model';
 import { classifyCitationKind, detectLegalCitations, runLegalAudit } from './legal-audit';
 import { buildSampleItContractModel } from './sample-contracts';
 import type { DocumentModel, ParagraphBlock, TextSegment } from './types';

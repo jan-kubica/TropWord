@@ -23,7 +23,7 @@ import {
   xmlIllegalCharacterMessage,
 } from './anchor-validator';
 import { applyPolishTypographyToText, hasOpenVerificationFlag } from './legal-audit';
-import { bodyPropertyRevisions, getClientExportBlockerLists, getStoryChangeSummaries, nestedRevisionSummaries, parseDocxBuffer, resolveBodyXmlChange, resolveStoryChange, revisionHidesInnerMarkup, serializeModelToDocxBuffer } from './ooxml-engine';
+import { bodyPropertyRevisions, getClientExportBlockerLists, getStoryChangeSummaries, nestedRevisionSummaries, parseDocxBuffer, resolveBodyXmlChange, resolveStoryChange, revisionHidesInnerMarkup, serializeModelToDocxBuffer } from './docx-model';
 import { deriveInitials, inlineRevisionBlockMessage, nestedRevisionBlockMessage, segmentRevisionAuthorBlockMessage } from './revision-authors';
 
 let idCounter = 100;

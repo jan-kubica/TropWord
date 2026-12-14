@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import type { DocumentModel } from './types';
-import { serializeModelToDocxBuffer } from './ooxml-engine';
+import { serializeModelToDocxBuffer } from './docx-model';
 
 /**
  * Generates authentic Polish legal .docx sample contracts containing:

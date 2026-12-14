@@ -17,7 +17,7 @@ import JSZip from 'jszip';
 import { LexDocxHubService } from '../hub/hub-service';
 import { assertWellFormedDocxXml } from '../hub/docx-validation';
 import { validateInsertParagraph, validateProposeComment, validateProposeEdit } from './anchor-validator';
-import { parseDocxBuffer } from './ooxml-engine';
+import { parseDocxBuffer } from './docx-model';
 import { runLegalAudit } from './legal-audit';
 import { findHiddenText } from './hidden-text';
 import type { ApplyResult, DocumentSnapshot } from './types';

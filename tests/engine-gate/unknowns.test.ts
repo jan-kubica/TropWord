@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { compareParts, diffPackages, extractRawRevisionElements, listRevisions, nonTextInventory } from '../../src/core/canon-xml';
-import { parseDocxBuffer } from '../../src/core/ooxml-engine';
+import { parseDocxBuffer } from '../../src/core/docx-model';
 import { AI, JAN, FolioSession, buildPackage, canonOf, compareDocument, fixture, loadParts, partText, record, revisionsBy } from './helpers';
 
 const ROOT = path.join(import.meta.dirname, '..', '..');

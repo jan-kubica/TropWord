@@ -12,8 +12,8 @@ import {
   readForeignPackageParts,
 } from '../core/foreign-invariant';
 import { normalizeDuplicateRevisions } from '../core/noop-revisions';
-import { foreignChangeKeys, parseDocxBuffer } from '../core/ooxml-engine';
-import type { ForeignChangeKey } from '../core/ooxml-engine';
+import { foreignChangeKeys, parseDocxBuffer } from '../core/docx-model';
+import type { ForeignChangeKey } from '../core/docx-model';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
 import { ENGINES } from '../../tests/acceptance/helpers';

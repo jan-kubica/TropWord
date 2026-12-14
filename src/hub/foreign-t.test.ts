@@ -8,7 +8,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ExportClientModal } from '../components/ExportClientModal';
 import type { DocumentSnapshot, ExportMode } from '../core/types';
-import { exportDocxForClient } from '../core/ooxml-engine';
+import { exportDocxForClient } from '../core/docx-model';
 import { remapAssistantAuthorInDocxZip } from '../core/export-layer';
 import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';

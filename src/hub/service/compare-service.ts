@@ -9,7 +9,7 @@ import type {
   RedlineFileSummary,
   RedlinePreviewData,
 } from '../../core/types';
-import { parseDocxBuffer } from '../../core/ooxml-engine';
+import { parseDocxBuffer } from '../../core/docx-model';
 import { editorAdapter } from '../../core/editor-adapter';
 import { withParaIds } from '../../core/para-ids';
 // R6b: the compare engine (Docxodus, compare-versions) is reached only through the lazy worker in compare-runner;

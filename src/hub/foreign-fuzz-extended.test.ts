@@ -19,9 +19,9 @@ import {
   describeForeignInvariantViolation,
   readForeignPackageParts,
 } from '../core/foreign-invariant';
-import { foreignChangeKeys, parseDocxBuffer, serializeModelToDocxBuffer } from '../core/ooxml-engine';
+import { foreignChangeKeys, parseDocxBuffer, serializeModelToDocxBuffer } from '../core/docx-model';
 import { unescapeXml } from '../core/xml-text';
-import type { ForeignChangeKey } from '../core/ooxml-engine';
+import type { ForeignChangeKey } from '../core/docx-model';
 import { decodeXmlBytes } from '../core/xml-text';
 import { indexXmlElements, type XmlElementSpan } from '../core/xml-spans';
 import { LexDocxHubService } from './hub-service';

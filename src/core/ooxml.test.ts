@@ -7,7 +7,7 @@ import {
   parseDocxBuffer,
   serializeModelToDocxBuffer,
   stripTrackRevisionsXml,
-} from './ooxml-engine';
+} from './docx-model';
 import { remapAssistantAuthorInDocxZip, scanDocxZipForLeaks } from './export-layer';
 import { validateProposeEdit } from './anchor-validator';
 import { editorAdapter } from './editor-adapter';

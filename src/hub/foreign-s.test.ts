@@ -7,7 +7,7 @@ import JSZip from 'jszip';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ExportClientModal } from '../components/ExportClientModal';
-import { exportDocxForClient } from '../core/ooxml-engine';
+import { exportDocxForClient } from '../core/docx-model';
 import { scanDocxZipForLeaks } from '../core/export-layer';
 import type { DocumentSnapshot, ExportMode } from '../core/types';
 import { LexDocxHubService } from './hub-service';
