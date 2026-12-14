@@ -1837,60 +1837,31 @@ export class LexDocxHubService {
       const beforeSnap = await this.snapshotOf(session, 'none');
       const targetChange = beforeSnap.trackedChanges.find((c) => c.changeId === changeId);
       const targetAuthor = targetChange?.author || 'Nieznany';
-      // Keys of the foreign elements this decision may remove: the target and the changes in its paragraph (where
-      // related changes live). A related change outside them gets no exemption, so the guard refuses instead of
-      // passing; computing keys for every change cost 33 s with 300 foreign changes (R2 measurement).
-      const keysByChange = new Map(beforeSnap.trackedChanges
-        .filter((change) => change.changeId === changeId || (targetChange && change.anchorId === targetChange.anchorId))
-        .map((change) => [change.changeId, session.foreignChangeKeys([change.changeId])]));
-      // R5b-E (E1): the paragraph marks with a change of their own (`part:word/document.xml:w:ins:<w:id>`), keyed before the
-      // decision (one scan): folio decides such a mark together with a proposed paragraph and names it `chg_<w:id>`.
-      const markIds = beforeSnap.trackedChanges.filter((change) => /^part:word\/document\.xml:w:(?:ins|del):\d+$/.test(change.changeId)).map((change) => change.changeId);
-      const markKeys = markIds.length ? session.foreignChangeKeys(markIds) : [];
-
-      let res: ApplyResult = changeId.startsWith('pkg:')
-        ? { status: 'rejected', reason: targetChange?.resolutionMessage ?? 'Nie znaleziono zmiany w dokumencie.' }
-        : action === 'accept'
-          ? await this.guarded(session, () => session.acceptChange(changeId, this.defaultAuthor))
-          : await this.guarded(session, () => session.rejectChange(changeId, this.defaultAuthor));
+      const decided = changeId.startsWith('pkg:')
+        ? { res: { status: 'rejected', reason: targetChange?.resolutionMessage ?? 'Nie znaleziono zmiany w dokumencie.' } as ApplyResult, changeIds: [] as string[] }
+        : await this.decideOneChange(session, beforeSnap.trackedChanges, changeId, action);
+      const res = decided.res;
 
       let decision: LawyerDecisionRecord | undefined;
       if (res.status === 'applied') {
-        const changeIds = [changeId];
-        for (const related of res.relatedChangeIds ?? []) {
-          if (!changeIds.includes(related)) changeIds.push(related);
-        }
-        // R5b-E (E1): a related change the engine decided with this one is keyed by its own id; folio names the mark of
-        // the paragraph before a proposed one `chg_<w:id>` while the list shows it as `part:word/document.xml:w:ins:<w:id>`
-        // (in another anchor), so its key is looked up by that w:id too.
-        const keysOf = (id: string): ForeignChangeKey[] => {
-          const known = keysByChange.get(id);
-          if (known) return known;
-          const number = /^chg_(\d+)$/.exec(id)?.[1];
-          return number === undefined ? [] : markKeys.filter((key) => key.revisionId === number);
-        };
-        const blocked = await this.commitSession(session, changeIds.flatMap(keysOf));
-        if (blocked) {
-          res = { ...res, status: 'rejected', reason: blocked };
-        } else {
-          decision = this.appendDecision(docId, {
-            decidedBy: this.defaultAuthor,
-            action,
-            targetAuthor,
-            count: changeIds.length,
-            changeIds,
-          });
-          this.appendLog(docId, {
-            tool: action === 'accept' ? 'accept_change' : 'reject_change',
-            status: 'applied',
-            anchorId: targetChange?.anchorId,
-            summary: `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę ${changeId} (${targetAuthor})`,
-            decision,
-          });
-          const approved = this.approvedChanges.get(docId);
-          if (approved) for (const id of changeIds) approved.delete(id);
-          this.persistSession(session);
-        }
+        const changeIds = decided.changeIds;
+        decision = this.appendDecision(docId, {
+          decidedBy: this.defaultAuthor,
+          action,
+          targetAuthor,
+          count: changeIds.length,
+          changeIds,
+        });
+        this.appendLog(docId, {
+          tool: action === 'accept' ? 'accept_change' : 'reject_change',
+          status: 'applied',
+          anchorId: targetChange?.anchorId,
+          summary: `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę ${changeId} (${targetAuthor})`,
+          decision,
+        });
+        const approved = this.approvedChanges.get(docId);
+        if (approved) for (const id of changeIds) approved.delete(id);
+        this.persistSession(session);
       }
 
       const snapshot = await this.snapshotOf(session);
@@ -1906,6 +1877,52 @@ export class LexDocxHubService {
       const decisionMessage = humanizeLawyerMessage(rawDecisionMessage, snapshot.anchors.map((anchor) => anchor.anchorId));
       return { result: res, decision, decisionMessage, model, snapshot, audit };
     });
+  }
+
+  /**
+   * One accept or reject inside the document queue, saved through the foreign guard. Returns the engine result (a refused
+   * guard turns it into `rejected` with the guard's sentence) and, when applied, every change id it decided. Shared by
+   * resolveChange and the one-by-one fallback of a bulk decision the guard refused as a whole.
+   */
+  private async decideOneChange(
+    session: EngineSession,
+    trackedChanges: readonly TrackedChangeSummary[],
+    changeId: string,
+    action: 'accept' | 'reject',
+  ): Promise<{ res: ApplyResult; changeIds: string[] }> {
+    const targetChange = trackedChanges.find((c) => c.changeId === changeId);
+    // Keys of the foreign elements this decision may remove: the target and the changes in its paragraph (where
+    // related changes live). A related change outside them gets no exemption, so the guard refuses instead of
+    // passing; computing keys for every change cost 33 s with 300 foreign changes (R2 measurement).
+    const keysByChange = new Map(trackedChanges
+      .filter((change) => change.changeId === changeId || (targetChange && change.anchorId === targetChange.anchorId))
+      .map((change) => [change.changeId, session.foreignChangeKeys([change.changeId])]));
+    // R5b-E (E1): the paragraph marks with a change of their own (`part:word/document.xml:w:ins:<w:id>`), keyed before the
+    // decision (one scan): folio decides such a mark together with a proposed paragraph and names it `chg_<w:id>`.
+    const markIds = trackedChanges.filter((change) => /^part:word\/document\.xml:w:(?:ins|del):\d+$/.test(change.changeId)).map((change) => change.changeId);
+    const markKeys = markIds.length ? session.foreignChangeKeys(markIds) : [];
+
+    const res: ApplyResult = action === 'accept'
+      ? await this.guarded(session, () => session.acceptChange(changeId, this.defaultAuthor))
+      : await this.guarded(session, () => session.rejectChange(changeId, this.defaultAuthor));
+    if (res.status !== 'applied') return { res, changeIds: [] };
+
+    const changeIds = [changeId];
+    for (const related of res.relatedChangeIds ?? []) {
+      if (!changeIds.includes(related)) changeIds.push(related);
+    }
+    // R5b-E (E1): a related change the engine decided with this one is keyed by its own id; folio names the mark of
+    // the paragraph before a proposed one `chg_<w:id>` while the list shows it as `part:word/document.xml:w:ins:<w:id>`
+    // (in another anchor), so its key is looked up by that w:id too.
+    const keysOf = (id: string): ForeignChangeKey[] => {
+      const known = keysByChange.get(id);
+      if (known) return known;
+      const number = /^chg_(\d+)$/.exec(id)?.[1];
+      return number === undefined ? [] : markKeys.filter((key) => key.revisionId === number);
+    };
+    const blocked = await this.commitSession(session, changeIds.flatMap(keysOf));
+    if (blocked) return { res: { ...res, status: 'rejected', reason: blocked }, changeIds: [] };
+    return { res, changeIds };
   }
 
   /** What an approval is bound to: the content of the change, not its place (anchors move when paragraphs are inserted). */
@@ -2026,10 +2043,35 @@ export class LexDocxHubService {
       const { targets, changeIds, flaggedChangeIds } = await this.guarded(session, () =>
         session.resolveChangesByAuthor(action, onlyAuthor, beforeSnap.trackedChanges, this.defaultAuthor));
       let blocked: string | null = null;
+      let committedIds = changeIds;
       if (changeIds.length > 0) {
         blocked = await this.commitSession(session, changeIds.flatMap((id) => keysByChange.get(id) ?? []));
       }
-      const committedIds = blocked ? [] : changeIds;
+      if (blocked) {
+        // The guard refused the batch as a whole (the session is back on its last good bytes). One change it cannot exempt
+        // (e.g. a comment of the other side inside her own insertion) must not stop the rest: decide the listed changes one by
+        // one, exactly as the single "Odrzuć"/"Przyjmij" does; each keeps its own guard, and the refused ones stay open.
+        committedIds = [];
+        const engineDecided = new Set(changeIds);
+        const listed = beforeSnap.trackedChanges.filter((change) => (!onlyAuthor || change.author === onlyAuthor)
+          && !change.changeId.startsWith('pkg:') && isChangeActionAvailable(change, action));
+        const order = listed.some((change) => engineDecided.has(change.changeId))
+          ? listed.filter((change) => engineDecided.has(change.changeId))
+          : listed;
+        let lastRefusal: string | null = blocked;
+        for (const change of order) {
+          if (committedIds.includes(change.changeId)) continue;
+          try {
+            const one = await this.decideOneChange(session, beforeSnap.trackedChanges, change.changeId, action);
+            if (one.res.status === 'applied') committedIds.push(...one.changeIds.filter((id) => !committedIds.includes(id)));
+            else lastRefusal = one.res.reason ?? lastRefusal;
+          } catch (error) {
+            // The session is back on its last good bytes (guarded); the changes decided so far are saved and recorded below.
+            lastRefusal = error instanceof Error ? error.message : String(error);
+          }
+        }
+        blocked = committedIds.length ? null : lastRefusal;
+      }
       const count = committedIds.length;
       const listedCount = targets.length;
       const resolved = new Set(committedIds);

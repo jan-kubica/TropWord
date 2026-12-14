@@ -193,6 +193,29 @@ for (const engine of ['folio', 'ooxml'] as const) {
     });
   }
 
+  test(`[${engine}] bulk reject by author rejects every change a single "Odrzuć" would, when one of them is refused (her comment inside her insertion)`, async (t) => {
+    const annaElsewhere = `<w:p w14:paraId="00000050">${run('Inny ')}${ins(41, run('dopisek Anny'))}${run(' koniec.')}</w:p>`;
+    for (const variant of variants) {
+      const { hub, docId, snapshot } = await open(t, engine, variant.paragraph, bobParagraph + annaElsewhere);
+      const own = snapshot.trackedChanges.filter((c) => c.author === anna);
+      const singly: string[] = [];
+      for (const change of own) {
+        const probe = await open(t, engine, variant.paragraph, bobParagraph + annaElsewhere);
+        if ((await probe.hub.resolveChange(probe.docId, change.changeId, 'reject')).result.status === 'applied') singly.push(change.changeId);
+      }
+      assert.ok(singly.includes('chg_41'), `${variant.label}: the change in the other paragraph is rejected on its own`);
+      const result = await hub.rejectAllChanges(docId, anna);
+      assert.equal(result.rejectedCount, singly.length, `${variant.label}: ${result.decisionMessage}`);
+      const left = (await inspect(hub, docId)).trackedChanges.filter((c) => c.author === anna).map((c) => c.changeId);
+      assert.ok(!left.includes('chg_41'), `${variant.label}: the change in the other paragraph is gone`);
+      assert.equal(result.unresolved.length, own.length - singly.length, `${variant.label}: the refused ones are listed as unresolved`);
+      const parts = await workingParts(hub, docId);
+      assertCommentIntact(parts, variant.label);
+      assertBartoszUntouched(parts, variant.label);
+      assert.equal(result.decision?.action, 'reject_all_by_author', 'one bulk decision is recorded');
+    }
+  });
+
   test(`[${engine}] after the bulk accept the clean export succeeds and holds the accepted text`, async (t) => {
     const { hub, docId, dir } = await open(t, engine, variants[0]!.paragraph, bobParagraph);
     // Bartosz's change is still open: the clean export refuses until it is decided as well.
