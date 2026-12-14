@@ -187,6 +187,18 @@ const idsForWid = (ids: readonly string[], wid: string | undefined) =>
 
 type ListedChange = { changeId: string; author: string; newText: string };
 
+/** What the fallback of a bulk decision has settled so far: the change ids saved, and the last refusal sentence. */
+interface GroupProgress {
+  committedIds: string[];
+  lastRefusal: string | null;
+}
+
+/** Foreign-element keys per listed change, and the keys of the paragraph marks with a change of their own (see decisionKeys). */
+interface ForeignKeyIndex {
+  byChange: Map<string, ForeignChangeKey[]>;
+  markKeys: ForeignChangeKey[];
+}
+
 /**
  * R3l: the metadata of each split change, for the changeIds of its parts; null when it is not unique (the save is then
  * refused: the verification flag is never lost by a guess). The split change is found by its w:id (folio keeps it);
@@ -1889,40 +1901,168 @@ export class LexDocxHubService {
     trackedChanges: readonly TrackedChangeSummary[],
     changeId: string,
     action: 'accept' | 'reject',
+    keyIndex?: ForeignKeyIndex,
   ): Promise<{ res: ApplyResult; changeIds: string[] }> {
     const targetChange = trackedChanges.find((c) => c.changeId === changeId);
     // Keys of the foreign elements this decision may remove: the target and the changes in its paragraph (where
     // related changes live). A related change outside them gets no exemption, so the guard refuses instead of
     // passing; computing keys for every change cost 33 s with 300 foreign changes (R2 measurement).
-    const keysByChange = new Map(trackedChanges
-      .filter((change) => change.changeId === changeId || (targetChange && change.anchorId === targetChange.anchorId))
-      .map((change) => [change.changeId, session.foreignChangeKeys([change.changeId])]));
     // R5b-E (E1): the paragraph marks with a change of their own (`part:word/document.xml:w:ins:<w:id>`), keyed before the
     // decision (one scan): folio decides such a mark together with a proposed paragraph and names it `chg_<w:id>`.
-    const markIds = trackedChanges.filter((change) => /^part:word\/document\.xml:w:(?:ins|del):\d+$/.test(change.changeId)).map((change) => change.changeId);
-    const markKeys = markIds.length ? session.foreignChangeKeys(markIds) : [];
+    const index = keyIndex ?? this.foreignKeyIndexFor(session, trackedChanges, targetChange ? [targetChange] : []);
 
     const res: ApplyResult = action === 'accept'
       ? await this.guarded(session, () => session.acceptChange(changeId, this.defaultAuthor))
       : await this.guarded(session, () => session.rejectChange(changeId, this.defaultAuthor));
     if (res.status !== 'applied') return { res, changeIds: [] };
 
+    const changeIds = LexDocxHubService.decidedIds(changeId, res);
+    const blocked = await this.commitSession(session, this.decisionKeys(trackedChanges, index, changeId, changeIds));
+    if (blocked) return { res: { ...res, status: 'rejected', reason: blocked }, changeIds: [] };
+    return { res, changeIds };
+  }
+
+  /** The id of a decided change followed by the related ids the engine decided with it. */
+  private static decidedIds(changeId: string, res: ApplyResult): string[] {
     const changeIds = [changeId];
     for (const related of res.relatedChangeIds ?? []) {
       if (!changeIds.includes(related)) changeIds.push(related);
     }
+    return changeIds;
+  }
+
+  /**
+   * Keys of the foreign elements the decisions on `targets` may remove: each target and the changes in its paragraph, plus
+   * the paragraph marks with a change of their own. Identities (part, element, w:id, author) do not depend on the state of
+   * the session, so one index serves every decision made from the same list.
+   */
+  private foreignKeyIndexFor(
+    session: EngineSession,
+    trackedChanges: readonly TrackedChangeSummary[],
+    targets: readonly TrackedChangeSummary[],
+  ): ForeignKeyIndex {
+    const anchors = new Set(targets.map((change) => change.anchorId));
+    const targetIds = new Set(targets.map((change) => change.changeId));
+    const wanted = trackedChanges.filter((change) => targetIds.has(change.changeId) || anchors.has(change.anchorId)).map((change) => change.changeId);
+    const byChange = session.foreignChangeKeysByChange
+      ? session.foreignChangeKeysByChange(wanted)
+      : new Map(wanted.map((id) => [id, session.foreignChangeKeys([id])]));
+    const markIds = trackedChanges.filter((change) => /^part:word\/document\.xml:w:(?:ins|del):\d+$/.test(change.changeId)).map((change) => change.changeId);
+    return { byChange, markKeys: markIds.length ? session.foreignChangeKeys(markIds) : [] };
+  }
+
+  /** The keys one decision is exempt from the guard for: `changeIds` is the target and what the engine decided with it. */
+  private decisionKeys(
+    trackedChanges: readonly TrackedChangeSummary[],
+    index: ForeignKeyIndex,
+    targetId: string,
+    changeIds: readonly string[],
+  ): ForeignChangeKey[] {
+    const target = trackedChanges.find((change) => change.changeId === targetId);
+    const known = new Set(trackedChanges
+      .filter((change) => change.changeId === targetId || (target && change.anchorId === target.anchorId))
+      .map((change) => change.changeId));
     // R5b-E (E1): a related change the engine decided with this one is keyed by its own id; folio names the mark of
     // the paragraph before a proposed one `chg_<w:id>` while the list shows it as `part:word/document.xml:w:ins:<w:id>`
     // (in another anchor), so its key is looked up by that w:id too.
-    const keysOf = (id: string): ForeignChangeKey[] => {
-      const known = keysByChange.get(id);
-      if (known) return known;
-      const number = /^chg_(\d+)$/.exec(id)?.[1];
-      return number === undefined ? [] : markKeys.filter((key) => key.revisionId === number);
+    const keysOf = (id: string): ForeignChangeKey[] =>
+      (known.has(id) ? index.byChange.get(id) : undefined) ?? this.markKeysOf(index, id);
+    return changeIds.flatMap(keysOf);
+  }
+
+  /** The keys of the paragraph mark folio names `chg_<w:id>` (empty for any other id). */
+  private markKeysOf(index: ForeignKeyIndex, id: string): ForeignChangeKey[] {
+    const number = /^chg_(\d+)$/.exec(id)?.[1];
+    return number === undefined ? [] : index.markKeys.filter((key) => key.revisionId === number);
+  }
+
+  /**
+   * The fallback of a bulk decision the guard refused as a whole: the same changes decided as when each is decided by
+   * itself (decideOneChange), in this order, with far fewer guard checks than one per change. A group of changes is decided
+   * by one engine pass and saved once with the keys of what it decided (tryGroup); a group the guard refuses is halved
+   * until the refused change is found, which is then decided on its own like the single button does (a refusal leaves it
+   * open); the rest of the halved group goes back to the queue. The group size starts at half the list, doubles after a
+   * saved group and halves after a refused one (adaptive group testing), so a few refused changes cost a few
+   * searches, not one save per change.
+   */
+  private async decideInGroups(
+    session: EngineSession,
+    trackedChanges: readonly TrackedChangeSummary[],
+    keyIndex: ForeignKeyIndex,
+    order: readonly TrackedChangeSummary[],
+    action: 'accept' | 'reject',
+    progress: GroupProgress,
+  ): Promise<void> {
+    const single = async (change: TrackedChangeSummary): Promise<boolean> => {
+      if (progress.committedIds.includes(change.changeId)) return true;
+      try {
+        const one = await this.decideOneChange(session, trackedChanges, change.changeId, action, keyIndex);
+        if (one.res.status === 'applied') {
+          progress.committedIds.push(...one.changeIds.filter((id) => !progress.committedIds.includes(id)));
+          return true;
+        }
+        progress.lastRefusal = one.res.reason ?? progress.lastRefusal;
+      } catch (error) {
+        // The session is back on its last good bytes (guarded); the changes decided so far are saved and recorded by the caller.
+        progress.lastRefusal = error instanceof Error ? error.message : String(error);
+      }
+      return false;
     };
-    const blocked = await this.commitSession(session, changeIds.flatMap(keysOf));
-    if (blocked) return { res: { ...res, status: 'rejected', reason: blocked }, changeIds: [] };
-    return { res, changeIds };
+    const tryGroup = async (group: readonly TrackedChangeSummary[]): Promise<boolean> => {
+      const done = new Set(progress.committedIds);
+      const pending = group.filter((change) => !done.has(change.changeId));
+      if (pending.length === 0) return true;
+      if (pending.length === 1) return single(pending[0]!);
+      try {
+        // One engine pass over the group (the engine's own batch: far cheaper than one operation per change on folio),
+        // then one save through the guard with the keys of what it decided.
+        const outcome = await this.guarded(session, () =>
+          session.resolveChangesByAuthor(action, undefined, pending, this.defaultAuthor));
+        const decided = outcome.changeIds.filter((id) => !done.has(id));
+        // Nothing decided (e.g. the engine would not batch these): not saved; the caller goes on with smaller groups.
+        if (decided.length === 0) return false;
+        const blocked = await this.commitSession(session, decided.flatMap((id) => keyIndex.byChange.get(id) ?? this.markKeysOf(keyIndex, id)));
+        if (!blocked) {
+          progress.committedIds.push(...decided);
+          return true;
+        }
+        progress.lastRefusal = blocked;
+      } catch (error) {
+        // guarded / saveWorkingCopy returned the session to its last good bytes.
+        progress.lastRefusal = error instanceof Error ? error.message : String(error);
+      }
+      return false;
+    };
+
+    const queue = [...order];
+    let size = Math.max(1, Math.ceil(queue.length / 2));
+    while (queue.length > 0) {
+      const group = queue.splice(0, Math.min(size, queue.length));
+      if (await tryGroup(group)) {
+        size = Math.min(size * 2, Math.max(1, queue.length));
+        continue;
+      }
+      size = Math.max(1, Math.floor(group.length / 2));
+      if (group.length === 1) continue; // decided (and refused) on its own above
+      // Find one refused change: the left half is tried first; saved, the refused one is on the right; refused, it is in
+      // it and the right half (not looked at yet) goes back to the queue.
+      let candidate = group.filter((change) => !progress.committedIds.includes(change.changeId));
+      const back: TrackedChangeSummary[][] = [];
+      while (candidate.length > 1) {
+        const middle = Math.ceil(candidate.length / 2);
+        const left = candidate.slice(0, middle);
+        const right = candidate.slice(middle);
+        if (await tryGroup(left)) {
+          candidate = right;
+        } else {
+          back.unshift(right);
+          candidate = left.length === 1 ? [] : left;
+        }
+      }
+      // A lone candidate that was not tried yet (it stayed after saved halves): decide it on its own.
+      if (candidate.length === 1) await single(candidate[0]!);
+      queue.unshift(...back.flat());
+    }
   }
 
   /** What an approval is bound to: the content of the change, not its place (anchors move when paragraphs are inserted). */
@@ -2049,8 +2189,9 @@ export class LexDocxHubService {
       }
       if (blocked) {
         // The guard refused the batch as a whole (the session is back on its last good bytes). One change it cannot exempt
-        // (e.g. a comment of the other side inside her own insertion) must not stop the rest: decide the listed changes one by
-        // one, exactly as the single "Odrzuć"/"Przyjmij" does; each keeps its own guard, and the refused ones stay open.
+        // (e.g. a comment of the other side inside her own insertion) must not stop the rest: find the refused ones by halving
+        // the list (decideInGroups) and decide each of them like the single "Odrzuć"/"Przyjmij" does; every save keeps its
+        // guard, and the refused ones stay open.
         committedIds = [];
         const engineDecided = new Set(changeIds);
         const listed = beforeSnap.trackedChanges.filter((change) => (!onlyAuthor || change.author === onlyAuthor)
@@ -2058,18 +2199,12 @@ export class LexDocxHubService {
         const order = listed.some((change) => engineDecided.has(change.changeId))
           ? listed.filter((change) => engineDecided.has(change.changeId))
           : listed;
-        let lastRefusal: string | null = blocked;
-        for (const change of order) {
-          if (committedIds.includes(change.changeId)) continue;
-          try {
-            const one = await this.decideOneChange(session, beforeSnap.trackedChanges, change.changeId, action);
-            if (one.res.status === 'applied') committedIds.push(...one.changeIds.filter((id) => !committedIds.includes(id)));
-            else lastRefusal = one.res.reason ?? lastRefusal;
-          } catch (error) {
-            // The session is back on its last good bytes (guarded); the changes decided so far are saved and recorded below.
-            lastRefusal = error instanceof Error ? error.message : String(error);
-          }
-        }
+        const keyIndex = this.foreignKeyIndexFor(session, beforeSnap.trackedChanges, order);
+        const progress: GroupProgress = { committedIds, lastRefusal: blocked };
+        // The whole batch was refused, so start from its halves (bisection): a group that passes the guard is committed in
+        // one save; a refused group is split again; a single change is decided exactly as the single button does.
+        await this.decideInGroups(session, beforeSnap.trackedChanges, keyIndex, order, action, progress);
+        const lastRefusal = progress.lastRefusal;
         blocked = committedIds.length ? null : lastRefusal;
       }
       const count = committedIds.length;
