@@ -3,10 +3,12 @@
  * hub's new version and moves them over with one click. No automatic merge: an edit is moved only into a paragraph the
  * hub did not change (its text in the new version equals the text the lawyer started from); every other edit is shown
  * for the lawyer to retype. Paragraphs are named by w14:paraId; their text is the text after all tracked changes
- * (w:t, not w:delText). Browser-safe (JSZip only).
+ * (w:t, not w:delText). Browser-safe (JSZip and the core XML helpers only: no node: imports).
  */
 import JSZip from 'jszip';
+import { w14ParaIdOf, w14Prefixes } from '../core/para-ids';
 import { indexXmlElements, type XmlElementSpan } from '../core/xml-spans';
+import { unescapeXml } from '../core/xml-text';
 
 export interface ConflictEdit {
   paraId: string;
@@ -20,12 +22,6 @@ export interface ConflictEdit {
   movable: boolean;
 }
 
-const unescape = (text: string) => text
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-  .replace(/&#(\d+);/g, (_m, code: string) => String.fromCodePoint(Number(code)))
-  .replace(/&#x([0-9A-Fa-f]+);/g, (_m, code: string) => String.fromCodePoint(parseInt(code, 16)))
-  .replace(/&amp;/g, '&');
-
 /** paraId → text after all tracked changes, for every body paragraph with a paraId; null when it cannot be read. */
 export async function docxParagraphTexts(bytes: ArrayBuffer): Promise<Map<string, string> | null> {
   try {
@@ -33,13 +29,14 @@ export async function docxParagraphTexts(bytes: ArrayBuffer): Promise<Map<string
     const xml = await zip.file('word/document.xml')?.async('string');
     if (!xml) return null;
     const out = new Map<string, string>();
+    const prefixes = w14Prefixes(xml); // the paraId is found by the w14 namespace, whatever its prefix and quotes
     const walk = (elements: readonly XmlElementSpan[]) => {
       for (const element of elements) {
         if (element.name === 'w:p') {
-          const id = /\sw14:paraId\s*=\s*"([0-9A-Fa-f]{1,8})"/.exec(xml.slice(element.start, element.openEnd))?.[1]?.toUpperCase();
+          const id = w14ParaIdOf(xml.slice(element.start, element.openEnd), prefixes);
           if (id) {
             let text = '';
-            for (const match of xml.slice(element.start, element.end).matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)) text += unescape(match[1]);
+            for (const match of xml.slice(element.start, element.end).matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)) text += unescapeXml(match[1]);
             out.set(id, text);
           }
         }

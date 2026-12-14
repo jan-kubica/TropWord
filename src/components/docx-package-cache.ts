@@ -16,6 +16,7 @@
  */
 import JSZip from 'jszip';
 import type { CommentSources } from '../core/comment-protection';
+import { w14ParaIdOf, w14Prefixes, withoutW14Ids } from '../core/para-ids';
 import { indexXmlElements, type XmlElementSpan } from '../core/xml-spans';
 
 /** A decoded package and what the guards read from it, each computed at most once. */
@@ -64,7 +65,7 @@ function memo<K, T>(map: Map<K, Promise<T>>, key: K, compute: () => Promise<T>):
   return promise;
 }
 
-const VOLATILE = /\s(?:w:rsid\w*|w14:textId|w:id|w:date|w16du:dateUtc)\s*=\s*"[^"]*"/g;
+const VOLATILE = /\s(?:w:rsid\w*|w:id|w:date|w16du:dateUtc)\s*=\s*(?:"[^"]*"|'[^']*')/g;
 
 /**
  * R3c item 4 / R3d (moved here from dirty-paragraphs.ts): the paragraphs of a body as [name, signature]. A paragraph is
@@ -81,15 +82,16 @@ export function paragraphSignaturesOfXml(xml: string): Array<[string, string]> |
     }
   };
   walk(indexXmlElements(xml));
+  const prefixes = w14Prefixes(xml); // paraId / textId by the w14 namespace, whatever the prefix and quotes
   const out: Array<[string, string]> = [];
   let last = '';
   for (const paragraph of paragraphs) {
     const open = xml.slice(paragraph.start, paragraph.openEnd);
-    const id = /\sw14:paraId\s*=\s*"([0-9A-Fa-f]{1,8})"/.exec(open)?.[1]?.toUpperCase();
+    const id = w14ParaIdOf(open, prefixes);
     const name = id ?? last;
     if (!name) return null;
     if (id) last = id;
-    out.push([name, xml.slice(paragraph.start, paragraph.end).replace(VOLATILE, '').replace(/\sw14:paraId\s*=\s*"[^"]*"/, '')]);
+    out.push([name, withoutW14Ids(xml.slice(paragraph.start, paragraph.end).replace(VOLATILE, ''), prefixes)]);
   }
   return out;
 }
