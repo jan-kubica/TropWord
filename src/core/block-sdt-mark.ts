@@ -82,7 +82,8 @@ export function isDisposableBlockSdt(xml: string, sdt: XmlElementSpan): boolean 
  * block-level `<w:sdt>` boundary separates the marked paragraph from the following paragraph (e.g. Google Docs
  * redline exports). Word semantics: the inserted break (`P1`'s `<w:pPr>`) is removed and `P1`'s body content is
  * prepended verbatim into `P2` (keeping `P2`'s `<w:p>`, `w14:paraId`, and `<w:pPr>`, including any revision on `P2`).
- * Any enclosing `<w:sdt>` emptied by removing `P1` is dropped only when `isDisposableBlockSdt` holds.
+ * Every `<w:sdt>` the merge leaves or enters must satisfy `isDisposableBlockSdt` (a semantic content control is refused);
+ * an enclosing one emptied by removing `P1` is dropped.
  *
  * Returns `null` when the mark does not cross a block `<w:sdt>` boundary or when the merge would discard structure
  * (e.g. a non-disposable content control, `<w:sectPr>` or another revision in `P1`'s `<w:pPr>`, or no following `<w:p>`).
@@ -123,6 +124,9 @@ export function rejectBlockSdtInsertedMarkXml(xml: string, revisionId: number): 
     const sdt = parents.get(parent);
     if (sdt?.name !== 'w:sdt') break;
     if (parent.children[parent.children.length - 1] !== cur) break;
+    // Review R1: every content control p1's text would leave must be a disposable wrapper, emptied or not; a semantic Word
+    // control (data binding, lock, placeholder, alias/id) keeps its content: refuse rather than move text out of it.
+    if (!isDisposableBlockSdt(xml, sdt)) return null;
     exitedSdts.push({ sdt, content: parent });
     cur = sdt;
   }
@@ -138,6 +142,9 @@ export function rejectBlockSdtInsertedMarkXml(xml: string, revisionId: number): 
   let probe: XmlElementSpan = next;
   let enteredSdtCount = 0;
   while (probe.name === 'w:sdt') {
+    // Review R1: never move p1's text into a semantic content control (Word refreshes a data-bound one from its custom XML
+    // part, a locked one must not change, a placeholder one would swallow real text).
+    if (!isDisposableBlockSdt(xml, probe)) return null;
     const sc = probe.children.find((child) => child.name === 'w:sdtContent');
     if (!sc || sc.children.length === 0) return null;
     if (xml.slice(sc.openEnd, sc.children[0]!.start).trim() !== '') return null;

@@ -2020,7 +2020,11 @@ export class LexDocxHubService {
           session.resolveChangesByAuthor(action, undefined, pending, this.defaultAuthor));
         const decided = outcome.changeIds.filter((id) => !done.has(id));
         // Nothing decided (e.g. the engine would not batch these): not saved; the caller goes on with smaller groups.
-        if (decided.length === 0) return false;
+        if (decided.length === 0) {
+          // Review R5: an engine pass that decided nothing must not leave anything behind either.
+          await session.rollback();
+          return false;
+        }
         const blocked = await this.commitSession(session, decided.flatMap((id) => keyIndex.byChange.get(id) ?? this.markKeysOf(keyIndex, id)));
         if (!blocked) {
           progress.committedIds.push(...decided);

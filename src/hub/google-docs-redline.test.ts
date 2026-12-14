@@ -439,3 +439,44 @@ test('[folio] block w:sdt reject refuses semantic content controls and paragraph
   const res2 = await ws2.hub.resolveChange(ws2.opened.docId, 'part:word/document.xml:w:ins:1', 'reject');
   assert.equal(res2.result.status, 'rejected', 'paragraph with foreign pPrChange must not be silently discarded');
 });
+
+// Review R1: a semantic Word content control is never left or entered by the merge, emptied or not (both engines).
+for (const engine of ['folio', 'ooxml'] as const) {
+  const mark = (id: number) => `<w:pPr><w:rPr><w:ins w:id="${id}" w:author="${OTHER}" w:date="${DATE}"/></w:rPr></w:pPr>`;
+  const cases: Array<{ label: string; body: string }> = [
+    {
+      label: 'P2 inside a data-bound control',
+      body: `<w:p w14:paraId="00000001">${mark(1)}${run('Tekst P1.')}</w:p>` +
+        `<w:sdt><w:sdtPr><w:alias w:val="Strona"/><w:id w:val="77"/><w:dataBinding w:xpath="/root/strona" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/></w:sdtPr><w:sdtContent>` +
+        `<w:p w14:paraId="00000002">${run('Wartość pola.')}</w:p></w:sdtContent></w:sdt>`,
+    },
+    {
+      label: 'P1 leaves a locked control that it does not empty',
+      body: `<w:sdt><w:sdtPr><w:lock w:val="sdtContentLocked"/></w:sdtPr><w:sdtContent>` +
+        `<w:p w14:paraId="00000003">${run('P0 w kontrolce.')}</w:p>` +
+        `<w:p w14:paraId="00000001">${mark(1)}${run('Tekst P1.')}</w:p></w:sdtContent></w:sdt>` +
+        `<w:p w14:paraId="00000002">${run('Następny.')}</w:p>`,
+    },
+    {
+      label: 'P2 inside a placeholder control',
+      body: `<w:p w14:paraId="00000001">${mark(1)}${run('Tekst P1.')}</w:p>` +
+        `<w:sdt><w:sdtPr><w:id w:val="78"/><w:showingPlcHdr/></w:sdtPr><w:sdtContent>` +
+        `<w:p w14:paraId="00000002">${run('Kliknij, aby wpisać.')}</w:p></w:sdtContent></w:sdt>`,
+    },
+  ];
+  for (const { label, body } of cases) {
+    test(`[${engine}] block w:sdt reject refuses to move text across a semantic content control: ${label}`, async (t) => {
+      const zip = new JSZip();
+      zip.file('word/document.xml', `${HEAD}<w:document ${DOC_NS}><w:body>${body}</w:body></w:document>`);
+      const bytes = Buffer.from(await (await withPackageSkeleton(zip)).generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+      const ws = await openWorkspace(t, bytes, engine);
+      const before = await (await JSZip.loadAsync((await ws.hub.getWorkingCopy(ws.opened.docId)).bytes)).file('word/document.xml')!.async('string');
+      const res = await ws.hub.resolveChange(ws.opened.docId, 'part:word/document.xml:w:ins:1', 'reject');
+      const after = await (await JSZip.loadAsync((await ws.hub.getWorkingCopy(ws.opened.docId)).bytes)).file('word/document.xml')!.async('string');
+      assert.equal(res.result.status, 'rejected', `${label}: ${res.decisionMessage}`);
+      assert.equal(after, before, `${label}: a refusal leaves the document as it was`);
+      const bulk = await ws.hub.rejectAllChanges(ws.opened.docId, OTHER);
+      assert.equal(bulk.rejectedCount, 0, `${label}: bulk too`);
+    });
+  }
+}
