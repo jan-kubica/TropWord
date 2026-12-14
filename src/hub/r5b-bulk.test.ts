@@ -116,3 +116,29 @@ test('[folio] R5b when the one bulk step is refused, the changes are decided one
   assert.equal(result.rejectedCount, 3, result.decisionMessage);
   assert.deepEqual(state(await inspect(hub, docId)).changes, ['Jan Kowalski||cudzy dopisek']);
 });
+
+for (const action of ['reject', 'accept'] as const) {
+  // Canary: resolveTogether in folio-engine-session.ts reaches into undocumented @stll/folio-core internals and
+  // silently falls back to one-by-one public calls when they are missing. A folio upgrade that removes or renames them
+  // would only make bulk decisions slower, so this test fails loudly instead.
+  test(`[folio] R5b canary: a bulk ${action} takes the batch path through folio internals (engine.session.prepareResolve + resolveOnSession)`, async (t) => {
+    const { hub, docId } = await open(t);
+    const proto = FolioDocxReviewer.prototype as unknown as { resolveOnSession(this: { engine?: { session?: { prepareResolve?: unknown } } }, prepared: unknown): unknown };
+    const resolveOnSession = proto.resolveOnSession;
+    assert.equal(typeof resolveOnSession, 'function', 'folio-core no longer has FolioDocxReviewer.resolveOnSession: resolveTogether would silently fall back to one-by-one decisions');
+    // folio's own public acceptChange / rejectChange also end in resolveOnSession, once per change: one call = batch path.
+    const seen: Array<{ prepareResolve: string }> = [];
+    proto.resolveOnSession = function (this, prepared) {
+      seen.push({ prepareResolve: typeof this.engine?.session?.prepareResolve });
+      return resolveOnSession.call(this, prepared);
+    };
+    try {
+      const outcome = action === 'reject' ? await hub.rejectAllChanges(docId, 'Asystent') : await hub.acceptAllChanges(docId, 'Asystent');
+      assert.equal('rejectedCount' in outcome ? outcome.rejectedCount : outcome.acceptedCount, 3, outcome.decisionMessage);
+    } finally {
+      proto.resolveOnSession = resolveOnSession;
+    }
+    assert.equal(seen.length, 1, 'the three changes are resolved in one folio session commit, not one resolveOnSession per change');
+    assert.equal(seen[0]!.prepareResolve, 'function', 'folio-core no longer exposes engine.session.prepareResolve');
+  });
+}
