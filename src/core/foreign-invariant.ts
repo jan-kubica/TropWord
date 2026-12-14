@@ -285,7 +285,11 @@ export function collectForeignElements(
       if (container) containers.push({ kind: container, id: nextContainerId++ });
       const inner = withDeclarationsOf(scope, open);
       element.children.forEach((child) => visit(child, next, element.name, ins, del, inner));
-      if (container) containers.pop();
+      if (container) {
+        containers.pop();
+        // A table, text box or note between two paragraphs: they are not adjacent, a mark never joins them.
+        containers[containers.length - 1]!.lastMark = undefined;
+      }
       if (element.name === 'w:p') {
         const done = paragraphs.pop()!;
         const currentContainer = containers[containers.length - 1]!;
@@ -930,13 +934,29 @@ function sameRanges(
 
   if (matchProjected(was, now)) return true;
   if (resolved.length === 0) return false;
-  // D15: when a decision resolves specific changes and collapses overlapping foreign comments to the same point,
-  // each collapsed comment is emitted non-interleaved (<Start/><End/><Ref/>). Check the text/paragraph-mark stream
-  // globally and each known foreign comment's own markers, order, covered text, and adjacent own insertions individually.
-  const withoutMarkers = (list: readonly Unit[]) => list.filter((unit) => !unit.marker);
-  if (!matchProjected(withoutMarkers(was), withoutMarkers(now))) return false;
-  const partCommentIds = new Set(was.flatMap((unit) => (unit.marker && unit.commentId ? [unit.commentId] : [])));
-  for (const cid of partCommentIds) {
+  // D15: a decision that removes all the text a foreign comment covers collapses that comment to a point, and comments
+  // collapsing to the same point are written one after another (<Start/><End/><Ref/>), not interleaved. Only such
+  // collapsed comments may change order: every other comment keeps its markers' order and overlap relative to the text
+  // and to each other (one match over all of them together), and each collapsed comment is matched on its own.
+  const range = (list: readonly Unit[], cid: string): { start: number; end: number } | undefined => {
+    const start = list.findIndex((unit) => unit.marker && unit.commentId === cid && unit.symbol.startsWith('mw:commentRangeStart:'));
+    const end = list.findIndex((unit) => unit.marker && unit.commentId === cid && unit.symbol.startsWith('mw:commentRangeEnd:'));
+    return start >= 0 && end > start ? { start, end } : undefined;
+  };
+  const covers = (list: readonly Unit[], at: { start: number; end: number }, kept: (unit: Unit) => boolean) =>
+    list.slice(at.start + 1, at.end).some((unit) => !unit.marker && kept(unit));
+  const collapsed = new Set<string>();
+  for (const cid of new Set(was.flatMap((unit) => (unit.marker && unit.commentId ? [unit.commentId] : [])))) {
+    const wasRange = range(was, cid);
+    const nowRange = range(now, cid);
+    if (!wasRange || !nowRange) continue;
+    if (covers(was, wasRange, (unit) => unit.status === 'fixed' || unit.status === 'optional' || unit.status === 'own')
+      && !covers(now, nowRange, () => true)) collapsed.add(cid);
+  }
+  if (collapsed.size === 0) return false;
+  const others = (list: readonly Unit[]) => list.filter((unit) => !unit.marker || !collapsed.has(unit.commentId ?? ''));
+  if (!matchProjected(others(was), others(now))) return false;
+  for (const cid of collapsed) {
     const only = (list: readonly Unit[]) => list.filter((unit) => !unit.marker || unit.commentId === cid);
     if (!matchProjected(only(was), only(now))) return false;
   }
