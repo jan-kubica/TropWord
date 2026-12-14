@@ -89,11 +89,11 @@ node /sciezka/do/TropWord/bin/lex-docx-mcp.mjs --workspace "/sciezka/do/spraw" -
 ```
 
 ## Silnik i testy
-Domyślnie hub używa silnika **folio** i okna **folio** (`@stll/folio-core`, `@stll/folio-react`). Starszy silnik i starsze okno pozostają dostępne za flagą w środowisku huba: `LEXDOCX_ENGINE=ooxml` oraz `LEXDOCX_UI=sheet`.
+Domyślnie hub używa silnika **folio** i okna **folio** (`@stll/folio-core`, `@stll/folio-react`). Starszy silnik i starsze okno są **zamrożone jako legacy** (decyzja właściciela z 2026-12-14): nie dostają nowych poprawek ani funkcji i nie należy ich używać do pracy; pozostają tylko za flagą w środowisku huba (`LEXDOCX_ENGINE=ooxml`, `LEXDOCX_UI=sheet`) i w bramce CI, do czasu ich usunięcia.
 
 - `npm run lint` — sprawdzanie typów (`tsc --noEmit`)
 - `npm test` — pełny zestaw testów na domyślnym silniku (`folio`; wymaga `xmllint` i LibreOffice `soffice`); testy akceptacyjne i losowe działają na obu silnikach (`LEXDOCX_ACCEPTANCE_ENGINES=ooxml,folio`)
-- `npm run test:ooxml` — pełny zestaw na starszym silniku `ooxml`
+- `npm run test:ooxml` — pełny zestaw na zamrożonym silniku `ooxml` (legacy; uruchamia go bramka CI)
 - `npm run test:fuzz` — testy rozmyte
 - `npm run test:e2e` — testy przeglądarkowe (Playwright Chromium)
 

@@ -32,6 +32,7 @@ Instructions for AI agents (Claude Code, Codex, Gemini and others) working in th
 
 ## Other rules
 
+- **The `ooxml` engine and the `sheet` window are frozen legacy (owner decision, 2026-12-14).** Build every fix and feature on `folio` only; do not add fixes or features to `ooxml`/`sheet`. Locally run the touched tests on the default engine; the `test-ooxml` CI jobs stay only so that legacy does not break before its removal. A test that newly fails on `ooxml` alone is fixed by marking that case as not supported on `ooxml` (skip with a reason), not by changing the `ooxml` engine. Do not describe `ooxml` to the lawyer as an option. Removing it needs a separate owner OK.
 - Contributor rules: [CONTRIBUTING.md](CONTRIBUTING.md). Security: [SECURITY.md](SECURITY.md).
 - Do not change the Trop file contract without an explicit owner decision. That covers:
   - file names `X.docx`, `X.asystent.docx`, `X.asystent.session.json`, `X.klient.docx`, `X.final.docx`;
