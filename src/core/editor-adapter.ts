@@ -707,8 +707,12 @@ export class OoxmlEditorAdapter implements EditorAdapter {
     if (flaggedChangeIds.length > 0) return { targets, changeIds: [] as string[], flaggedChangeIds };
     // A content-control range also removes the revisions inside it. Resolving
     // those revisions first marks the paragraph dirty and the range is then refused.
-    const ordered = [...targets].sort((left, right) =>
-      Number(!left.changeId.includes(':w:customXml')) - Number(!right.changeId.includes(':w:customXml')));
+    // Paragraph marks patch part.xml directly, so resolve them before inline segment edits.
+    const rank = (change: TrackedChangeSummary): number =>
+      change.changeId.includes(':w:customXml') ? 0
+        : change.oldText === '' && change.newText === '' && /^part:word\/document\.xml:w:(?:ins|del):\d+$/.test(change.changeId) ? 1
+        : 2;
+    const ordered = [...targets].sort((left, right) => rank(left) - rank(right));
     const resolved = new Set<string>();
     for (const { changeId } of ordered) {
       if (resolved.has(changeId) || changeId.startsWith('pkg:')) continue;

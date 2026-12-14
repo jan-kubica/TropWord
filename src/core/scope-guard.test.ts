@@ -150,3 +150,44 @@ test('R2b scope (finding 3): section, table and cell properties, body bookmarks 
   assert.equal(await describeScopeViolation(before, await pkg(body({ bookmark: false })), scope), structure('w:bookmarkStart'));
   assert.equal(await describeScopeViolation(before, await pkg(body({ order: 'ba' })), scopeOf('CCCC0003')), outside('Beta'));
 });
+
+test('scope guard allowDropEmptiedSdts permits dropping only disposable block w:sdt whose sole in-scope paragraph was removed', async () => {
+  const googSdt = (n: number, inner: string) =>
+    `<w:sdt><w:sdtPr><w:tag w:val="goog_rdk_${n}"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+  const semanticSdt = (inner: string) =>
+    `<w:sdt><w:sdtPr><w:alias w:val="Pole"/><w:id w:val="77"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+
+  const before = await pkg(doc(
+    googSdt(1, para('Pierwszy', 'AAAA0001')),
+    para('Drugi', 'BBBB0002'),
+    googSdt(2, para('Trzeci', 'CCCC0003')),
+  ));
+  const afterMerged = await pkg(doc(
+    para('PierwszyDrugi', 'BBBB0002'),
+    googSdt(2, para('Trzeci', 'CCCC0003')),
+  ));
+  const scope = { parts: [] as string[], paragraphs: new Set(['AAAA0001', 'BBBB0002']), repack: false };
+
+  // Without opt-in, dropping the w:sdt is still refused as a structural change.
+  assert.equal(await describeScopeViolation(before, afterMerged, scope), structure('w:tag'));
+  // With opt-in, dropping the emptied in-scope goog_rdk_1 passes while keeping goog_rdk_2 strictly checked.
+  assert.equal(await describeScopeViolation(before, afterMerged, { ...scope, allowDropEmptiedSdts: true }), null);
+
+  // Mutating a paragraph inside the later untouched block w:sdt is still caught!
+  const afterMutatedLater = await pkg(doc(
+    para('PierwszyDrugi', 'BBBB0002'),
+    googSdt(2, para('Trzeci zmieniony', 'CCCC0003')),
+  ));
+  assert.equal(
+    await describeScopeViolation(before, afterMutatedLater, { ...scope, allowDropEmptiedSdts: true }),
+    outside('Trzeci zmieniony'),
+  );
+
+  // Dropping a non-disposable semantic Word w:sdt is STILL refused even with allowDropEmptiedSdts: true!
+  const beforeSemantic = await pkg(doc(semanticSdt(para('Pierwszy', 'AAAA0001')), para('Drugi', 'BBBB0002')));
+  const afterSemantic = await pkg(doc(para('PierwszyDrugi', 'BBBB0002')));
+  assert.equal(
+    await describeScopeViolation(beforeSemantic, afterSemantic, { ...scope, allowDropEmptiedSdts: true }),
+    structure('w:sdt'),
+  );
+});

@@ -2189,9 +2189,10 @@ export class LexDocxHubService {
       }
       if (blocked) {
         // The guard refused the batch as a whole (the session is back on its last good bytes). One change it cannot exempt
-        // (e.g. a comment of the other side inside her own insertion) must not stop the rest: find the refused ones by halving
-        // the list (decideInGroups) and decide each of them like the single "Odrzuć"/"Przyjmij" does; every save keeps its
-        // guard, and the refused ones stay open.
+        // (e.g. a comment of the other side inside her own insertion, or a paragraph mark merging into a paragraph with a
+        // foreign comment) must not stop the rest: find the refused ones by halving the list (decideInGroups) and decide each
+        // of them like the single "Odrzuć"/"Przyjmij" does; every save keeps its guard, and the refused ones stay open. Inline
+        // changes go before paragraph marks, so a merged paragraph never coalesces adjacent same-author inline revisions.
         committedIds = [];
         const engineDecided = new Set(changeIds);
         const listed = beforeSnap.trackedChanges.filter((change) => (!onlyAuthor || change.author === onlyAuthor)
@@ -2199,11 +2200,14 @@ export class LexDocxHubService {
         const order = listed.some((change) => engineDecided.has(change.changeId))
           ? listed.filter((change) => engineDecided.has(change.changeId))
           : listed;
-        const keyIndex = this.foreignKeyIndexFor(session, beforeSnap.trackedChanges, order);
+        const isParagraphMark = (change: TrackedChangeSummary) =>
+          change.oldText === '' && change.newText === '' && /^part:word\/document\.xml:w:(?:ins|del):\d+$/.test(change.changeId);
+        const ordered = [...order.filter((change) => !isParagraphMark(change)), ...order.filter(isParagraphMark)];
+        const keyIndex = this.foreignKeyIndexFor(session, beforeSnap.trackedChanges, ordered);
         const progress: GroupProgress = { committedIds, lastRefusal: blocked };
         // The whole batch was refused, so start from its halves (bisection): a group that passes the guard is committed in
         // one save; a refused group is split again; a single change is decided exactly as the single button does.
-        await this.decideInGroups(session, beforeSnap.trackedChanges, keyIndex, order, action, progress);
+        await this.decideInGroups(session, beforeSnap.trackedChanges, keyIndex, ordered, action, progress);
         const lastRefusal = progress.lastRefusal;
         blocked = committedIds.length ? null : lastRefusal;
       }

@@ -5,6 +5,7 @@ import { canonicalizeBlocks, canonicalizeElement, canonicalizeXml, parseXml, typ
 import { decodeXmlBytes } from './xml-text';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
 import { equalBytes } from './bytes';
+import { isDisposableBlockSdt } from './block-sdt-mark';
 
 /**
  * Scope guard (R2): after an operation the package may differ from the last good bytes only where the operation
@@ -20,6 +21,12 @@ export interface ScopeExpectation {
   paragraphs: ReadonlySet<string>;
   /** True when the engine rewrote the whole package (canonical comparison of the other parts). */
   repack: boolean;
+  /**
+   * True when the operation explicitly merged a paragraph out of a disposable block `<w:sdt>` (such as a Google Docs
+   * `goog_rdk_*` wrapper) whose sole in-scope `<w:p>` was removed. Only those emptied wrappers are unwrapped in
+   * `beforeXml` before checking structure and paragraph containers; every other `<w:sdt>` and paragraph stays guarded.
+   */
+  allowDropEmptiedSdts?: boolean;
 }
 
 interface Paragraph {
@@ -196,8 +203,11 @@ export async function describeScopeViolation(before: Uint8Array, after: Uint8Arr
   const b = right.get(documentPart);
   if (!a || !b) return a || b ? `nie zastosowano: operacja zmieniłaby obecność części ${documentPart}.` : null;
   if (sameBytes(a, b)) return null;
-  const beforeXml = decodeXmlBytes(a, false);
+  const rawBeforeXml = decodeXmlBytes(a, false);
   const afterXml = decodeXmlBytes(b, false);
+  const beforeXml = expected.allowDropEmptiedSdts
+    ? unwrapDroppedEmptiedSdts(rawBeforeXml, afterXml, expected.paragraphs)
+    : rawBeforeXml;
   const structure = describeStructureChange(beforeXml, afterXml);
   if (structure) {
     return `nie zastosowano: zapis zmieniłby w word/document.xml element spoza akapitów (${structure}) (sprawdzono kanonicznie wszystko poza akapitami).`;
@@ -388,4 +398,64 @@ function describeStructureChange(beforeXml: string, afterXml: string): string | 
     if (!x[k] || !y[k] || own(x[k]) !== own(y[k])) return name(x[k] ?? y[k]);
   }
   return null;
+}
+
+/**
+ * Unwraps ONLY disposable block-level `<w:sdt>` controls in `beforeXml` whose sole inner `<w:p>` carries a
+ * `w14:paraId` in `scope` that was removed in `afterXml`. Used exclusively when `allowDropEmptiedSdts` is set, so
+ * every untouched `<w:sdt>` and every untouched paragraph (including its container index) stays strictly guarded.
+ */
+function unwrapDroppedEmptiedSdts(beforeXml: string, afterXml: string, scope: ReadonlySet<string>): string {
+  if (!beforeXml.includes('<w:sdt') || scope.size === 0) return beforeXml;
+  const afterPrefixes = w14Prefixes(afterXml);
+  const afterParaIds = new Set<string>();
+  const collectAfter = (element: XmlElementSpan): void => {
+    if (element.name === 'w:p') {
+      const id = w14ParaIdOf(afterXml.slice(element.start, element.openEnd), afterPrefixes);
+      if (id) afterParaIds.add(id);
+    }
+    element.children.forEach(collectAfter);
+  };
+  indexXmlElements(afterXml).forEach(collectAfter);
+
+  const beforePrefixes = w14Prefixes(beforeXml);
+  const soleRemovedParagraph = (sdt: XmlElementSpan): XmlElementSpan | undefined => {
+    if (!isDisposableBlockSdt(beforeXml, sdt)) return undefined;
+    const content = sdt.children.find((child) => child.name === 'w:sdtContent');
+    if (!content || content.children.length !== 1) return undefined;
+    const sole = content.children[0]!;
+    if (
+      beforeXml.slice(content.openEnd, sole.start).trim() !== '' ||
+      beforeXml.slice(sole.end, content.closeStart).trim() !== ''
+    ) {
+      return undefined;
+    }
+    if (sole.name === 'w:p') {
+      const id = w14ParaIdOf(beforeXml.slice(sole.start, sole.openEnd), beforePrefixes);
+      return id && scope.has(id) && !afterParaIds.has(id) ? sole : undefined;
+    }
+    if (sole.name === 'w:sdt') return soleRemovedParagraph(sole);
+    return undefined;
+  };
+
+  const replacements: Array<{ start: number; end: number; inner: string }> = [];
+  const visit = (element: XmlElementSpan, insideParagraph = false): void => {
+    if (element.name === 'w:sdt' && !insideParagraph) {
+      const innerP = soleRemovedParagraph(element);
+      if (innerP) {
+        replacements.push({ start: element.start, end: element.end, inner: beforeXml.slice(innerP.start, innerP.end) });
+        return;
+      }
+    }
+    const nextInsideParagraph = element.name === 'w:txbxContent' ? false : insideParagraph || element.name === 'w:p';
+    for (const child of element.children) visit(child, nextInsideParagraph);
+  };
+  indexXmlElements(beforeXml).forEach((el) => visit(el));
+  if (replacements.length === 0) return beforeXml;
+
+  let out = beforeXml;
+  for (const rep of replacements.sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, rep.start) + rep.inner + out.slice(rep.end);
+  }
+  return out;
 }
