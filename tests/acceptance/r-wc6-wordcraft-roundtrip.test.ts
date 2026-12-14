@@ -283,19 +283,16 @@ test('[folio] R-WC6 coalesced WordCraft insertion split by comment: single decis
   assert.equal(afterAccept.comments.length, 1, 'WordCraft comment survives bulk accept');
   assert.match(afterAccept.anchors[0]!.visibleText, /— dopisek z WordCraft/, 'accepted text kept in p_001');
 
-  // 3. Bulk rejectAllChanges for Kontrahent Testowy MUST refuse cleanly because Kontrahent Testowy's comment is
-  //    anchored exclusively to the inserted word "WordCraft" (rejecting it would silently drop that foreign comment).
-  //    Crucially, rejectedCount must be 0 and BOTH chg_1 and chg_2 must be reported unresolved (no false-positive count).
+  // 3. D15: Bulk rejectAllChanges for Kontrahent Testowy rejects both coalesced parts and keeps Kontrahent Testowy's
+  //    comment (anchored exclusively to the inserted word "WordCraft") collapsed to a point in place of the removed text.
   const c2 = await openCase('folio', 'umowa-wc-track-changes', LAWYER, original);
   t.after(c2.cleanup);
   const rejected = await c2.hub.rejectAllChanges(c2.docId, 'Kontrahent Testowy');
-  assert.equal(rejected.rejectedCount, 0, 'bulk reject refuses rather than silently dropping the anchored foreign comment');
-  assert.deepEqual(
-    rejected.unresolved.map((u) => u.changeId).sort(),
-    ['chg_1', 'chg_2'],
-    'both chg_1 and chg_2 are accurately reported unresolved (no false-positive resolved count for unlisted chg_2)',
-  );
+  assert.equal(rejected.rejectedCount, 2, rejected.decisionMessage);
+  assert.deepEqual(rejected.unresolved, [], 'both coalesced parts are rejected cleanly under D15');
+  assert.match(rejected.decisionMessage, /Komentarze zostawione w miejscu usuniętego tekstu: 1 \(akapit 1\)\./);
   const afterReject = await snapshotOf(c2);
-  assert.equal(afterReject.trackedChanges.length, 2, 'both insertions remain intact after refused bulk reject');
-  assert.equal(afterReject.comments.length, 1, 'anchored foreign comment remains intact after refused bulk reject');
+  assert.equal(afterReject.trackedChanges.length, 0, '0 tracked changes left after D15 bulk reject');
+  assert.equal(afterReject.comments.length, 1, 'anchored foreign comment stays intact after D15 bulk reject');
+  assert.doesNotMatch(afterReject.anchors[0]!.visibleText, /— dopisek z WordCraft/, 'rejected insertion text is gone');
 });

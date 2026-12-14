@@ -44,6 +44,8 @@ import {
   type OperationEdit,
   ForeignInvariantError,
   readForeignPackageParts,
+  retainedCommentsAfterTextRemoval,
+  type RetainedCommentNotice,
   TYPOGRAPHY_SUBSTITUTIONS,
 } from '../core/foreign-invariant';
 import {
@@ -1847,6 +1849,7 @@ export class LexDocxHubService {
       const model = session.projection;
 
       const beforeSnap = await this.snapshotOf(session, 'none');
+      const beforeBytes = session.lastGoodBytes;
       const targetChange = beforeSnap.trackedChanges.find((c) => c.changeId === changeId);
       const targetAuthor = targetChange?.author || 'Nieznany';
       const decided = changeId.startsWith('pkg:')
@@ -1855,7 +1858,9 @@ export class LexDocxHubService {
       const res = decided.res;
 
       let decision: LawyerDecisionRecord | undefined;
+      let retained: RetainedCommentNotice[] = [];
       if (res.status === 'applied') {
+        retained = await retainedCommentsAfterTextRemoval(beforeBytes, session.lastGoodBytes, this.ownAuthors(docId));
         const changeIds = decided.changeIds;
         decision = this.appendDecision(docId, {
           decidedBy: this.defaultAuthor,
@@ -1864,11 +1869,15 @@ export class LexDocxHubService {
           count: changeIds.length,
           changeIds,
         });
+        const retainedLog = LexDocxHubService.formatRetainedCommentsNote(retained, 'single');
         this.appendLog(docId, {
           tool: action === 'accept' ? 'accept_change' : 'reject_change',
           status: 'applied',
           anchorId: targetChange?.anchorId,
-          summary: `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę ${changeId} (${targetAuthor})`,
+          summary: [
+            `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę ${changeId} (${targetAuthor})`,
+            retainedLog,
+          ].filter(Boolean).join(' '),
           decision,
         });
         const approved = this.approvedChanges.get(docId);
@@ -1883,12 +1892,28 @@ export class LexDocxHubService {
       const place = targetChange?.locationLabel;
       const reasonNamesPlace = Boolean(res.reason && place && res.reason.includes(place));
       // result.reason stays the engine sentence (the agent and the logs keep the anchor id). The window notice uses the card's words.
+      const retainedNote = decision ? LexDocxHubService.formatRetainedCommentsNote(retained, 'single') : '';
       const rawDecisionMessage = decision
-        ? `${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę i zapisano decyzję w .session.json.`
+        ? [`${action === 'accept' ? 'Przyjęto' : 'Odrzucono'} zmianę i zapisano decyzję w .session.json.`, retainedNote].filter(Boolean).join(' ')
         : [res.reason, place && !reasonNamesPlace ? `Miejsce zmiany ${place}.` : undefined].filter(Boolean).join(' ');
       const decisionMessage = humanizeLawyerMessage(rawDecisionMessage, snapshot.anchors.map((anchor) => anchor.anchorId));
       return { result: res, decision, decisionMessage, model, snapshot, audit };
     });
+  }
+
+  /** D15: lawyer-facing notice for comments kept in place when a decision removes anchored text. */
+  private static formatRetainedCommentsNote(
+    retained: readonly RetainedCommentNotice[],
+    mode: 'single' | 'bulk',
+  ): string {
+    if (retained.length === 0) return '';
+    if (mode === 'single' && retained.length === 1) {
+      const [only] = retained;
+      const where = /^p_\d+$/.test(only!.place) ? `w akapicie ${only!.place}` : `w miejscu ${only!.place}`;
+      return `Komentarz ${only!.author} zostawiono ${where}.`;
+    }
+    const places = [...new Set(retained.map((comment) => comment.place))];
+    return `Komentarze zostawione w miejscu usuniętego tekstu: ${retained.length} (${places.join(', ')}).`;
   }
 
   /**
@@ -2177,6 +2202,7 @@ export class LexDocxHubService {
       const model = session.projection;
       this.readSidecar(model.sessionPath);
       const beforeSnap = await this.snapshotOf(session, 'none');
+      const beforeBytes = session.lastGoodBytes;
       // Only the changes this bulk decision may resolve need keys (see resolveChange).
       const targetChangeIds = beforeSnap.trackedChanges
         .filter((change) => !onlyAuthor || change.author === onlyAuthor)
@@ -2224,14 +2250,19 @@ export class LexDocxHubService {
       const accepted = action === 'accept';
       const countMessage = `Liczba ${accepted ? 'przyjętych' : 'odrzuconych'} zmian: ${count} z ${listedCount}.`;
       const places = locations.length === 1 ? 'Miejsce' : 'Miejsca';
+      const retained = count > 0 && !blocked
+        ? await retainedCommentsAfterTextRemoval(beforeBytes, session.lastGoodBytes, this.ownAuthors(docId))
+        : [];
+      const retainedNote = LexDocxHubService.formatRetainedCommentsNote(retained, 'bulk');
       // Logged as written (anchor ids for the agent). The window gets the same sentence with "akapit N".
-      const rawDecisionMessage = blocked
+      const baseDecisionMessage = blocked
         ? blocked
         : flaggedChangeIds.length
           ? `Nie przyjęto żadnej zmiany. Liczba zmian oznaczonych jako „do sprawdzenia”, które trzeba rozstrzygnąć pojedynczo: ${flaggedChangeIds.length}.`
         : unresolved.length
           ? `${countMessage} Liczba nierozstrzygniętych zmian: ${unresolved.length}. ${places}: ${locations.join(', ')}.`
           : countMessage;
+      const rawDecisionMessage = [baseDecisionMessage, retainedNote].filter(Boolean).join(' ');
 
       let decision: LawyerDecisionRecord | undefined;
       if (count > 0 && !blocked) {

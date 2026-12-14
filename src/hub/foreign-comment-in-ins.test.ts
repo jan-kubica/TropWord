@@ -15,6 +15,7 @@ import test, { type TestContext } from 'node:test';
 import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
 import type { DocumentSnapshot } from '../core/types';
+import { collectForeignElements, describeForeignInvariantViolation } from '../core/foreign-invariant';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
@@ -33,35 +34,40 @@ const comment = (id: number, text: string, author = anna) =>
 const plain = (text: string, id: string) => `<w:p w14:paraId="${id}">${run(text)}</w:p>`;
 
 /** The insertion holds the start of comment 16; the end and the reference mark follow it, as in Word's own files. */
-const variants: Array<{ label: string; paragraph: string; rangeText: string; first: string }> = [
+const variants: Array<{ label: string; paragraph: string; rangeText: string; rejectedRangeText: string; first: string }> = [
   {
     label: 'start inside the insertion, end after it, reference in its own insertion (Word)',
     paragraph: `<w:p w14:paraId="00000020">${run('Wytworzone Prace ')}${ins(15, `${run(' ')}<w:commentRangeStart w:id="16"/>${run('w sposób zabezpieczający')}`)}<w:commentRangeEnd w:id="16"/>${ins(17, reference(16))}${ins(18, run(' jakość'))}${run(' i inne.')}</w:p>`,
     rangeText: 'w sposób zabezpieczający',
+    rejectedRangeText: '',
     first: 'w sposób',
   },
   {
     label: 'start inside the insertion, end after it, reference as a plain run',
     paragraph: `<w:p w14:paraId="00000020">${run('Wytworzone Prace ')}${ins(15, `${run(' ')}<w:commentRangeStart w:id="16"/>${run('w sposób zabezpieczający')}`)}<w:commentRangeEnd w:id="16"/>${reference(16)}${run(' i inne.')}</w:p>`,
     rangeText: 'w sposób zabezpieczający',
+    rejectedRangeText: '',
     first: 'w sposób',
   },
   {
     label: 'whole range inside one insertion',
     paragraph: `<w:p w14:paraId="00000020">${run('Wytworzone Prace ')}${ins(15, `${run(' ')}<w:commentRangeStart w:id="16"/>${run('w sposób zabezpieczający')}<w:commentRangeEnd w:id="16"/>${reference(16)}`)}${run(' i inne.')}</w:p>`,
     rangeText: 'w sposób zabezpieczający',
+    rejectedRangeText: '',
     first: 'w sposób',
   },
   {
     label: 'start inside the insertion after a deletion by the same author',
     paragraph: `<w:p w14:paraId="00000020">${run('Wytworzone Prace ')}${del(14, 'stare ')}${ins(15, `${run(' ')}<w:commentRangeStart w:id="16"/>${run('w sposób zabezpieczający')}`)}<w:commentRangeEnd w:id="16"/>${ins(17, reference(16))}${run(' i inne.')}</w:p>`,
     rangeText: 'w sposób zabezpieczający',
+    rejectedRangeText: '',
     first: 'w sposób',
   },
   {
     label: 'start inside the insertion, range goes on over original text',
     paragraph: `<w:p w14:paraId="00000020">${run('Wytworzone Prace ')}${ins(15, `${run('nowy ')}<w:commentRangeStart w:id="16"/>${run('dopisek')}`)}${run(' stary tekst')}<w:commentRangeEnd w:id="16"/>${reference(16)}${run(' i inne.')}</w:p>`,
     rangeText: 'dopisek stary tekst',
+    rejectedRangeText: ' stary tekst',
     first: 'nowy',
   },
 ];
@@ -160,57 +166,86 @@ for (const engine of ['folio', 'ooxml'] as const) {
       assertBartoszUntouched(parts, label);
     });
 
-    test(`${label}: rejecting the insertion keeps the comment or refuses; it is never dropped`, async (t) => {
+    test(`${label}: D15 rejecting the insertion applies, keeps the comment at the point (or surviving text), and tells the lawyer`, async (t) => {
       const { hub, docId, snapshot } = await open(t, engine, variant.paragraph, bobParagraph);
       const change = snapshot.trackedChanges.find((c) => c.author === anna && c.newText?.includes(variant.first));
       assert.ok(change, 'the insertion is listed');
-      const before = await workingParts(hub, docId);
       const out = await hub.resolveChange(docId, change.changeId, 'reject');
-      const parts = await workingParts(hub, docId);
-      if (out.result.status === 'applied') {
-        assertCommentIntact(parts, label);
+      assert.equal(out.result.status, 'applied', out.result.reason ?? out.decisionMessage);
+      if (variant.rejectedRangeText === '') {
+        assert.equal(
+          out.decisionMessage,
+          `Odrzucono zmianę i zapisano decyzję w .session.json. Komentarz ${anna} zostawiono w akapicie 2.`,
+        );
       } else {
-        assert.match(out.result.reason ?? '', /^nie zastosowano: /, 'a Polish refusal');
-        assert.equal(parts.document, before.document, 'a refusal leaves the document as it was');
-        assert.equal(parts.comments, before.comments);
+        assert.equal(out.decisionMessage, 'Odrzucono zmianę i zapisano decyzję w .session.json.');
       }
+      const parts = await workingParts(hub, docId);
       assertCommentIntact(parts, label);
+      assert.equal(commentRangeText(parts.document, '16'), variant.rejectedRangeText);
+      if (variant.rejectedRangeText === '') {
+        assert.match(parts.document, /<w:commentRangeStart\b[^>]*w:id="16"\/>\s*<w:commentRangeEnd\b[^>]*w:id="16"\/>/, `${label}: collapsed to a point`);
+      }
       assertBartoszUntouched(parts, label);
+      const found = (await inspect(hub, docId)).comments.find((c) => c.author === anna);
+      assert.equal(found?.anchorId, 'p_002');
+      assert.equal(found?.body, 'Czy to wystarczy?');
     });
 
-    test(`${label}: bulk reject by author keeps the comment or refuses; it is never dropped`, async (t) => {
-      const { hub, docId } = await open(t, engine, variant.paragraph, bobParagraph);
-      const before = await workingParts(hub, docId);
+    test(`${label}: D15 bulk reject by author rejects all of Anna's changes, keeps her comment, and exports clean and client`, async (t) => {
+      const { hub, docId, dir } = await open(t, engine, variant.paragraph, bobParagraph);
       const result = await hub.rejectAllChanges(docId, anna);
-      const parts = await workingParts(hub, docId);
-      if (result.rejectedCount === 0) {
-        assert.equal(parts.document, before.document);
-        assert.equal(parts.comments, before.comments);
-        assert.match(result.decisionMessage, /nie zastosowano|Liczba odrzuconych zmian: 0/);
+      assert.equal(result.unresolved.length, 0, result.decisionMessage);
+      assert.equal(result.rejectedCount, result.listedCount, result.decisionMessage);
+      assert.ok(result.rejectedCount >= 1, result.decisionMessage);
+      if (variant.rejectedRangeText === '') {
+        assert.match(result.decisionMessage, /Komentarze zostawione w miejscu usuniętego tekstu: 1 \(akapit 2\)\./);
+      } else {
+        assert.doesNotMatch(result.decisionMessage, /Komentarze zostawione/);
       }
+      const after = await inspect(hub, docId);
+      assert.equal(after.trackedChanges.filter((c) => c.author === anna).length, 0);
+      assert.equal(after.trackedChanges.filter((c) => c.author === bob).length, 1, 'Bartosz change stays open');
+      const parts = await workingParts(hub, docId);
       assertCommentIntact(parts, label);
+      assert.equal(commentRangeText(parts.document, '16'), variant.rejectedRangeText);
+      if (variant.rejectedRangeText === '') {
+        assert.match(parts.document, /<w:commentRangeStart\b[^>]*w:id="16"\/>\s*<w:commentRangeEnd\b[^>]*w:id="16"\/>/, `${label}: collapsed to a point`);
+      }
+      // Reference run is no longer wrapped in any rejected insertion
+      assert.doesNotMatch(parts.document, /<w:ins\b[^>]*w:author="Anna Kawka"[^>]*>[\s\S]*?<w:commentReference\b[^>]*w:id="16"/);
       assertBartoszUntouched(parts, label);
+
+      // Client redline export keeps the comment; clean export succeeds once Bartosz's change is decided.
+      const clientExport = await hub.exportForClient(docId, 'redline', lawyer, {});
+      assert.equal(clientExport.leakAudit.passed, true);
+      const clientZip = await JSZip.loadAsync(fs.readFileSync(path.join(dir, 'Umowa.klient.docx')));
+      const clientComments = await clientZip.file('word/comments.xml')!.async('string');
+      assert.ok(clientComments.includes('Czy to wystarczy?'), `${label}: X.klient.docx keeps Anna's comment`);
+
+      const bobChange = after.trackedChanges.find((c) => c.author === bob)!;
+      assert.equal((await hub.resolveChange(docId, bobChange.changeId, 'accept')).result.status, 'applied');
+      const cleanExport = await hub.exportForClient(docId, 'clean', lawyer, {});
+      assert.equal(cleanExport.leakAudit.passed, true);
+      const cleanZip = await JSZip.loadAsync(fs.readFileSync(path.join(dir, 'Umowa.final.docx')));
+      const cleanDoc = await cleanZip.file('word/document.xml')!.async('string');
+      assert.doesNotMatch(cleanDoc, /<w:ins\b|<w:del\b/, `${label}: X.final.docx has no tracked changes`);
     });
   }
 
-  test(`[${engine}] bulk reject by author rejects every change a single "Odrzuć" would, when one of them is refused (her comment inside her insertion)`, async (t) => {
+  test(`[${engine}] D15 bulk reject by author rejects every change of Anna (including comments inside insertions) in one decision`, async (t) => {
     const annaElsewhere = `<w:p w14:paraId="00000050">${run('Inny ')}${ins(41, run('dopisek Anny'))}${run(' koniec.')}</w:p>`;
     for (const variant of variants) {
       const { hub, docId, snapshot } = await open(t, engine, variant.paragraph, bobParagraph + annaElsewhere);
       const own = snapshot.trackedChanges.filter((c) => c.author === anna);
-      const singly: string[] = [];
-      for (const change of own) {
-        const probe = await open(t, engine, variant.paragraph, bobParagraph + annaElsewhere);
-        if ((await probe.hub.resolveChange(probe.docId, change.changeId, 'reject')).result.status === 'applied') singly.push(change.changeId);
-      }
-      assert.ok(singly.includes('chg_41'), `${variant.label}: the change in the other paragraph is rejected on its own`);
       const result = await hub.rejectAllChanges(docId, anna);
-      assert.equal(result.rejectedCount, singly.length, `${variant.label}: ${result.decisionMessage}`);
-      const left = (await inspect(hub, docId)).trackedChanges.filter((c) => c.author === anna).map((c) => c.changeId);
-      assert.ok(!left.includes('chg_41'), `${variant.label}: the change in the other paragraph is gone`);
-      assert.equal(result.unresolved.length, own.length - singly.length, `${variant.label}: the refused ones are listed as unresolved`);
+      assert.equal(result.rejectedCount, own.length, `${variant.label}: ${result.decisionMessage}`);
+      assert.equal(result.unresolved.length, 0, `${variant.label}: ${result.decisionMessage}`);
+      const left = (await inspect(hub, docId)).trackedChanges.filter((c) => c.author === anna);
+      assert.equal(left.length, 0, `${variant.label}: no Anna change left open`);
       const parts = await workingParts(hub, docId);
       assertCommentIntact(parts, variant.label);
+      assert.equal(commentRangeText(parts.document, '16'), variant.rejectedRangeText);
       assertBartoszUntouched(parts, variant.label);
       assert.equal(result.decision?.action, 'reject_all_by_author', 'one bulk decision is recorded');
     }
@@ -356,43 +391,192 @@ for (const engine of ['folio', 'ooxml'] as const) {
     `${del(22, 'Artykuł 5. Produkty i surowce')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p>` +
     '<w:p w14:paraId="00000021"><w:r><w:t>Strony zgodnie ustalają.</w:t></w:r></w:p>';
 
-  test(`[${engine}] bulk accept of a deleted paragraph that carries a comment is not refused for the join with the next paragraph`, async (t) => {
+  test(`[${engine}] D15 bulk accept of a deleted paragraph that carries a comment resolves both changes and keeps the comment as a point on the joined paragraph`, async (t) => {
     const { hub, docId } = await open(t, engine, deletedParagraph, bobParagraph);
     const result = await hub.acceptAllChanges(docId, anna);
-    // folio cannot accept the deletion of text a comment covers entirely without dropping the comment: that one stays open, refused
-    // by the scope guard; the paragraph mark is decided. The ooxml engine decides both and keeps the comment on the joined paragraph.
-    assert.ok(result.acceptedCount >= 1, result.decisionMessage);
-    if (engine === 'ooxml') assert.equal(result.unresolved.length, 0, result.decisionMessage);
+    assert.equal(result.acceptedCount, result.listedCount, result.decisionMessage);
+    assert.equal(result.unresolved.length, 0, result.decisionMessage);
+    assert.match(result.decisionMessage, /Komentarze zostawione w miejscu usuniętego tekstu: 1 \(akapit 2\)\./);
     const parts = await workingParts(hub, docId);
     assertCommentIntact(parts, `[${engine}] deleted paragraph`);
+    assert.equal(commentRangeText(parts.document, '16'), '');
+    assert.match(parts.document, /<w:commentRangeStart\b[^>]*w:id="16"\/>\s*<w:commentRangeEnd\b[^>]*w:id="16"\/>/);
     assertBartoszUntouched(parts, `[${engine}] deleted paragraph`);
     assert.ok(parts.document.includes('Strony zgodnie ustalają.'), 'the text of the next paragraph is kept');
   });
+
+  test(`[${engine}] D15 accepting a deletion that is the whole range of a comment applies, collapses the range to a point, and tells the lawyer`, async (t) => {
+    const paragraph = `<w:p w14:paraId="00000020">${run('W przypadku ')}<w:commentRangeStart w:id="16"/>${del(12, 'usunięte')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p>`;
+    const { hub, docId, snapshot } = await open(t, engine, paragraph, bobParagraph);
+    const change = snapshot.trackedChanges.find((c) => c.author === anna);
+    assert.ok(change);
+    const out = await hub.resolveChange(docId, change.changeId, 'accept');
+    assert.equal(out.result.status, 'applied', out.result.reason);
+    assert.equal(
+      out.decisionMessage,
+      `Przyjęto zmianę i zapisano decyzję w .session.json. Komentarz ${anna} zostawiono w akapicie 2.`,
+    );
+    const parts = await workingParts(hub, docId);
+    assertCommentIntact(parts, `[${engine}] del whole range`);
+    assert.equal(commentRangeText(parts.document, '16'), '');
+    assert.match(parts.document, /<w:commentRangeStart\b[^>]*w:id="16"\/>\s*<w:commentRangeEnd\b[^>]*w:id="16"\/>/);
+    assertBartoszUntouched(parts, `[${engine}] del whole range`);
+  });
+
+  test(`[${engine}] D15 rejecting a deleted paragraph mark on a commented paragraph (keeping paragraphs separate) applies cleanly`, async (t) => {
+    const { hub, docId } = await open(t, engine, deletedParagraph, bobParagraph);
+    const result = await hub.rejectAllChanges(docId, anna);
+    assert.equal(result.rejectedCount, result.listedCount, result.decisionMessage);
+    assert.equal(result.unresolved.length, 0, result.decisionMessage);
+    // Rejecting a deletion keeps the text: no text was removed, so no D15 retained-comment warning.
+    assert.doesNotMatch(result.decisionMessage, /Komentarze zostawione/);
+    const parts = await workingParts(hub, docId);
+    assertCommentIntact(parts, `[${engine}] reject deleted paragraph`);
+    assert.equal(commentRangeText(parts.document, '16'), 'Artykuł 5. Produkty i surowce');
+    assertBartoszUntouched(parts, `[${engine}] reject deleted paragraph`);
+  });
 }
 
-test('[folio] accepting a deletion that is the whole range of a comment is refused with a clear reason; the comment stays', async (t) => {
-  const paragraph = `<w:p w14:paraId="00000020">${run('W przypadku ')}<w:commentRangeStart w:id="16"/>${del(12, 'usunięte')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p>`;
-  const { hub, docId, snapshot } = await open(t, 'folio', paragraph);
-  const change = snapshot.trackedChanges.find((c) => c.author === anna);
-  assert.ok(change);
-  const before = await workingParts(hub, docId);
-  const out = await hub.resolveChange(docId, change.changeId, 'accept');
-  assert.equal(out.result.status, 'rejected');
-  assert.match(out.result.reason ?? '', /^nie zastosowano: przyjęcie tej zmiany usunęłoby razem z tekstem komentarz/);
-  assert.doesNotMatch(out.result.reason ?? '', /word\/comments\.xml/);
-  assert.deepEqual(await workingParts(hub, docId), before);
+test('[folio] D15 Candy case: rejecting an inserted paragraph mark inside Google Docs block w:sdt merging P1 into P2 holding a foreign comment applies and preserves P2 comment range', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lex-candy-sdt-comment-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const candyBody =
+    plain('Tytuł umowy', '00000010') +
+    `<w:sdt><w:sdtPr><w:tag w:val="goog_rdk_1"/></w:sdtPr><w:sdtContent>` +
+    `<w:p w14:paraId="00000020"><w:pPr><w:rPr><w:ins w:id="15" w:author="${anna}" w:date="${when}"/></w:rPr></w:pPr>${run('Pierwsza część zdania ')}</w:p>` +
+    `</w:sdtContent></w:sdt>` +
+    `<w:p w14:paraId="00000021"><w:sdt><w:sdtPr><w:tag w:val="goog_rdk_2"/></w:sdtPr><w:sdtContent><w:commentRangeStart w:id="16"/></w:sdtContent></w:sdt>${run('druga część z komentarzem')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p>` +
+    bobParagraph;
+  const zip = new JSZip();
+  zip.file('word/document.xml', `<w:document ${NS}><w:body>${candyBody}</w:body></w:document>`);
+  zip.file('word/comments.xml', `<w:comments ${NS}>${comment(16, 'Czy to wystarczy?')}${comment(30, 'Uwaga Bartosza', bob)}</w:comments>`);
+  fs.writeFileSync(path.join(dir, 'Umowa.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
+  const hub = new LexDocxHubService(dir, lawyer, 'folio');
+  const { docId } = await hub.openDocument('Umowa.docx');
+  const res = await hub.rejectAllChanges(docId, anna);
+  assert.equal(res.rejectedCount, 1, res.decisionMessage);
+  assert.equal(res.unresolved.length, 0, res.decisionMessage);
+  const parts = await workingParts(hub, docId);
+  assertCommentIntact(parts, 'Candy sdt merge');
+  assert.equal(commentRangeText(parts.document, '16'), 'druga część z komentarzem');
+  assert.ok(parts.document.includes('Pierwsza część zdania '), 'P1 text merged before P2');
+  assertBartoszUntouched(parts, 'Candy sdt merge');
 });
 
-test('[ooxml] accepting a deletion that is the whole range of a comment keeps the comment (the range stays, empty)', async (t) => {
-  const paragraph = `<w:p w14:paraId="00000020">${run('W przypadku ')}<w:commentRangeStart w:id="16"/>${del(12, 'usunięte')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p>`;
-  const { hub, docId, snapshot } = await open(t, 'ooxml', paragraph);
-  const change = snapshot.trackedChanges.find((c) => c.author === anna);
-  assert.ok(change);
-  const out = await hub.resolveChange(docId, change.changeId, 'accept');
-  assert.equal(out.result.status, 'applied', out.result.reason);
-  const parts = await workingParts(hub, docId);
-  assertCommentIntact(parts, 'ooxml');
-  assert.equal(commentRangeText(parts.document, '16'), '');
+for (const engine of ['folio', 'ooxml'] as const) {
+  test(`[${engine}] D15 two overlapping foreign comments on one rejected insertion both collapse cleanly to non-interleaved points and stay reloadable`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lex-d15-overlap-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const p =
+      `<w:p w14:paraId="00000020">${run('Tekst przed ')}` +
+      `<w:commentRangeStart w:id="5"/>` +
+      ins(162, `<w:commentRangeStart w:id="6"/>${run('wstawka z dwoma uwagami')}<w:commentRangeEnd w:id="5"/>${reference(5)}<w:commentRangeEnd w:id="6"/>${reference(6)}`) +
+      `${run(' tekst po.')}</w:p>`;
+    const zip = new JSZip();
+    zip.file('word/document.xml', `<w:document ${NS}><w:body>${plain('Tytuł', '00000010')}${p}${bobParagraph}</w:body></w:document>`);
+    zip.file('word/comments.xml', `<w:comments ${NS}>${comment(5, 'Uwaga piąta')}${comment(6, 'Uwaga szósta')}${comment(30, 'Uwaga Bartosza', bob)}</w:comments>`);
+    fs.writeFileSync(path.join(dir, 'Umowa.docx'), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
+    const hub = new LexDocxHubService(dir, lawyer, engine);
+    const { docId, snapshot } = await hub.openDocument('Umowa.docx');
+    const change = snapshot.trackedChanges.find((c) => c.author === anna)!;
+    const out = await hub.resolveChange(docId, change.changeId, 'reject');
+    assert.equal(out.result.status, 'applied', out.result.reason);
+    assert.equal(
+      out.decisionMessage,
+      'Odrzucono zmianę i zapisano decyzję w .session.json. Komentarze zostawione w miejscu usuniętego tekstu: 2 (akapit 2).',
+    );
+    const parts = await workingParts(hub, docId);
+    for (const id of ['5', '6']) {
+      assert.equal(commentRangeText(parts.document, id), '');
+      assert.equal([...parts.document.matchAll(new RegExp(`<w:commentRangeStart\\b[^>]*w:id="${id}"`, 'g'))].length, 1);
+      assert.equal([...parts.document.matchAll(new RegExp(`<w:commentRangeEnd\\b[^>]*w:id="${id}"`, 'g'))].length, 1);
+      assert.equal([...parts.document.matchAll(new RegExp(`<w:commentReference\\b[^>]*w:id="${id}"`, 'g'))].length, 1);
+    }
+    assertBartoszUntouched(parts, `[${engine}] overlap`);
+    // Reopen in a fresh hub to verify the repaired DOCX reloads cleanly.
+    const reopened = await new LexDocxHubService(dir, lawyer, engine).openDocument('Umowa.docx');
+    assert.equal(reopened.snapshot.comments.length, 3);
+  });
+}
+
+// ---- D15 negative guard tests ----
+
+test('D15 guard negative: assistant edit shrinking a foreign comment range is still refused (resolved = [])', () => {
+  const own = new Set(['Asystent', lawyer]);
+  const comments = `<w:comments ${NS}>${comment(16, 'Czy to wystarczy?')}</w:comments>`;
+  const beforeDoc = `<w:document ${NS}><w:body><w:p w14:paraId="00000020">${run('Przed ')}<w:commentRangeStart w:id="16"/>${run('cały tekst')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p></w:body></w:document>`;
+  const shrunkDoc = `<w:document ${NS}><w:body><w:p w14:paraId="00000020">${run('Przed ')}<w:commentRangeStart w:id="16"/>${run('tekst')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p></w:body></w:document>`;
+  const left = collectForeignElements(new Map([['word/document.xml', beforeDoc], ['word/comments.xml', comments]]), own);
+  const right = collectForeignElements(new Map([['word/document.xml', shrunkDoc], ['word/comments.xml', comments]]), own);
+  for (const canonical of [true, false]) {
+    const violation = describeForeignInvariantViolation(left, right, [], { canonical });
+    assert.ok(violation, `canonical=${canonical}: shrinking a foreign comment range without resolved keys must be refused`);
+    assert.match(violation, /^nie zastosowano: ta operacja zmieniłaby zmianę lub komentarz innego autora/);
+  }
+});
+
+test('D15 guard negative: even with resolved keys, altering comment text/author, duplicating/dropping/reversing markers, or dropping plain text is refused', () => {
+  const own = new Set(['Asystent', lawyer]);
+  const resolved = [{ part: 'word/document.xml', name: 'w:ins', revisionId: '15', author: anna }];
+  const commentsBefore = `<w:comments ${NS}>${comment(16, 'Czy to wystarczy?')}</w:comments>`;
+  const beforeDoc =
+    `<w:document ${NS}><w:body><w:p w14:paraId="00000020">${run('Przed ')}` +
+    `${ins(15, `<w:commentRangeStart w:id="16"/>${run('nowy ')}`)}${run('stary')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p></w:body></w:document>`;
+  const validAfterDoc =
+    `<w:document ${NS}><w:body><w:p w14:paraId="00000020">${run('Przed ')}` +
+    `<w:commentRangeStart w:id="16"/>${run('stary')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p></w:body></w:document>`;
+
+  const left = collectForeignElements(new Map([['word/document.xml', beforeDoc], ['word/comments.xml', commentsBefore]]), own);
+
+  // Sanity: the valid D15 result passes.
+  const validRight = collectForeignElements(new Map([['word/document.xml', validAfterDoc], ['word/comments.xml', commentsBefore]]), own);
+  assert.equal(describeForeignInvariantViolation(left, validRight, resolved, { canonical: true }), null);
+
+  const badCases: Array<{ name: string; doc: string; comments: string }> = [
+    {
+      name: 'changed comment text',
+      doc: validAfterDoc,
+      comments: `<w:comments ${NS}>${comment(16, 'Zmieniona treść')}</w:comments>`,
+    },
+    {
+      name: 'changed comment author',
+      doc: validAfterDoc,
+      comments: `<w:comments ${NS}>${comment(16, 'Czy to wystarczy?', bob)}</w:comments>`,
+    },
+    {
+      name: 'duplicated commentRangeStart',
+      doc: `<w:document ${NS}><w:body><w:p w14:paraId="00000020">${run('Przed ')}<w:commentRangeStart w:id="16"/><w:commentRangeStart w:id="16"/>${run('stary')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p></w:body></w:document>`,
+      comments: commentsBefore,
+    },
+    {
+      name: 'dropped commentRangeEnd',
+      doc: `<w:document ${NS}><w:body><w:p w14:paraId="00000020">${run('Przed ')}<w:commentRangeStart w:id="16"/>${run('stary')}${reference(16)}</w:p></w:body></w:document>`,
+      comments: commentsBefore,
+    },
+    {
+      name: 'dropped commentReference',
+      doc: `<w:document ${NS}><w:body><w:p w14:paraId="00000020">${run('Przed ')}<w:commentRangeStart w:id="16"/>${run('stary')}<w:commentRangeEnd w:id="16"/></w:p></w:body></w:document>`,
+      comments: commentsBefore,
+    },
+    {
+      name: 'reversed markers (End before Start)',
+      doc: `<w:document ${NS}><w:body><w:p w14:paraId="00000020">${run('Przed ')}<w:commentRangeEnd w:id="16"/>${run('stary')}<w:commentRangeStart w:id="16"/>${reference(16)}</w:p></w:body></w:document>`,
+      comments: commentsBefore,
+    },
+    {
+      name: 'dropped surviving plain text inside range',
+      doc: `<w:document ${NS}><w:body><w:p w14:paraId="00000020">${run('Przed ')}<w:commentRangeStart w:id="16"/>${run('star')}<w:commentRangeEnd w:id="16"/>${reference(16)}</w:p></w:body></w:document>`,
+      comments: commentsBefore,
+    },
+  ];
+
+  for (const tc of badCases) {
+    const right = collectForeignElements(new Map([['word/document.xml', tc.doc], ['word/comments.xml', tc.comments]]), own);
+    for (const canonical of [true, false]) {
+      const violation = describeForeignInvariantViolation(left, right, resolved, { canonical });
+      assert.ok(violation, `${tc.name} (canonical=${canonical}) must be refused`);
+    }
+  }
 });
 
 test('[folio] propose_comment whose quote splits a foreign w:ins is still refused and leaves the foreign revision untouched', async (t) => {

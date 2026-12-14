@@ -29,5 +29,6 @@ export function anchorIdsInSnapshotOrder(blocks: DocumentModel['blocks']): strin
  */
 export function humanizeLawyerMessage(message: string, anchorIds: readonly string[]): string {
   if (!message) return message;
-  return humanLocationLabel(message, undefined, makeAnchorLabeler(anchorIds));
+  return humanLocationLabel(message, undefined, makeAnchorLabeler(anchorIds))
+    .replace(/\bw akapicie akapit (\d+)\b/g, 'w akapicie $1');
 }

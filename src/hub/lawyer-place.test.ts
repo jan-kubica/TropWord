@@ -30,5 +30,13 @@ test('lawyer notices name the paragraph by its place in the body', () => {
   assert.equal(humanizeLawyerMessage('Miejsce zmiany footnotes_n2_p_001.', order), 'Miejsce zmiany Przypis 2.');
   assert.equal(humanizeLawyerMessage('Miejsce zmiany p_041.', ['p_001', 'p_041']), 'Miejsce zmiany akapit 2.');
   assert.equal(humanizeLawyerMessage('Miejsce zmiany p_001 / p_002.', ['p_001', 'p_002']), 'Miejsce zmiany akapit 1 / akapit 2.');
+  assert.equal(
+    humanizeLawyerMessage('Odrzucono zmianę i zapisano decyzję w .session.json. Komentarz Anna Kawka zostawiono w akapicie p_057.', order),
+    'Odrzucono zmianę i zapisano decyzję w .session.json. Komentarz Anna Kawka zostawiono w akapicie 3.',
+  );
+  assert.equal(
+    humanizeLawyerMessage('Liczba odrzuconych zmian: 22 z 22. Komentarze zostawione w miejscu usuniętego tekstu: 2 (p_014, p_057).', order),
+    'Liczba odrzuconych zmian: 22 z 22. Komentarze zostawione w miejscu usuniętego tekstu: 2 (akapit 2, akapit 3).',
+  );
   assert.equal(humanizeLawyerMessage('', order), '');
 });
