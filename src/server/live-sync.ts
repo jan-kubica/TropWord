@@ -51,7 +51,7 @@ export function attachLiveSync({
     if (ws.readyState === WebSocket.OPEN) ws.send(typeof data === 'string' ? data : JSON.stringify(data));
   };
   const broadcast = (data: { docId?: string; type?: string; payload?: unknown }) => {
-    // PR5: a `doc:state` is serialized at most once per kind of subscriber (full: sheet windows, default; slim model;
+    // PR5: a `doc:state` is serialized at most once per kind of subscriber (full: clients that ask for the full model, default; slim model;
     // P3000: slim model + slim snapshot, the Folio window), each only when a window that needs it is subscribed.
     const statePayload = data.type === 'doc:state' ? (data.payload as { model?: unknown; snapshot?: unknown } | undefined) : undefined;
     const canSlimModel = isDocumentModel(statePayload?.model);

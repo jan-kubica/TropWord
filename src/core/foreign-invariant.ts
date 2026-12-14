@@ -305,7 +305,7 @@ export function collectForeignElements(
         }
         // The paragraph's tokens, then its mark (where the paragraph ends, in which container). A paragraph whose every
         // character is an own insertion and whose mark carries no change of its own, after a paragraph whose mark is not
-        // an own insertion either (the ooxml engine writes a proposed paragraph so; folio marks the mark before it), may
+        // an own insertion either (a proposed paragraph written so; folio marks the mark before it), may
         // be a proposed paragraph: its mark is `implicitOwn`.
         const characters = done.tokens.filter((token) => token.kind === 'text' && token.paragraph === done.index);
         const implicitOwn = !done.markIns && !done.markDel && !previousMarkOwn && characters.length > 0 && characters.every((token) => token.ins?.own)

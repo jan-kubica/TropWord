@@ -4,7 +4,7 @@ import { unescapeXml } from './xml-text';
 /**
  * Pure helpers that read who made a revision and build the Polish messages about it. They know
  * nothing about a particular engine, so the browser window and the validators can import them
- * without pulling the OOXML engine (jszip, saxes) in with them.
+ * without pulling the OOXML library (docx-model.ts: jszip, saxes) in with them.
  */
 
 export function deriveInitials(authorName: string): string {

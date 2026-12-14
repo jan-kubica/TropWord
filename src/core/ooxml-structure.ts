@@ -17,7 +17,7 @@ import {
 import type { ApplyResult, DocumentModel, TrackedChangeSummary } from './types';
 
 /**
- * Structure helpers shared by the OOXML engine and the export layer: the index of story
+ * Structure helpers shared by the OOXML library (docx-model.ts) and the export layer: the index of story
  * revisions (headers, footers, notes, numbering, content-control ranges), the plain-Polish
  * messages that describe them, and the small XML edit helpers. Nothing here parses the body
  * into a DocumentModel, so the export layer can use it on bytes from any engine.

@@ -44,9 +44,8 @@ import {
 import type { ExportMode, LeakPositionClass, ZipLeakAudit } from './types';
 
 /**
- * Export layer: everything that works on the BYTES of a .docx package, whichever engine produced
- * them. The engine serialises its working copy to bytes (see exportDocxForClient in the OOXML
- * engine for the old engine); from there on only these functions run: the clean-export cleaner
+ * Export layer: everything that works on the BYTES of a .docx package, whichever code produced
+ * them. The folio session serialises its working copy to bytes; from there on only these functions run: the clean-export cleaner
  * (cleanDocxParts), the assistant-to-lawyer author remap with rsid stripping
  * (remapAssistantAuthorInDocxZip), the leak scan (scanDocxZipForLeaks) and the lists of what
  * blocks each export (clientExportBlockerListsFromBytes).
