@@ -8,6 +8,7 @@ import { LexDocxHubService } from './hub-service';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
 import { assistantTraces, foreignContent } from '../../tests/helpers/word-output-checks';
 import { confirmationOf } from '../../tests/acceptance/r4-helpers';
+import { ENGINES, type EngineKind } from '../../tests/helpers/engines';
 
 const LAWYER = 'mec. Anna Nowak';
 const OTHER = 'Kontrahent Jan';
@@ -104,7 +105,7 @@ async function buildGoogleDocsRedlineDocx(): Promise<Buffer> {
   return Buffer.from(await full.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
 }
 
-async function openWorkspace(t: test.TestContext, bytes: Buffer, engine: 'folio' | 'ooxml' = 'folio') {
+async function openWorkspace(t: test.TestContext, bytes: Buffer, engine: EngineKind = 'folio') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lex-gdocs-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fileName = 'umowa-gdocs.docx';
@@ -319,7 +320,7 @@ async function buildBlockSdtInsertedMarksDocx(): Promise<Buffer> {
   return Buffer.from(await full.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
 }
 
-for (const engine of ['folio', 'ooxml'] as const) {
+for (const engine of ENGINES) {
   test(`[${engine}] Google Docs block w:sdt inserted paragraph mark: single reject merges paragraphs and keeps other authors untouched`, async (t) => {
     const original = await buildBlockSdtInsertedMarksDocx();
     const { dir, hub, opened } = await openWorkspace(t, original, engine);
@@ -441,7 +442,7 @@ test('[folio] block w:sdt reject refuses semantic content controls and paragraph
 });
 
 // Review R1: a semantic Word content control is never left or entered by the merge, emptied or not (both engines).
-for (const engine of ['folio', 'ooxml'] as const) {
+for (const engine of ENGINES) {
   const mark = (id: number) => `<w:pPr><w:rPr><w:ins w:id="${id}" w:author="${OTHER}" w:date="${DATE}"/></w:rPr></w:pPr>`;
   const cases: Array<{ label: string; body: string }> = [
     {

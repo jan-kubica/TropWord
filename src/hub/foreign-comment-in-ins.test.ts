@@ -17,6 +17,7 @@ import { LexDocxHubService } from './hub-service';
 import type { DocumentSnapshot } from '../core/types';
 import { collectForeignElements, describeForeignInvariantViolation } from '../core/foreign-invariant';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
+import { ENGINES, type EngineKind } from '../../tests/helpers/engines';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
 const lawyer = 'Mecenas Testowy';
@@ -75,7 +76,7 @@ const variants: Array<{ label: string; paragraph: string; rangeText: string; rej
 /** Bartosz's own insertion and comment in another paragraph: they must stay byte for byte through every decision on Anna's changes. */
 const bobParagraph = `<w:p w14:paraId="00000040">${run('Zdanie ')}<w:commentRangeStart w:id="30"/>${ins(31, run('cudzy dopisek'), bob)}<w:commentRangeEnd w:id="30"/>${reference(30)}${run(' końca.')}</w:p>`;
 
-async function open(t: TestContext, engine: 'folio' | 'ooxml', paragraph: string, extraParagraph = '') {
+async function open(t: TestContext, engine: EngineKind, paragraph: string, extraParagraph = '') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lex-comment-in-ins-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const zip = new JSZip();
@@ -122,7 +123,7 @@ function assertBartoszUntouched(parts: { document: string; comments: string }, l
   assert.ok(element.includes(`w:author="${bob}"`) && element.includes(`w:date="${commentDate}"`) && parts.comments.includes('Uwaga Bartosza'), `${label}: his comment`);
 }
 
-for (const engine of ['folio', 'ooxml'] as const) {
+for (const engine of ENGINES) {
   for (const variant of variants) {
     const label = `[${engine}] ${variant.label}`;
 
@@ -479,7 +480,7 @@ test('[folio] D15 Candy case: rejecting an inserted paragraph mark inside Google
   assertBartoszUntouched(parts, 'Candy sdt merge');
 });
 
-for (const engine of ['folio', 'ooxml'] as const) {
+for (const engine of ENGINES) {
   test(`[${engine}] D15 two overlapping foreign comments on one rejected insertion both collapse cleanly to non-interleaved points and stay reloadable`, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lex-d15-overlap-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

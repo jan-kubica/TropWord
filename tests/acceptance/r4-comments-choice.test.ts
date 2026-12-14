@@ -58,7 +58,7 @@ for (const engine of ENGINES) {
     const c = await openCase(engine, 'recenzja-lo');
     t.after(c.cleanup);
     const before = await loadParts(c.original);
-    const foreign = (xml: string) => (xml.match(/<w:comment\b[^>]*>[\s\S]*?<\/w:comment>/g) ?? []).map(engine === 'folio' ? canonicalForeignXml : (x: string) => x);
+    const foreign = (xml: string) => (xml.match(/<w:comment\b[^>]*>[\s\S]*?<\/w:comment>/g) ?? []).map(canonicalForeignXml);
     const baseline = foreign(partText(before, 'word/comments.xml'));
     assert.ok(baseline.length >= 2);
     await withTwoComments(c);

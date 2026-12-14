@@ -32,12 +32,7 @@ for (const engine of ENGINES) {
     const answer = await call(c, 'propose_comment', { anchorId: 'p_002', quote: 'Strony', body: 'Nowa uwaga.' });
     assert.ok(moved, 'the mutant moved the marker');
     assert.equal(answer.status, 'rejected');
-    if (engine === 'folio') {
-      assert.equal(answer.reason, 'nie zastosowano: ta operacja zmieniłaby zmianę lub komentarz innego autora (Recenzent Testowy) w miejscu p_002.');
-    } else {
-      // The old engine compares foreign elements byte for byte, so the first different one in its order is named.
-      assert.match(answer.reason ?? '', /^nie zastosowano: ta operacja zmieniłaby zmianę lub komentarz innego autora \((Recenzent Testowy|Jan Kowalski)\) w miejscu p_002\.$/);
-    }
+    assert.equal(answer.reason, 'nie zastosowano: ta operacja zmieniłaby zmianę lub komentarz innego autora (Recenzent Testowy) w miejscu p_002.');
     assert.equal(fs.readFileSync(c.workingPath).equals(before), true, 'the working copy did not change');
     session.serialize = serialize;
     assert.equal((await inspect(c)).comments.length, threads, 'memory holds no new comment');

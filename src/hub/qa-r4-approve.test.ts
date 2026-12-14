@@ -65,8 +65,7 @@ test('QA R4 P0: an approved Assistant proposal stays tracked for the client and 
     assert.ok(session.approvedChangeIds?.includes(changeId));
     const again = await hub2.executeMcpTool('inspect_document', { docId: reopened.docId }) as { trackedChanges: Array<{ changeId: string; newText: string; approved?: boolean }> };
     const reloaded = again.trackedChanges.find((change) => change.newText.includes('ZATWIERDZONEXYZ'))!;
-    // The old ooxml engine re-keys changes on reopen, so the approval is forgotten there (the change stays tracked: safe).
-    if (process.env.LEXDOCX_ENGINE !== 'ooxml') assert.equal(reloaded.approved, true);
+    assert.equal(reloaded.approved, true);
 
     // Rejecting after approval still works and clears the approval.
     const rejected = await hub2.resolveChange(reopened.docId, reloaded.changeId, 'reject');
@@ -109,7 +108,7 @@ test('QA R4 P0: approval refuses another author\'s change; the clean export merg
   }
 });
 
-test('QA R4 F2: deleting the whole text of a paragraph deletes the paragraph, so no empty numbered item stays behind', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'folio engine only (the legacy engine keeps the mark)' : false }, async () => {
+test('QA R4 F2: deleting the whole text of a paragraph deletes the paragraph, so no empty numbered item stays behind', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-delpara-'));
   try {
     const hub = new LexDocxHubService(dir, LAWYER);
@@ -141,7 +140,7 @@ test('QA R4 F2: deleting the whole text of a paragraph deletes the paragraph, so
   }
 });
 
-test('QA R4 F3: propose_insert_paragraph with afterText refuses an anchor that moved after an earlier insert', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'the legacy engine gives an inserted paragraph a new id, so nothing moves' : false }, async () => {
+test('QA R4 F3: propose_insert_paragraph with afterText refuses an anchor that moved after an earlier insert', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-aftertext-'));
   try {
     const hub = new LexDocxHubService(dir, LAWYER);
@@ -165,7 +164,7 @@ test('QA R4 F3: propose_insert_paragraph with afterText refuses an anchor that m
   }
 });
 
-test('QA R4 review: an approval bound to other content (split or reused id) is dropped, so the change is open again', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'the legacy engine re-keys changes on reopen' : false }, async () => {
+test('QA R4 review: an approval bound to other content (split or reused id) is dropped, so the change is open again', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-approve-fp-'));
   try {
     const hub = new LexDocxHubService(dir, LAWYER);
@@ -187,7 +186,7 @@ test('QA R4 review: an approval bound to other content (split or reused id) is d
   }
 });
 
-test('QA R4 verify: an approved whole-paragraph deletion leaves no empty numbered item in the clean export', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'folio engine only (the legacy engine keeps the mark)' : false }, async () => {
+test('QA R4 verify: an approved whole-paragraph deletion leaves no empty numbered item in the clean export', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-delpara-final-'));
   try {
     fs.copyFileSync(path.resolve(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', 'umowa-lo.docx'), path.join(dir, 'umowa-lo.docx'));
@@ -252,7 +251,7 @@ async function syntheticDoc(paragraphs: string[]): Promise<Buffer> {
   });
 }
 
-test('QA R4 review: a paragraph holding a formula is never deleted whole; only its text is a tracked deletion', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'folio engine only' : false }, async () => {
+test('QA R4 review: a paragraph holding a formula is never deleted whole; only its text is a tracked deletion', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-math-'));
   try {
     fs.writeFileSync(path.join(dir, 'umowa.docx'), await syntheticDoc([
@@ -278,7 +277,7 @@ test('QA R4 review: a paragraph holding a formula is never deleted whole; only i
   }
 });
 
-test('QA R4 review: a whole-paragraph deletion leaves no empty ghost card, and its approval covers the paragraph mark', { skip: process.env.LEXDOCX_ENGINE === 'ooxml' ? 'folio engine only' : false }, async () => {
+test('QA R4 review: a whole-paragraph deletion leaves no empty ghost card, and its approval covers the paragraph mark', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-r4-ghost-'));
   try {
     fs.copyFileSync(path.resolve(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', 'umowa-lo.docx'), path.join(dir, 'umowa-lo.docx'));

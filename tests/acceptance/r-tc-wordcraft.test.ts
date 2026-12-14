@@ -458,31 +458,25 @@ for (const engine of ENGINES) {
         assert.ok(insChange.newText.includes(outerNewPart), `${label}: outer insertion must show inserted text`);
       }
 
-      if (engine === 'folio') {
-        // folio supports direct resolution of the nested deletion: accept removes deletedPhrase, reject keeps it
-        const acceptRes = await c.hub.resolveChange(c.docId, delChange.changeId, 'accept');
-        assert.equal(acceptRes.result.status, 'applied', `${label}: accept nested deletion failed: ${acceptRes.result.reason}`);
-        const afterAcceptXml = await readPartString(fs.readFileSync(c.workingPath), 'word/document.xml');
-        assert.ok(afterAcceptXml && !afterAcceptXml.includes(deletedPhrase), `${label}: accepting deletion must remove "${deletedPhrase}"`);
-        const acceptFindings = await checkPackage(fs.readFileSync(c.workingPath));
-        assert.equal(acceptFindings.length, 0, `${label}: checkPackage after accept:\n${describeFindings(acceptFindings)}`);
+      // folio supports direct resolution of the nested deletion: accept removes deletedPhrase, reject keeps it
+      const acceptRes = await c.hub.resolveChange(c.docId, delChange.changeId, 'accept');
+      assert.equal(acceptRes.result.status, 'applied', `${label}: accept nested deletion failed: ${acceptRes.result.reason}`);
+      const afterAcceptXml = await readPartString(fs.readFileSync(c.workingPath), 'word/document.xml');
+      assert.ok(afterAcceptXml && !afterAcceptXml.includes(deletedPhrase), `${label}: accepting deletion must remove "${deletedPhrase}"`);
+      const acceptFindings = await checkPackage(fs.readFileSync(c.workingPath));
+      assert.equal(acceptFindings.length, 0, `${label}: checkPackage after accept:\n${describeFindings(acceptFindings)}`);
 
-        const cRej = await openSynthetic(engine, `tc07-rej-${label}`, fixture, LAWYER);
-        t.after(cRej.cleanup);
-        const snapRej = await inspect(cRej);
-        const delChangeRej = snapRej.trackedChanges.find((ch) => ch.oldText.includes(deletedPhrase))!;
-        const rejectRes = await cRej.hub.resolveChange(cRej.docId, delChangeRej.changeId, 'reject');
-        assert.equal(rejectRes.result.status, 'applied', `${label}: reject nested deletion failed: ${rejectRes.result.reason}`);
-        const afterRejectXml = await readPartString(fs.readFileSync(cRej.workingPath), 'word/document.xml');
-        assert.ok(afterRejectXml && afterRejectXml.includes(deletedPhrase), `${label}: rejecting deletion must keep "${deletedPhrase}"`);
-      } else {
-        // ooxml safely refuses direct nested resolution with a clear explanation (no silent corruption)
-        const directRes = await c.hub.resolveChange(c.docId, delChange.changeId, 'accept');
-        assert.equal(directRes.result.status, 'rejected', `${label}: ooxml must refuse direct nested resolution`);
-        assert.match(directRes.result.reason ?? '', /zagnieżdżona/i);
-      }
+      const cRej = await openSynthetic(engine, `tc07-rej-${label}`, fixture, LAWYER);
+      t.after(cRej.cleanup);
+      const snapRej = await inspect(cRej);
+      const delChangeRej = snapRej.trackedChanges.find((ch) => ch.oldText.includes(deletedPhrase))!;
+      const rejectRes = await cRej.hub.resolveChange(cRej.docId, delChangeRej.changeId, 'reject');
+      assert.equal(rejectRes.result.status, 'applied', `${label}: reject nested deletion failed: ${rejectRes.result.reason}`);
+      const afterRejectXml = await readPartString(fs.readFileSync(cRej.workingPath), 'word/document.xml');
+      assert.ok(afterRejectXml && afterRejectXml.includes(deletedPhrase), `${label}: rejecting deletion must keep "${deletedPhrase}"`);
 
-      // On BOTH engines: accepting outer w:ins first unwraps it without deleting the inner w:del,
+
+      // Accepting outer w:ins first unwraps it without deleting the inner w:del,
       // and the now-top-level deletion can then be accepted consistently.
       const cOuter = await openSynthetic(engine, `tc07-outer-${label}`, fixture, LAWYER);
       t.after(cOuter.cleanup);

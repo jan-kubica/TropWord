@@ -62,7 +62,7 @@ function paragraphStyles(xml: string): Array<{ style: string; text: string }> {
   return out;
 }
 
-function setupHub(t: TestContext, engine?: 'folio' | 'ooxml') {
+function setupHub(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-krok2-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const hub = new LexDocxHubService(dir, LAWYER);
@@ -72,7 +72,7 @@ function setupHub(t: TestContext, engine?: 'folio' | 'ooxml') {
 
 for (const mode of ['review', 'draft'] as const) {
   test(`QA R2 ListParagraph on umowa-lo (${mode}): middle and tail chain Heading1 -> ListParagraph -> Normal`, async (t) => {
-    const { dir, hub } = setupHub(t, 'folio');
+    const { dir, hub } = setupHub(t);
     fs.copyFileSync(FIXTURE, path.join(dir, 'umowa-lo.docx'));
     const opened = await hub.openDocument('umowa-lo.docx', mode);
 

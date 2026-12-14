@@ -62,7 +62,7 @@ for (const engine of ENGINES) {
         const pending = (await inspect(c)).trackedChanges.filter(({ author }) => author === ASSISTANT);
         assert.ok(pending.length > 0);
         const picked = pending.find(({ changeId }) => proposal.changeId === changeId) ?? pending[0];
-        const ids = engine === 'folio' ? [picked.changeId] : pending.map(({ changeId }) => changeId);
+        const ids = [picked.changeId];
         for (const id of ids) {
           const { result } = await c.hub.resolveChange(c.docId, id, action);
           assert.equal(result.status, 'applied', result.reason);

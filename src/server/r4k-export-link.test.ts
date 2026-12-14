@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createServer } from '../../server';
+import { ENGINES } from '../../tests/helpers/engines';
 
 /**
  * R4k (Sol, e2e): the download link belongs to ONE export. After a newer export of the same document and mode, or after the
@@ -14,13 +15,7 @@ const TOKEN = 'e'.repeat(64);
 const fixtures = path.join(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor');
 const sha = (bytes: Uint8Array | Buffer) => crypto.createHash('sha256').update(bytes).digest('hex');
 
-async function start(t: TestContext, engine: string) {
-  const previous = process.env.LEXDOCX_ENGINE;
-  process.env.LEXDOCX_ENGINE = engine;
-  t.after(() => {
-    if (previous === undefined) delete process.env.LEXDOCX_ENGINE;
-    else process.env.LEXDOCX_ENGINE = previous;
-  });
+async function start(t: TestContext) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'lexdocx-r4k-link-'));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));
   await fs.copyFile(path.join(fixtures, 'umowa-lo.docx'), path.join(workspace, 'Umowa.docx'));
@@ -37,9 +32,9 @@ async function start(t: TestContext, engine: string) {
   return { origin, headers, post };
 }
 
-for (const engine of ['ooxml', 'folio']) {
+for (const engine of ENGINES) {
   test(`[${engine}] R4k a link of an older export of the same document and mode answers 410, the newest link serves the newest file`, async (t) => {
-    const { origin, headers, post } = await start(t, engine);
+    const { origin, headers, post } = await start(t);
     const docId = (await post('/api/documents/open', { filePath: 'Umowa.docx' })).body.docId as string;
     const first = (await post(`/api/documents/${docId}/export`, { mode: 'redline', lawyerAuthor: 'r.pr. Jan Kowalski' })).body;
     const second = (await post(`/api/documents/${docId}/export`, { mode: 'redline', lawyerAuthor: 'mec. Anna Nowak' })).body;
@@ -53,7 +48,7 @@ for (const engine of ['ooxml', 'folio']) {
   });
 
   test(`[${engine}] R4k a link made before the document changed answers 410`, async (t) => {
-    const { origin, headers, post } = await start(t, engine);
+    const { origin, headers, post } = await start(t);
     const docId = (await post('/api/documents/open', { filePath: 'Umowa.docx' })).body.docId as string;
     const exported = (await post(`/api/documents/${docId}/export`, { mode: 'redline', lawyerAuthor: 'r.pr. Jan Kowalski' })).body;
     assert.equal((await fetch(origin + exported.downloadUrl, { headers })).status, 200, 'valid right after the export');
@@ -66,7 +61,7 @@ for (const engine of ['ooxml', 'folio']) {
   });
 
   test(`[${engine}] R4k a clean export keeps a valid link right after it, and a redline export does not retire the link of the clean one`, async (t) => {
-    const { origin, headers, post } = await start(t, engine);
+    const { origin, headers, post } = await start(t);
     const docId = (await post('/api/documents/open', { filePath: 'Umowa.docx' })).body.docId as string;
     const clean = await post(`/api/documents/${docId}/export`, { mode: 'clean', lawyerAuthor: 'r.pr. Jan Kowalski' });
     if (clean.status !== 200) return; // the fixture has changes of another author: the clean export is refused, nothing to check

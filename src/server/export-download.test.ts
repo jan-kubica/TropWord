@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createServer } from '../../server';
+import { ENGINES } from '../../tests/helpers/engines';
 
 /**
  * T-23 (EKS-10, A3): the export is downloaded by document and mode, never by a bare file name. Two cases with the same
@@ -14,13 +15,7 @@ const TOKEN = 'd'.repeat(64);
 const fixtures = path.join(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor');
 const sha = (bytes: Uint8Array | Buffer) => crypto.createHash('sha256').update(bytes).digest('hex');
 
-async function start(t: TestContext, engine: string) {
-  const previous = process.env.LEXDOCX_ENGINE;
-  process.env.LEXDOCX_ENGINE = engine;
-  t.after(() => {
-    if (previous === undefined) delete process.env.LEXDOCX_ENGINE;
-    else process.env.LEXDOCX_ENGINE = previous;
-  });
+async function start(t: TestContext) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'lexdocx-r4-download-'));
   t.after(() => fs.rm(workspace, { recursive: true, force: true }));
   await fs.mkdir(path.join(workspace, 'sprawa-A'));
@@ -40,9 +35,9 @@ async function start(t: TestContext, engine: string) {
   return { workspace, origin, headers, post };
 }
 
-for (const engine of ['ooxml', 'folio']) {
+for (const engine of ENGINES) {
   test(`[${engine}] T-23 the download is the export of this case: two files named Umowa.docx and a Polish name`, async (t) => {
-    const { workspace, origin, headers, post } = await start(t, engine);
+    const { workspace, origin, headers, post } = await start(t);
     const exported = new Map<string, { downloadUrl: string; outputPath: string; outputFileName: string }>();
     for (const file of ['Umowa_współpracy.docx', 'sprawa-A/Umowa.docx', 'Umowa.docx']) {
       const opened = await post('/api/documents/open', { filePath: file });
@@ -72,7 +67,7 @@ for (const engine of ['ooxml', 'folio']) {
   });
 
   test(`[${engine}] T-23 a mode that was not exported, a wrong mode and an unknown document give a sentence and no file`, async (t) => {
-    const { origin, headers, post } = await start(t, engine);
+    const { origin, headers, post } = await start(t);
     const opened = await post('/api/documents/open', { filePath: 'sprawa-A/Umowa.docx' });
     const docId = opened.body.docId as string;
     await post(`/api/documents/${docId}/export`, { mode: 'redline', lawyerAuthor: 'r.pr. Jan Kowalski' });

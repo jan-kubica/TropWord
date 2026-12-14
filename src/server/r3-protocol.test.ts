@@ -14,7 +14,7 @@ import test, { type TestContext } from 'node:test';
 import JSZip from 'jszip';
 import { WebSocket } from 'ws';
 import { createServer } from '../../server';
-import { ENGINE_KINDS, type EngineKind } from '../../tests/helpers/engines';
+import { ENGINES, type EngineKind } from '../../tests/helpers/engines';
 import { documentParagraphPlaces } from '../core/ooxml-structure';
 import { paraIdAt } from '../core/para-ids';
 import { decodeXmlBytes } from '../core/xml-text';
@@ -23,19 +23,14 @@ import { windowEdit } from '../../tests/acceptance/window-sim';
 
 const LAWYER = 'r.pr. Jan Kowalski';
 const fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', `${name}.docx`));
-const ENGINES: readonly EngineKind[] = (process.env.LEXDOCX_ACCEPTANCE_ENGINES ?? 'ooxml,folio')
-  .split(',').map((name) => name.trim()).filter((name): name is EngineKind => (ENGINE_KINDS as readonly string[]).includes(name));
 
 interface HubEventMessage { type: string; docId?: string; payload: Record<string, unknown> }
 
 async function startHub(t: TestContext, engine: EngineKind, files: string[], editorFlushTimeoutMs = 3000) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `lexdocx-r3-${engine}-`));
   for (const name of files) fs.writeFileSync(path.join(workspace, `${name}.docx`), fixture(name));
-  const previous = process.env.LEXDOCX_ENGINE;
-  process.env.LEXDOCX_ENGINE = engine;
   const token = 'b'.repeat(64);
   const hub = await createServer({ workspace, token, port: 0, serveUi: false, author: LAWYER, editorFlushTimeoutMs });
-  process.env.LEXDOCX_ENGINE = previous;
   const address = hub.server.address();
   assert.ok(address && typeof address !== 'string');
   const origin = `http://127.0.0.1:${address.port}`;

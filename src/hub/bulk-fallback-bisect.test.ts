@@ -12,6 +12,7 @@ import JSZip from 'jszip';
 import { LexDocxHubService } from './hub-service';
 import type { DocumentSnapshot } from '../core/types';
 import { withPackageSkeleton } from '../../tests/helpers/valid-package';
+import { ENGINES, type EngineKind } from '../../tests/helpers/engines';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
 const lawyer = 'Mecenas Testowy';
@@ -29,7 +30,7 @@ const TOTAL = 40;
 const SPECIAL = new Set([7, 23, 31]);
 const revisionOf = (n: number) => 1000 + n * 10;
 
-async function open(t: TestContext, engine: 'folio' | 'ooxml', withComments: boolean) {
+async function open(t: TestContext, engine: EngineKind, withComments: boolean) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lex-bulk-bisect-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const paragraphs: string[] = [];
@@ -82,7 +83,7 @@ function watchSaves(hub: LexDocxHubService, poisoned: ReadonlySet<string> = new 
   return counter;
 }
 
-for (const engine of ['folio', 'ooxml'] as const) {
+for (const engine of ENGINES) {
   test(`[${engine}] bulk reject by author: ${SPECIAL.size} of ${TOTAL} changes the guard refuses do not stop the rest, with far fewer guarded saves than changes`, async (t) => {
     const poisoned = new Set([...SPECIAL].map((n) => String(revisionOf(n))));
     const { hub, docId, snapshot } = await open(t, engine, false);

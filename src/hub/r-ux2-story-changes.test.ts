@@ -129,20 +129,3 @@ test('R-UX2 #5 [folio]: clean export (.final.docx) is NOT blocked by Assistant o
   assert.equal(exported.mode, 'clean');
   assert.equal(exported.leakAudit.passed, true);
 });
-
-test('R-UX2 #5 [ooxml]: legacy ooxml engine keeps footnote/header/footer changes actionable and resolvable', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lexdocx-rux2-ooxml-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const fileName = await writeStoryChangesFixture(dir, { includeForeignHeader: true });
-  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski');
-  t.after(() => hub.close());
-
-  const opened = await hub.openDocument(fileName, 'review');
-  const footnoteChange = opened.snapshot.trackedChanges.find((c) => c.partName === 'word/footnotes.xml');
-  assert.ok(footnoteChange);
-  assert.equal(isChangeActionAvailable(footnoteChange, 'accept'), true);
-  assert.equal(isChangeActionAvailable(footnoteChange, 'reject'), true);
-
-  const accepted = await hub.resolveChange(opened.docId, footnoteChange.changeId, 'accept');
-  assert.equal(accepted.result.status, 'applied');
-});

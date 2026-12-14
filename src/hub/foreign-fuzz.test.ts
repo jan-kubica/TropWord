@@ -171,7 +171,7 @@ for (const engine of ENGINES) test(`[${engine}] N2 fuzz seeds ${seeds.join(',')}
           collectForeignElements(beforeParts, own),
           collectForeignElements(afterParts, own),
           keys,
-          { dropComments: operation === 'clean', allowAddedCopies: operation === 'redline', canonical: engine === 'folio' },
+          { dropComments: operation === 'clean', allowAddedCopies: operation === 'redline', canonical: true },
         );
         assert.equal(violation, null, `seed ${seed} step ${step} ${operation}: ${violation}`);
         for (const [name, xml] of afterParts) assertWellFormed(xml, `${seed} ${name}`);

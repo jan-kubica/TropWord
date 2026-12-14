@@ -25,7 +25,7 @@ for (const engine of ENGINES) {
       t.after(c.cleanup);
       await c.hub.setWorkMode(c.docId, 'draft');
       const answer = await call(c, 'propose_edit', { anchorId: 'p_002', oldText, occurrence: 1, newText, reason: 'Test.' });
-      if (engine === 'folio' && oldText === 'w wysokości 10% wynagrodzenia') {
+      if (oldText === 'w wysokości 10% wynagrodzenia') {
         // folio removing all text of a foreign comment's range drops word/commentsExtended.xml (the reply links of
         // the foreign thread): the scope guard refuses; the foreign comment guard no longer does.
         assert.equal(answer.reason, 'nie zastosowano: operacja usunęłaby część pakietu word/commentsExtended.xml, której nie dotyczy (sprawdzono listę części pakietu przed i po zapisie).');
@@ -34,9 +34,9 @@ for (const engine of ENGINES) {
       assert.equal(answer.status, 'applied', answer.reason);
       const text = (await inspect(c)).anchors.find((a) => a.anchorId === 'p_002')!.visibleText;
       assert.ok(text.includes(newText), text);
-      // folio writes the assistant's edit directly in draft mode; the old engine tracks it in both modes.
+      // folio writes the assistant's edit directly in draft mode.
       const own = (await inspect(c)).trackedChanges.filter((change) => change.author === 'Asystent');
-      if (engine === 'folio') assert.deepEqual(own, [], 'draft mode: the edit is not tracked');
+      assert.deepEqual(own, [], 'draft mode: the edit is not tracked');
       assert.equal((await inspect(c)).comments.length > 0, true, 'the foreign comment is still there');
     });
   }
