@@ -5,7 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { declaredAsUtf8 } from './xml-text';
+import { declaredAsUtf8, xmlAttribute } from './xml-text';
 
 const example = '<![CDATA[<?xml version="1.0" encoding="ISO-8859-2"?>]]>';
 
@@ -26,4 +26,14 @@ test('R7a-D1 a declaration without encoding stays as it is, and the content of t
   assert.equal(declaredAsUtf8(both), `<?xml version="1.0" encoding="UTF-8"?><a>${example}</a>`);
   // text that merely looks like a declaration, with no declaration at the start
   assert.equal(declaredAsUtf8(`<a><?xml version="1.0" encoding="ISO-8859-2"?></a>`), `<a><?xml version="1.0" encoding="ISO-8859-2"?></a>`);
+});
+
+test('xmlAttribute reads an attribute of one open tag with either quote, decodes entities, matches the name literally', () => {
+  assert.equal(xmlAttribute('<w:ins w:id="7" w:author="Jan &amp; Anna">', 'w:author'), 'Jan & Anna');
+  assert.equal(xmlAttribute("<w:ins w:id='7' w:author='x'>", 'w:id'), '7');
+  assert.equal(xmlAttribute('<w:ins\n  w:id = "7">', 'w:id'), '7');
+  assert.equal(xmlAttribute('<w:ins w:id="7">', 'w:author'), undefined);
+  assert.equal(xmlAttribute('<w:ins xw:id="7">', 'w:id'), undefined, 'a longer name does not match');
+  assert.equal(xmlAttribute('<w:ins wXid="7">', 'w.id'), undefined, 'the dot is not a wildcard');
+  assert.equal(xmlAttribute('<a b.c="1" bxc="2">', 'b.c'), '1');
 });

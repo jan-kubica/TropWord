@@ -50,6 +50,17 @@ export function unescapeXml(str: string): string {
 }
 
 /**
+ * The value of attribute `name` (a qualified name such as `w:id`) in one XML open tag, entity-decoded; either quote
+ * style, whitespace around `=`; `undefined` when the attribute is absent. `name` is matched literally (regex-escaped).
+ * The one attribute reader of the core: regexes over raw tags used to be copy-pasted in several modules.
+ */
+export function xmlAttribute(openTag: string, name: string): string | undefined {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`(?:^|[ \\t\\r\\n])${escaped}[ \\t\\r\\n]*=[ \\t\\r\\n]*(?:"([^"]*)"|'([^']*)')`).exec(openTag);
+  return match ? unescapeXml(match[1] ?? match[2] ?? '') : undefined;
+}
+
+/**
  * R4e: the text of an element as the XML parser reads it: CDATA sections are their content, entities and character
  * references are decoded, comments are gone. Identity strings are compared on this text, never on the raw markup.
  */

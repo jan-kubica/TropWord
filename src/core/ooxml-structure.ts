@@ -1,6 +1,6 @@
 import { SaxesParser } from 'saxes';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
-import { unescapeXml } from './xml-text';
+import { unescapeXml, xmlAttribute } from './xml-text';
 import {
   authorlessRevisionMessage,
   conflictingRevisionAuthorMessage,
@@ -23,11 +23,7 @@ import type { ApplyResult, DocumentModel, TrackedChangeSummary } from './types';
  * into a DocumentModel, so the export layer can use it on bytes from any engine.
  */
 
-export function getAttr(tag: string, attrName: string): string | undefined {
-  const rx = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
-  const m = tag.match(rx);
-  return m ? unescapeXml(m[1] ?? m[2]) : undefined;
-}
+export const getAttr = xmlAttribute;
 
 export function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

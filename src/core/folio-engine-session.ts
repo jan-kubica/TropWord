@@ -32,7 +32,7 @@ import { NO_UTF16_PARTS, fromFolioView, toFolioView, utf16Parts, type Utf16Parts
 import { renumberRevisions, revisionTagIds, stableRevisionIds, type RevisionSignature, type Shortened, type ShortenedInDecision } from './folio-revision-ids';
 import { decisionMismatch, proposalMismatch, revisionOffsets, rewriteMismatch } from './revision-views';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
-import { declaredAsUtf8, decodeXmlBytes, escapeXml, unescapeXml } from './xml-text';
+import { declaredAsUtf8, decodeXmlBytes, escapeXml, unescapeXml, xmlAttribute } from './xml-text';
 import JSZip from 'jszip';
 import {
   findAllOccurrences,
@@ -288,10 +288,6 @@ export function commentWholeRangeRiskIds(
   action: 'accept' | 'reject',
 ): Set<number> {
   if (candidateIds.size === 0 || !xml.includes('commentRangeStart')) return new Set();
-  const attrOf = (tag: string, name: string): string | undefined => {
-    const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag);
-    return match ? unescapeXml(match[1] ?? match[2] ?? '') : undefined;
-  };
   const insStack: number[] = [];
   const delStack: number[] = [];
   const marks: Array<{ ins?: number; del?: number }> = [];
@@ -339,7 +335,7 @@ export function commentWholeRangeRiskIds(
     switch (name) {
       case 'w:commentRangeStart':
         if (!closing) {
-          const cid = attrOf(token, 'w:id');
+          const cid = xmlAttribute(token, 'w:id');
           if (cid !== undefined) {
             activeComments.add(cid);
             if (!commentState.has(cid)) commentState.set(cid, { surviving: false, removingIds: new Set() });
@@ -348,7 +344,7 @@ export function commentWholeRangeRiskIds(
         break;
       case 'w:commentRangeEnd':
         if (!closing) {
-          const cid = attrOf(token, 'w:id');
+          const cid = xmlAttribute(token, 'w:id');
           if (cid !== undefined) activeComments.delete(cid);
         }
         break;
@@ -378,7 +374,7 @@ export function commentWholeRangeRiskIds(
         if (closing) {
           stack.pop();
         } else {
-          const id = Number(attrOf(token, 'w:id') ?? -1);
+          const id = Number(xmlAttribute(token, 'w:id') ?? -1);
           if (selfClosing) {
             if (pPr > 0 && marks.length > 0 && Number.isFinite(id) && id >= 0) {
               marks[marks.length - 1]![kind] = id;
@@ -1665,25 +1661,20 @@ export class FolioEngineSession implements EngineSession {
     const lastParaId = paraIdAt(beforeXml, lastP.start);
     if (!lastParaId || lastParaId !== block.id.toUpperCase()) return 'skip';
 
-    const attrOf = (tag: string, name: string): string | undefined => {
-      const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag);
-      return m ? unescapeXml(m[1] ?? m[2]) : undefined;
-    };
-
     // Confirm the preceding paragraph carries an inserted paragraph break by command.author
     // (proving `lastP` itself is a newly inserted paragraph, not a pre-existing paragraph edited in place).
     const prevPPr = prevP.children.find((c) => c.name === 'w:pPr');
     const prevRPr = prevPPr?.children.find((c) => c.name === 'w:rPr');
     const prevBreakIns = prevRPr?.children.find((c) => c.name === 'w:ins');
     if (!prevBreakIns) return 'skip';
-    if (attrOf(beforeXml.slice(prevBreakIns.start, prevBreakIns.openEnd), 'w:author') !== command.author) {
+    if (xmlAttribute(beforeXml.slice(prevBreakIns.start, prevBreakIns.openEnd), 'w:author') !== command.author) {
       return 'skip';
     }
 
     // Confirm zero foreign revisions anywhere in `lastP`.
     const lastPXml = beforeXml.slice(lastP.start, lastP.end);
     for (const tagMatch of lastPXml.matchAll(/<w:(?:ins|del|pPrChange|rPrChange|moveFrom|moveTo)\b[^>]*>/g)) {
-      if (attrOf(tagMatch[0], 'w:author') !== command.author) return 'skip';
+      if (xmlAttribute(tagMatch[0], 'w:author') !== command.author) return 'skip';
     }
 
     // Extract the single same-author <w:pPrChange> inside `lastP`'s <w:pPr>.
@@ -1691,9 +1682,9 @@ export class FolioEngineSession implements EngineSession {
     const pPrChange = lastPPr?.children.find((c) => c.name === 'w:pPrChange');
     if (!lastPPr || !pPrChange) return 'skip';
     const pPrChangeOpenTag = beforeXml.slice(pPrChange.start, pPrChange.openEnd);
-    const movedChangeId = attrOf(pPrChangeOpenTag, 'w:id');
-    const movedAuthor = attrOf(pPrChangeOpenTag, 'w:author');
-    const movedDate = attrOf(pPrChangeOpenTag, 'w:date');
+    const movedChangeId = xmlAttribute(pPrChangeOpenTag, 'w:id');
+    const movedAuthor = xmlAttribute(pPrChangeOpenTag, 'w:author');
+    const movedDate = xmlAttribute(pPrChangeOpenTag, 'w:date');
     if (!movedChangeId || movedAuthor !== command.author) return 'skip';
     const savedOriginalPPr = beforeXml.slice(pPrChange.openEnd, pPrChange.closeStart).trim();
     if (!/^<w:pPr(?:\s[^>]*)?(?:\/>|>[\s\S]*<\/w:pPr>)$/.test(savedOriginalPPr)) return 'skip';
@@ -3105,12 +3096,6 @@ function restoreCommentReferenceRunsXml(
 const REVISION_WRAPPER_TAGS = new Set(['w:ins', 'w:del', 'w:moveFrom', 'w:moveTo']);
 const TRANSPARENT_INLINE_CONTAINERS = new Set(['w:sdt', 'w:sdtContent', 'w:hyperlink', 'w:smartTag', 'w:fldSimple']);
 
-function tagAttr(openTag: string, name: string): string | undefined {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`(?:^|[ \\t\\r\\n])${escaped}[ \\t\\r\\n]*=[ \\t\\r\\n]*(?:"([^"]*)"|'([^']*)')`).exec(openTag);
-  return match ? unescapeXml(match[1] ?? match[2] ?? '') : undefined;
-}
-
 type MarkerKind = 'start' | 'end' | 'ref';
 
 function countCommentMarkersInXml(xml: string): Map<string, Record<MarkerKind, number>> {
@@ -3128,15 +3113,15 @@ function countCommentMarkersInXml(xml: string): Map<string, Record<MarkerKind, n
   const visit = (el: XmlElementSpan): void => {
     if (el.name === 'mc:Fallback' || el.name.endsWith(':Fallback')) return;
     if (el.name === 'w:commentRangeStart') {
-      bump(tagAttr(xml.slice(el.start, el.openEnd), 'w:id'), 'start');
+      bump(xmlAttribute(xml.slice(el.start, el.openEnd), 'w:id'), 'start');
       return;
     }
     if (el.name === 'w:commentRangeEnd') {
-      bump(tagAttr(xml.slice(el.start, el.openEnd), 'w:id'), 'end');
+      bump(xmlAttribute(xml.slice(el.start, el.openEnd), 'w:id'), 'end');
       return;
     }
     if (el.name === 'w:commentReference') {
-      bump(tagAttr(xml.slice(el.start, el.openEnd), 'w:id'), 'ref');
+      bump(xmlAttribute(xml.slice(el.start, el.openEnd), 'w:id'), 'ref');
       return;
     }
     for (const child of el.children) visit(child);
@@ -3228,10 +3213,10 @@ export function restoreDroppedCommentsXml(
         const rPr = pPr.children.find((child) => child.name === 'w:rPr');
         for (const ch of rPr?.children ?? []) {
           if (action === 'accept' && ch.name === 'w:del') {
-            const id = Number(tagAttr(beforeXml.slice(ch.start, ch.openEnd), 'w:id') ?? -1);
+            const id = Number(xmlAttribute(beforeXml.slice(ch.start, ch.openEnd), 'w:id') ?? -1);
             if (decided.has(id)) markRemoved = true;
           } else if (action === 'reject' && ch.name === 'w:ins') {
-            const id = Number(tagAttr(beforeXml.slice(ch.start, ch.openEnd), 'w:id') ?? -1);
+            const id = Number(xmlAttribute(beforeXml.slice(ch.start, ch.openEnd), 'w:id') ?? -1);
             if (decided.has(id)) markRemoved = true;
           }
         }
@@ -3268,7 +3253,7 @@ export function restoreDroppedCommentsXml(
       action === 'reject' ? insIds.some((id) => decided.has(id)) : delIds.some((id) => decided.has(id));
 
     if (REVISION_WRAPPER_TAGS.has(el.name)) {
-      const idStr = tagAttr(beforeXml.slice(el.start, el.openEnd), 'w:id');
+      const idStr = xmlAttribute(beforeXml.slice(el.start, el.openEnd), 'w:id');
       const id = Number(idStr ?? -1);
       const isIns = el.name === 'w:ins' || el.name === 'w:moveTo';
       const nextIns = isIns ? [...insIds, id] : insIds;
@@ -3280,7 +3265,7 @@ export function restoreDroppedCommentsXml(
 
     if (el.name === 'w:commentRangeStart' || el.name === 'w:commentRangeEnd') {
       const kind: MarkerKind = el.name === 'w:commentRangeStart' ? 'start' : 'end';
-      const id = tagAttr(beforeXml.slice(el.start, el.openEnd), 'w:id');
+      const id = xmlAttribute(beforeXml.slice(el.start, el.openEnd), 'w:id');
       if (id !== undefined && consumeMissing(id, kind)) {
         para.markers.push({
           commentId: id,
@@ -3321,7 +3306,7 @@ export function restoreDroppedCommentsXml(
       for (const child of el.children) {
         if (child.name === 'w:rPr') continue;
         if (child.name === 'w:commentReference') {
-          const refId = tagAttr(beforeXml.slice(child.start, child.openEnd), 'w:id');
+          const refId = xmlAttribute(beforeXml.slice(child.start, child.openEnd), 'w:id');
           if (refId !== undefined && consumeMissing(refId, 'ref')) {
             para.markers.push({
               commentId: refId,
@@ -3343,7 +3328,7 @@ export function restoreDroppedCommentsXml(
     }
 
     if (el.name === 'w:commentReference') {
-      const refId = tagAttr(beforeXml.slice(el.start, el.openEnd), 'w:id');
+      const refId = xmlAttribute(beforeXml.slice(el.start, el.openEnd), 'w:id');
       if (refId !== undefined && consumeMissing(refId, 'ref')) {
         para.markers.push({
           commentId: refId,
@@ -3723,7 +3708,7 @@ function planParagraphMarkerInsertions(
       }
 
       if (REVISION_WRAPPER_TAGS.has(child.name)) {
-        const revId = tagAttr(xml.slice(child.start, child.openEnd), 'w:id');
+        const revId = xmlAttribute(xml.slice(child.start, child.openEnd), 'w:id');
         const revKey = revId !== undefined ? `${child.name}:${revId}` : currentRev;
         const stats = subtreeContentStats(xml, child);
         const nextTask = tasks[taskIdx];

@@ -1,6 +1,6 @@
 import { w14ParaIdOf, w14Prefixes } from './para-ids';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
-import { unescapeXml } from './xml-text';
+import { unescapeXml, xmlAttribute } from './xml-text';
 
 const REVISION_TAG = /^w:(?:ins|del|moveFrom|moveTo)$/;
 const BLOCK_FLOW_CONTAINER = new Set(['w:body', 'w:tc', 'w:txbxContent', 'w:sdtContent']);
@@ -14,12 +14,6 @@ export interface BlockSdtMarkRejectResult {
   removedParagraph: XmlElementSpan;
   targetParagraph: XmlElementSpan;
   droppedSdtCount: number;
-}
-
-function attrOf(openTag: string, name: string): string | undefined {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`(?:^|[ \\t\\r\\n])${escaped}[ \\t\\r\\n]*=[ \\t\\r\\n]*(?:"([^"]*)"|'([^']*)')`).exec(openTag);
-  return match ? unescapeXml(match[1] ?? match[2] ?? '') : undefined;
 }
 
 function scopeBindingsOf(openTag: string): Array<[string, string]> {
@@ -68,7 +62,7 @@ export function isDisposableBlockSdt(xml: string, sdt: XmlElementSpan): boolean 
       if (sdtPr.closeStart < sdtPr.end && xml.slice(sdtPr.openEnd, sdtPr.closeStart).trim() !== '') return false;
     } else if (sdtPr.children.length === 1 && sdtPr.children[0]!.name === 'w:tag') {
       const tag = sdtPr.children[0]!;
-      const val = attrOf(xml.slice(tag.start, tag.openEnd), 'w:val') ?? '';
+      const val = xmlAttribute(xml.slice(tag.start, tag.openEnd), 'w:val') ?? '';
       if (!/^goog_rdk_/.test(val)) return false;
     } else {
       return false;
@@ -98,7 +92,7 @@ export function rejectBlockSdtInsertedMarkXml(xml: string, revisionId: number): 
   const walk = (element: XmlElementSpan, parent?: XmlElementSpan): void => {
     if (element.name === 'mc:Fallback') return;
     if (parent) parents.set(element, parent);
-    if (REVISION_TAG.test(element.name) && attrOf(xml.slice(element.start, element.openEnd), 'w:id') === targetId) {
+    if (REVISION_TAG.test(element.name) && xmlAttribute(xml.slice(element.start, element.openEnd), 'w:id') === targetId) {
       matching.push(element);
     }
     for (const child of element.children) walk(child, element);

@@ -2,7 +2,7 @@ import { w14ParaIdOf, w14Prefixes } from './para-ids';
 import JSZip from 'jszip';
 import { documentParagraphPlaces, type ForeignChangeKey } from './ooxml-structure';
 import { isAuthorlessProtectedElement, readRevisionAuthorship } from './revision-authors';
-import { decodeXmlBytes, unescapeXml } from './xml-text';
+import { decodeXmlBytes, unescapeXml, xmlAttribute } from './xml-text';
 import { canonicalizeElement, parseXml, type XmlElement } from './canon-xml';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
 
@@ -86,12 +86,6 @@ export class ForeignInvariantError extends Error {
   }
 }
 
-function attribute(tag: string, name: string): string | undefined {
-  const pattern = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = tag.match(new RegExp(`(?:^|\\s)${pattern}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`));
-  return match ? unescapeXml(match[1] ?? match[2]) : undefined;
-}
-
 function foreignAuthorship(openTag: string, elementName: string, ownAuthors: ReadonlySet<string>) {
   const { author, conflicting } = readRevisionAuthorship(openTag);
   if (conflicting) return { author: 'Nieznany', conflictingAuthors: true };
@@ -146,7 +140,7 @@ export function collectForeignElements(
       let next = coveredBy;
       if (authorship) {
         const { author } = authorship;
-        const revisionId = attribute(open, 'w:id');
+        const revisionId = xmlAttribute(open, 'w:id');
         const recorded: ForeignElement = {
           part,
           outerXml: xml.slice(element.start, element.end),
@@ -201,7 +195,7 @@ export function collectForeignElements(
     const revisionOf = (span: XmlElementSpan): RangeRevision => {
       const tag = xml.slice(span.start, span.openEnd);
       const authorship = foreignAuthorship(tag, span.name, ownAuthors);
-      return { own: !authorship, key: { part, name: span.name, revisionId: attribute(tag, 'w:id'), author: authorship?.author ?? '' } };
+      return { own: !authorship, key: { part, name: span.name, revisionId: xmlAttribute(tag, 'w:id'), author: authorship?.author ?? '' } };
     };
     const emit = (token: StreamToken) => {
       const paragraph = paragraphs[paragraphs.length - 1];
@@ -220,13 +214,13 @@ export function collectForeignElements(
       let next = coveredBy;
       if (authorship) {
         const { author } = authorship;
-        const revisionId = attribute(open, 'w:id');
+        const revisionId = xmlAttribute(open, 'w:id');
         if (revisionId) next = [...coveredBy, { part, name: element.name, revisionId, author }];
       }
       if (element.name === 'w:ins' || element.name === 'w:del') {
         const revision: RangeRevision = {
           own: !authorship,
-          key: { part, name: element.name, revisionId: attribute(open, 'w:id'), author: authorship?.author ?? '' },
+          key: { part, name: element.name, revisionId: xmlAttribute(open, 'w:id'), author: authorship?.author ?? '' },
         };
         if (element.name === 'w:ins') ins = revision;
         else del = revision;
@@ -250,7 +244,7 @@ export function collectForeignElements(
         paragraph.tokens.push({ kind: 'text', text: '\u0001', paragraph: paragraph.index, ins, del });
       }
       if (commentMarker.test(element.name)) {
-        const commentId = attribute(open, 'w:id');
+        const commentId = xmlAttribute(open, 'w:id');
         const markerAuthor = commentId ? commentAuthors.get(commentId) : undefined;
         if (markerAuthor && commentId) {
           // A marker inside a paragraph and one between paragraphs (a child of the body or a cell) are different places.
@@ -677,7 +671,7 @@ function rangeInvariant(
   edit?: OperationEdit,
 ): string | null {
   if (dropComments) return null;
-  const commentId = (element: ForeignElement) => attribute(element.outerXml, 'w:id') ?? '';
+  const commentId = (element: ForeignElement) => xmlAttribute(element.outerXml, 'w:id') ?? '';
   const isMarker = (element: ForeignElement) => element.kind === 'comment-marker' && element.markerPosition !== undefined;
   // A comment is known by its w:id across all parts; a foreign comment with no marker before (a new one, e.g. written
   // in the window) has nothing to keep.
@@ -1067,7 +1061,7 @@ function commentRangeStats(xml: string): Map<string, { len: number; startOffset:
   const visit = (element: XmlElementSpan, parent: string): void => {
     if (element.name === 'mc:Fallback' || element.name.endsWith(':Fallback')) return;
     if (element.name === 'w:commentRangeStart') {
-      const id = attribute(xml.slice(element.start, element.openEnd), 'w:id');
+      const id = xmlAttribute(xml.slice(element.start, element.openEnd), 'w:id');
       if (id !== undefined) {
         const row = ensure(id);
         row.hasStart = true;
@@ -1077,7 +1071,7 @@ function commentRangeStats(xml: string): Map<string, { len: number; startOffset:
       return;
     }
     if (element.name === 'w:commentRangeEnd') {
-      const id = attribute(xml.slice(element.start, element.openEnd), 'w:id');
+      const id = xmlAttribute(xml.slice(element.start, element.openEnd), 'w:id');
       if (id !== undefined) {
         ensure(id).hasEnd = true;
         active.delete(id);
@@ -1117,8 +1111,8 @@ export async function retainedCommentsAfterTextRemoval(
   const commentsXml = decodeXmlBytes(await commentsEntry.async('uint8array'), false);
   const authors = new Map<string, string>();
   for (const match of commentsXml.matchAll(/<w:comment\b[^>]*>/g)) {
-    const id = attribute(match[0], 'w:id');
-    const rawAuthor = (attribute(match[0], 'w:author') ?? '').trim();
+    const id = xmlAttribute(match[0], 'w:id');
+    const rawAuthor = (xmlAttribute(match[0], 'w:author') ?? '').trim();
     if (id !== undefined && !ownAuthors.has(rawAuthor)) {
       authors.set(id, rawAuthor || 'autor nieznany');
     }
