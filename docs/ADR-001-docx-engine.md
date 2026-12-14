@@ -1,6 +1,7 @@
 # ADR-001: Wybór silnika OOXML `.docx` (Warstwa 2), łatanie w miejscu i architektura Huba
 
 **Status:** Zaakceptowano (v1.1 — po przeglądzie zespołu i uzgodnieniu z Tropem)  
+**Aktualizacja 2026-12-14 (D16):** własny silnik `OoxmlEditorAdapter` jako silnik sesji został usunięty; jedynym silnikiem jest `folio` (ADR-003). Moduł `src/core/docx-model.ts` (dawniej `ooxml-engine.ts`) został jako biblioteka OOXML współdzielona z folio, eksportem i porównaniem.  
 **Kontekst:** PRD v2.1 — Faza 0: Bramka Decyzyjna Warstwy 2
 
 ## Problem
@@ -11,7 +12,7 @@
 ## Analiza opcji Warstwy 2
 1. **WordCraft (`storytold/wordcraft` @ `4daed0b5`)** — wymaga lokalnego toolchainu Rust/WASM (`cargo` + `trunk` + `CRAFT_I18N_DIR`) oraz ręcznej weryfikacji pliku `LICENSE` na przypiętym commicie. W v1 pozostaje opcją do przyszłego podpięcia za `EditorAdapter`.
 2. **SuperDoc (`@superdoc-dev/superdoc`)** — licencja AGPL-3.0; w przypadku dystrybucji jednym pakietem `npx` granica licencyjna wymagałaby osobnej analizy prawnej.
-3. **Własny silnik OOXML z łataniem w miejscu (`OoxmlEditorAdapter` + `src/core/ooxml-engine.ts`)** — 100% MIT, zero zewnętrznych zależności sieciowych, pełna kontrola nad:
+3. **Własny silnik OOXML z łataniem w miejscu (`OoxmlEditorAdapter` + `src/core/docx-model.ts` (dawniej `ooxml-engine.ts`))** — 100% MIT, zero zewnętrznych zależności sieciowych, pełna kontrola nad:
    - **łataniem w miejscu (in-place OOXML patching):** nietknięte części pakietu ZIP (`styles.xml`, `numbering.xml`, `theme/*`, nagłówki, stopki, tabele) pozostają bajt w bajt identyczne; w `word/document.xml` podmieniane są wyłącznie zmodyfikowane lub nowo wstawione akapity (`dirtyAnchors`),
    - **twardym odrzuceniem edycji wewnątrz cudzej zmiany Track Change** (`nie zastosowano: kotwica wewnątrz zmiany innego autora (...)`),
    - **pełnym czyszczeniem metadanych przy eksporcie `.klient.docx`** (`people.xml`, `commentsExtended/Ids/Extensible.xml`, `docProps/app.xml`, `customXml/*`, usuwanie `w:rsid*` i `<w:rsids>`, zaokrąglanie `w:date` wyłącznie na zmianach Asystenta do minuty eksportu + uniwersalny skan wszystkich części ZIP).

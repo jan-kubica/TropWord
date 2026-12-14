@@ -21,9 +21,8 @@ Dziękujemy za zainteresowanie rozwojem **TropWord** (dawniej *LexDocx*) — lok
 npm ci                 # instalacja zależności dokładnie według package-lock.json
 npm run lint           # sprawdzenie typów TypeScript (tsc --noEmit)
 npm run build          # budowa interfejsu webowego do dist/ + gotowe pakiety serwera (dist/hub.mjs, dist/mcp-stdio.mjs)
-npm test               # pełny zestaw testów (domyślny silnik folio + testy dwusilnikowe)
+npm test               # pełny zestaw testów (silnik folio)
 npm test -- --bucket soffice   # tylko pliki testów uruchamiające LibreOffice (lista: scripts/list-tests.mjs)
-npm run test:ooxml     # zestaw testów na starszym silniku ooxml (za flagą do R8)
 npm run test:fuzz      # rozszerzone testy losowe integralności cudzej treści
 npm run test:e2e       # budowa + testy przeglądarkowe Playwright
 ```

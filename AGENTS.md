@@ -19,8 +19,7 @@ Instructions for AI agents (Claude Code, Codex, Gemini and others) working in th
 - **[.github/workflows/ci.yml](.github/workflows/ci.yml)** runs on `push` to `main`, `pull_request` to `main`, and manual `workflow_dispatch` (`gh workflow run ci.yml --ref <branch>`), with `concurrency` (`cancel-in-progress: true` per branch). On the public repository `kointeligencja/TropWord`, standard Linux GitHub Actions runners are free and unlimited:
   - `lint-build-fuzz` (`npm run lint`, `npm run build`, `npm run test:fuzz`);
   - `test` (`npm test` files without LibreOffice, with `xmllint`, split into 4 parallel shards);
-  - `test-ooxml` (the same files on the legacy `ooxml` engine, split into 2 parallel shards);
-  - `test-soffice` (the test files that run LibreOffice, on both engines; the only job installing `libreoffice-writer`);
+  - `test-soffice` (the test files that run LibreOffice; the only job installing `libreoffice-writer`);
   - `e2e` (Chromium Playwright suite `tests/e2e/`, split into 2 parallel shards; Playwright Chromium is cached per Playwright version).
 - **Test files come from one list:** [scripts/list-tests.mjs](scripts/list-tests.mjs) (run by `scripts/run-tests.mjs`, behind `npm test` and every CI test job). Add new test directories there, never as globs in `package.json` or `ci.yml`. A test file that calls LibreOffice (`convertToPdf`, `SOFFICE`, `spawnSync('soffice', …)`) lands in the `soffice` bucket automatically; `scripts/prebuilt.test.ts` checks that the buckets cover every file exactly once.
 - **`npm run build`** also bundles the server (`scripts/build-server.mjs`): `dist/hub.mjs`, `dist/mcp-stdio.mjs` and the two workers. `bin/lex-docx-mcp.mjs`, `npm start` and the MCP hub auto-start use them when they are newer than every source file they were built from, and otherwise run the TypeScript sources through `tsx` as before (`LEX_NO_PREBUILT=1` forces the sources).
@@ -32,7 +31,7 @@ Instructions for AI agents (Claude Code, Codex, Gemini and others) working in th
 
 ## Other rules
 
-- **The `ooxml` engine and the `sheet` window are frozen legacy (owner decision, 2026-12-14).** Build every fix and feature on `folio` only; do not add fixes or features to `ooxml`/`sheet`. Locally run the touched tests on the default engine; the `test-ooxml` CI jobs stay only so that legacy does not break before its removal. A test that newly fails on `ooxml` alone is fixed by marking that case as not supported on `ooxml` (skip with a reason), not by changing the `ooxml` engine. Do not describe `ooxml` to the lawyer as an option. Removing it needs a separate owner OK.
+- **The legacy `ooxml` engine and the `sheet` window were removed (owner decision D16, 2026-12-14).** `folio` is the only engine and window; there is no `LEXDOCX_ENGINE`, `LEXDOCX_UI` or `LEXDOCX_ACCEPTANCE_ENGINES`. `src/core/docx-model.ts` is a shared OOXML library (parse, serialise, story/revision helpers) used by `folio`, export, compare and the tests; it is not an engine. Do not reintroduce an engine switch without a separate owner OK.
 - Contributor rules: [CONTRIBUTING.md](CONTRIBUTING.md). Security: [SECURITY.md](SECURITY.md).
 - Do not change the Trop file contract without an explicit owner decision. That covers:
   - file names `X.docx`, `X.asystent.docx`, `X.asystent.session.json`, `X.klient.docx`, `X.final.docx`;
