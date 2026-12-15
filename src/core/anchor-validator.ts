@@ -372,6 +372,8 @@ export function validateProposeEdit(
   if (!input.reason || !input.reason.trim()) {
     return { ok: false, reason: 'nie zastosowano: wymagane uzasadnienie zmiany (reason)' };
   }
+  const illegalInReason = findXmlIllegalCharacter(input.reason);
+  if (illegalInReason) return { ok: false, reason: xmlIllegalCharacterMessage('reason', illegalInReason) };
   const bidiInReason = findBidiControlCharacter(input.reason);
   if (bidiInReason) return { ok: false, reason: bidiControlCharacterMessage('reason', bidiInReason) };
 
@@ -461,6 +463,8 @@ export function validateProposeEdit(
     ? input.legalBasis.map((s) => s.trim()).filter(Boolean)
     : [];
   for (const basis of legalBasis) {
+    const illegalInBasis = findXmlIllegalCharacter(basis);
+    if (illegalInBasis) return { ok: false, reason: xmlIllegalCharacterMessage('legalBasis', illegalInBasis) };
     const bidiInBasis = findBidiControlCharacter(basis);
     if (bidiInBasis) return { ok: false, reason: bidiControlCharacterMessage('legalBasis', bidiInBasis) };
   }
@@ -544,6 +548,8 @@ export function validateInsertParagraph(
   if (!input.reason || !input.reason.trim()) {
     return { ok: false, reason: 'nie zastosowano: wymagane uzasadnienie nowej klauzuli (reason)' };
   }
+  const illegalInReason = findXmlIllegalCharacter(input.reason);
+  if (illegalInReason) return { ok: false, reason: xmlIllegalCharacterMessage('reason', illegalInReason) };
   const bidiInReason = findBidiControlCharacter(input.reason);
   if (bidiInReason) return { ok: false, reason: bidiControlCharacterMessage('reason', bidiInReason) };
 
@@ -556,6 +562,8 @@ export function validateInsertParagraph(
     ? input.legalBasis.map((s) => s.trim()).filter(Boolean)
     : [];
   for (const basis of legalBasis) {
+    const illegalInBasis = findXmlIllegalCharacter(basis);
+    if (illegalInBasis) return { ok: false, reason: xmlIllegalCharacterMessage('legalBasis', illegalInBasis) };
     const bidiInBasis = findBidiControlCharacter(basis);
     if (bidiInBasis) return { ok: false, reason: bidiControlCharacterMessage('legalBasis', bidiInBasis) };
   }
