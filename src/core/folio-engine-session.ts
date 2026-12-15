@@ -23,7 +23,7 @@ import type {
 import type { TypographyApplyResult, TypographyUpdate } from './legal-audit';
 import { TYPOGRAPHY_REVIEW_LOCK, hasOpenVerificationFlag, normalizeCitationVerifications, typographyUpdates } from './legal-audit';
 import { textHunks } from './text-hunks';
-import { editorAdapter } from './editor-adapter';
+import { getStructuredSnapshot } from './editor-adapter';
 import { foreignChangeKeys, foreignChangeKeysByChange, parseDocxBuffer, resolveStoryChange, type ForeignChangeKey } from './docx-model';
 import { applyXmlEdits, documentParagraphPlaces, packageExportParts, passiveWordParts, repairParagraphContainers, storyPartName, storyPartsByDocument, unsupportedStoryChange, type XmlEdit } from './ooxml-structure';
 import { paraIdAt, w14ParaIdOf, w14Prefixes, withParaIds } from './para-ids';
@@ -798,7 +798,7 @@ export class FolioEngineSession implements EngineSession {
   }
 
   async snapshot(lawyerAuthor: string, options?: SnapshotOptions): Promise<DocumentSnapshot> {
-    const snap = await editorAdapter.getStructuredSnapshot(this.projection, lawyerAuthor, options);
+    const snap = await getStructuredSnapshot(this.projection, lawyerAuthor, options);
     // Propagate needsVerification to companion paragraph-mark revisions (e.g. part:word/document.xml:w:ins:16)
     // owned by a flagged insert_paragraph proposal so bulk accept never resolves a flagged paragraph's mark alone,
     // and attach exact companionChangeIds onto each insert_paragraph summary so the UI never displays an extra empty card.

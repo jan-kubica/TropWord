@@ -91,7 +91,6 @@ import {
 
 
 const fieldMarkup = /<w:(?:fldChar|instrText|delInstrText)\b/;
-const preservedRevisionMarkup = /<w:(?:fldSimple|fldChar|instrText|delInstrText|hyperlink|sdt|customXml\w*Range(?:Start|End)|move(?:From|To)Range(?:Start|End)|bookmark(?:Start|End)|comment\w*|proofErr)\b/;
 
 export function revisionHidesInnerMarkup(rawXml: string): boolean {
   const roots = indexXmlElements(rawXml);
@@ -1253,112 +1252,6 @@ function getFieldRemovalEdits(xml: string, discarded: XmlElementSpan[]): XmlEdit
     edits.push(...remaining.map(({ span }) => ({ span, replacement: '' })));
   }
   return edits;
-}
-
-function fragmentHasRevision(xml: string): boolean {
-  const visit = (element: XmlElementSpan): boolean =>
-    storyRevisionName.test(element.name) ||
-    propertyRevisionName.test(element.name) ||
-    element.name === 'w:tblGridChange' ||
-    /^(?:w:cellIns|w:cellDel|w:cellMerge|w:numberingChange)$/.test(element.name) ||
-    element.children.some(visit);
-  return indexXmlElements(xml).some(visit);
-}
-
-function segmentsFromInlineXml(xml: string, sourceSegmentId: string): TextSegment[] {
-  return parseParagraphXml(`<w:p>${xml}</w:p>`, `${sourceSegmentId}~kept`, new Map()).segments;
-}
-
-// Project the body segments to XML to pair delimiters across paragraph boundaries.
-// Only segments whose XML changes are updated, preserving IDs and review metadata
-// for every other segment, including proposals made during the current session.
-export function resolveBodyXmlChange(model: DocumentModel, changeId: string, action: 'accept' | 'reject'): ApplyResult | undefined {
-  const paragraphs = model.blocks.flatMap((block) =>
-    block.kind === 'paragraph' ? [block] : block.rows.flatMap((row) => row.cells.flatMap((cell) => cell.paragraphs)));
-  const matches = (segment: TextSegment) => segment.type !== 'text' && (segment.changeId || segment.id) === changeId;
-  const needsXmlResolve = (segment: TextSegment) => {
-    const raw = segment.rawRevisionXml;
-    return raw && (!segment.revisionRuns || preservedRevisionMarkup.test(raw) || revisionHidesInnerMarkup(raw));
-  };
-  if (!paragraphs.some((para) => para.segments.some((segment) => matches(segment) && needsXmlResolve(segment)))) {
-    return undefined;
-  }
-
-  let length = 0;
-  const pieces = paragraphs.flatMap((para) => para.segments.flatMap((segment) => {
-    const raw = segment.rawRevisionXml ?? segment.rawInlineXml;
-    if (!raw && !matches(segment)) return [];
-    const fragment = raw ?? `<w:${segment.type}>${renderSegmentRuns(segment, para.rawDefaultRPrXml)}</w:${segment.type}>`;
-    const start = length;
-    length += fragment.length;
-    return [{ para, segment, fragment, start, end: length }];
-  }));
-  const xml = pieces.map(({ fragment }) => fragment).join('');
-  const roots = new Map(indexXmlElements(xml).map((span) => [span.start, span]));
-  const targets = pieces.filter(({ segment }) => matches(segment));
-  const spans = targets.map(({ start }) => roots.get(start)!);
-  const seeds = spans.filter((span) => !keepsRevision(span, action));
-  if (keptFieldNeedsDiscardedPeer(xml, spans, action)) return { status: 'rejected', reason: unsupportedStoryChange };
-  const grouped = sameAuthorFieldGroup(xml, seeds, action);
-  if (!grouped) return { status: 'rejected', reason: unsupportedStoryChange };
-  const fieldEdits = getFieldRemovalEdits(xml, grouped);
-  if (!fieldEdits) return { status: 'rejected', reason: unsupportedStoryChange };
-  const edits = new Map(spans.map((span) => [span.start, revisionEdit(xml, span, action)]));
-  for (const span of grouped) {
-    if (!edits.has(span.start)) edits.set(span.start, revisionEdit(xml, span, action));
-  }
-  const rewrites = pieces.flatMap((piece) => {
-    const revision = edits.get(piece.start);
-    const related = revision ? [revision] : fieldEdits.filter(({ span }) => span.start >= piece.start && span.end <= piece.end);
-    return related.length ? [{ ...piece, related }] : [];
-  });
-  for (const { para } of rewrites) {
-    const reason = para.paragraphRewriteBlocker;
-    if (reason) return { status: 'rejected', reason };
-  }
-  const dirtyAnchors = new Set(model.dirtyAnchors ?? []);
-  for (const { para, segment, fragment, start, related } of rewrites) {
-    const replacement = applyXmlEdits(fragment, related, start);
-    const index = para.segments.indexOf(segment);
-    if (replacement) {
-      const promoted = fragmentHasRevision(replacement)
-        ? segmentsFromInlineXml(replacement, segment.id)
-        : [];
-      if (promoted.length > 0) {
-        para.segments.splice(index, 1, ...promoted);
-      } else {
-        const rawInlineKind = fieldMarkup.test(replacement) || /<w:fldSimple\b/.test(replacement) ? 'field' as const
-          : /<w:hyperlink\b/.test(replacement) ? 'hyperlink' as const : undefined;
-        const rootSpan = roots.get(start);
-        const kept = rootSpan ? keepsRevision(rootSpan, action) : true;
-        const text = extractTextFromXmlFragment(replacement, 'w:t') || (kept ? segment.text : '');
-        const parsed = parseParagraphXml(`<w:p>${replacement}</w:p>`, `${segment.id}~kept`, new Map());
-        if (rawInlineKind || parsed.paragraphRewriteBlocker) {
-          para.segments[index] = { id: segment.id, type: 'text', text, rawInlineXml: replacement, rawInlineKind };
-        } else {
-          para.segments.splice(index, 1, ...parsed.segments);
-        }
-      }
-    } else {
-      para.segments.splice(index, 1);
-    }
-    if (para.trackedChangeId === changeId) {
-      para.isNewTrackedParagraph = false;
-      para.trackedChangeId = undefined;
-      para.needsVerification = false;
-    }
-    para.dirty = true;
-    dirtyAnchors.add(para.anchorId);
-  }
-  model.dirtyAnchors = [...dirtyAnchors];
-  model.docRevision += 1;
-  const relatedChangeIds = [...new Set(pieces.flatMap(({ segment, start }) => {
-    if (!grouped.some((span) => span.start === start)) return [];
-    const id = segment.changeId || segment.id;
-    return id && id !== changeId ? [id] : [];
-  }))];
-  return { status: 'applied', changeId, docRevision: model.docRevision,
-    ...(relatedChangeIds.length ? { relatedChangeIds } : {}) };
 }
 
 function spansOverlap(left: { start: number; end: number }, right: { start: number; end: number }): boolean {

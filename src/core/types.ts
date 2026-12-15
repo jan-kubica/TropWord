@@ -900,26 +900,3 @@ export type ExportPdfResult =
       /** R-PDF-F (additive): fonts used in the document that will be substituted during PDF export. */
       missingFonts?: PdfMissingFont[];
     };
-
-/**
- * Stable boundary between Layer 1 (MCP Hub, Validator, Legal Audit, UI)
- * and Layer 2 (DOCX rendering & OOXML in-place patching engine).
- */
-export interface EditorAdapter {
-  loadDocx(buffer: ArrayBuffer, meta?: Partial<DocumentModel>): Promise<DocumentModel>;
-  exportDocx(model: DocumentModel, baseZipBytes?: Uint8Array | Buffer): Promise<ArrayBuffer>;
-  getStructuredSnapshot(model: DocumentModel): Promise<DocumentSnapshot>;
-  applyTrackedEdit(model: DocumentModel, cmd: ValidatedEditCommand): Promise<ApplyResult>;
-  insertTrackedParagraph(
-    model: DocumentModel,
-    cmd: ValidatedInsertParagraphCommand
-  ): Promise<ApplyResult>;
-  addComment(model: DocumentModel, cmd: ValidatedCommentCommand): Promise<ApplyResult>;
-  acceptChange(model: DocumentModel, changeId: string): Promise<ApplyResult>;
-  rejectChange(model: DocumentModel, changeId: string): Promise<ApplyResult>;
-  acceptAllChanges(
-    model: DocumentModel,
-    onlyAuthor?: string
-  ): Promise<{ acceptedCount: number; acceptedChangeIds: string[]; docRevision: number }>;
-  scrollToAnchor?(anchorId: string): void;
-}

@@ -10,7 +10,7 @@ import type {
   RedlinePreviewData,
 } from '../../core/types';
 import { parseDocxBuffer } from '../../core/docx-model';
-import { editorAdapter } from '../../core/editor-adapter';
+import { getStructuredSnapshot } from '../../core/editor-adapter';
 import { withParaIds } from '../../core/para-ids';
 // R6b: the compare engine (Docxodus, compare-versions) is reached only through the lazy worker in compare-runner;
 // this module must never import it statically.
@@ -123,7 +123,7 @@ export class CompareService {
       sessionPath: '',
       mode: 'review',
     });
-    const snapshot = await editorAdapter.getStructuredSnapshot(model, this.host.defaultAuthor);
+    const snapshot = await getStructuredSnapshot(model, this.host.defaultAuthor);
     const paraIds = await paraIdsByAnchor(bytesWithIds);
     const versionStamp = `${Math.trunc(stat.mtimeMs)}-${stat.size}`;
     return {

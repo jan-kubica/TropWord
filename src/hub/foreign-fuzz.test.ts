@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { SaxesParser } from 'saxes';
-import { editorAdapter } from '../core/editor-adapter';
+import { getStructuredSnapshot } from '../core/editor-adapter';
 import {
   collectForeignElements,
   describeForeignInvariantViolation,
@@ -113,7 +113,7 @@ for (const engine of ENGINES) test(`[${engine}] N2 fuzz seeds ${seeds.join(',')}
       for (let step = 0; step < operationsPerSeed; step += 1) {
         const before = packageBytes(dir, fileName);
         const beforeExport = new Set(fs.readdirSync(dir));
-        const snapshot = await editorAdapter.getStructuredSnapshot(opened.model);
+        const snapshot = await getStructuredSnapshot(opened.model);
         const operation = pick(rng, names);
         const anchor = snapshot.anchors.find((item) => item.visibleText.length > 3) ?? snapshot.anchors[0];
         let refused = false;
@@ -178,8 +178,8 @@ for (const engine of ENGINES) test(`[${engine}] N2 fuzz seeds ${seeds.join(',')}
         if (!outputPath) {
           const blockAnchors = opened.model.blocks.map((block) => block.kind === 'paragraph' ? block.anchorId : block.tableId);
           const parsed = await parseDocxBuffer(compared, { docId: opened.docId, fileName }, blockAnchors);
-          const live = await editorAdapter.getStructuredSnapshot(opened.model);
-          const reread = await editorAdapter.getStructuredSnapshot(parsed);
+          const live = await getStructuredSnapshot(opened.model);
+          const reread = await getStructuredSnapshot(parsed);
           assert.deepEqual(
             live.anchors.map((item) => [item.anchorId, item.visibleText]),
             reread.anchors.map((item) => [item.anchorId, item.visibleText]),

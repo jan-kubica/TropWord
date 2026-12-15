@@ -10,8 +10,19 @@ import {
 } from './docx-model';
 import { remapAssistantAuthorInDocxZip, scanDocxZipForLeaks } from './export-layer';
 import { validateProposeEdit } from './anchor-validator';
-import { editorAdapter } from './editor-adapter';
+import { FolioEngineSession } from './folio-engine-session';
+import type { EngineOpenMeta } from './engine-session';
 import { buildSampleItContractModel } from './sample-contracts';
+import { withPackageSkeleton } from '../../tests/helpers/valid-package';
+
+/** The live engine (folio) opened on package bytes, as the hub opens a working copy. */
+async function openLive(bytes: Uint8Array): Promise<FolioEngineSession> {
+  const meta: EngineOpenMeta = {
+    docId: 'ooxml-test', fileName: 'ooxml-test.docx', originalPath: '', workingPath: '', sessionPath: '', originalSha256: '',
+    mode: 'review', docRevision: 1, lastCheckpointAt: null,
+  };
+  return FolioEngineSession.open(bytes, meta);
+}
 
 test('OOXML round-trip preserves paragraphs, tables, Track Changes, comments, and opposing counsel author', async () => {
   const original = buildSampleItContractModel();
@@ -104,8 +115,9 @@ test('in-place OOXML patching keeps untouched ZIP parts and paragraphs byte-for-
   assert.equal(await zipNoEdit.file('word/theme/theme1.xml')!.async('string'), customThemeContent);
 
   // 2. Apply ONE tracked edit in p_014 -> ONLY p_014 updates; theme & styles stay byte-for-byte identical
-  const val = validateProposeEdit(parsedNoEdit, {
-    docId: parsedNoEdit.docId,
+  const session = await openLive(baseWithTheme);
+  const val = validateProposeEdit(session.projection, {
+    docId: session.projection.docId,
     anchorId: 'p_014',
     oldText: 'sąd właściwy dla siedziby Zamawiającego',
     newText: 'sąd właściwy miejscowo według k.p.c.',
@@ -113,9 +125,9 @@ test('in-place OOXML patching keeps untouched ZIP parts and paragraphs byte-for-
   });
   assert.equal(val.ok, true);
   if (!val.ok) return;
-  await editorAdapter.applyTrackedEdit(parsedNoEdit, val.command);
+  assert.equal((await session.proposeEdit(val.command)).status, 'applied');
 
-  const savedPatched = await serializeModelToDocxBuffer(parsedNoEdit, baseWithTheme);
+  const savedPatched = await session.serialize();
   const zipPatched = await JSZip.loadAsync(savedPatched);
   assert.equal(await zipPatched.file('word/theme/theme1.xml')!.async('string'), customThemeContent);
   assert.equal(
@@ -123,7 +135,10 @@ test('in-place OOXML patching keeps untouched ZIP parts and paragraphs byte-for-
     await baseZip.file('word/styles.xml')!.async('string')
   );
   const patchedDocXml = await zipPatched.file('word/document.xml')!.async('string');
-  assert.ok(patchedDocXml.includes('sąd właściwy miejscowo według k.p.c.'));
+  // folio replaces only the words that differ; the paragraph reads as proposed and the change is the assistant's.
+  assert.match(patchedDocXml, /<w:ins [^>]*w:author="Asystent"/);
+  const patchedParagraph = (await session.snapshot('Autor Testowy')).anchors.find((a) => a.anchorId === 'p_014');
+  assert.ok(patchedParagraph?.visibleText.includes('sąd właściwy miejscowo według k.p.c.'), patchedParagraph?.visibleText);
   // Opposing counsel Track Change in p_007 remained untouched
   assert.ok(patchedDocXml.includes('w:author="mec. Anna Nowak (Strona przeciwna)"'));
 });
@@ -192,22 +207,22 @@ test('F4 nested text boxes never become anchors or break XML when body and table
   const middle = `<w:p><w:r><w:t>Środek</w:t>${box}<w:t> dalej</w:t></w:r></w:p>`;
   const after = '<w:p><w:r><w:t>Za polem</w:t></w:r></w:p>';
   const table = `<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Komórka</w:t>${box}</w:r></w:p></w:tc></w:tr></w:tbl>`;
-  const zip = await JSZip.loadAsync(await serializeModelToDocxBuffer(buildSampleItContractModel()));
+  const zip = new JSZip();
   zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${before}${middle}${after}${table}<w:p/></w:body></w:document>`);
-  zip.remove('word/comments.xml');
-  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  const bytes = await (await withPackageSkeleton(zip)).generateAsync({ type: 'uint8array' });
   const targets = [
     ['p_001', 'Przed', before], ['p_002', 'Środek dalej', middle],
     ['p_003', 'Za polem', after], ['tbl_0.r_0.c_0.p_0', 'Komórka', table],
   ] as const;
   for (const [anchorId, oldText, changedFragment] of targets) {
-    const model = await parseDocxBuffer(bytes);
-    const validation = validateProposeEdit(model, {
-      docId: model.docId, anchorId, oldText, newText: 'Zmieniony tekst', reason: 'Próba testowa',
+    const session = await openLive(bytes);
+    const validation = validateProposeEdit(session.projection, {
+      docId: session.projection.docId, anchorId, oldText, newText: 'Zmieniony tekst', reason: 'Próba testowa',
     });
     if (!validation.ok) assert.fail(`${anchorId}: ${validation.reason}`);
-    await editorAdapter.applyTrackedEdit(model, validation.command);
-    const saved = await JSZip.loadAsync(await serializeModelToDocxBuffer(model, bytes));
+    const proposed = await session.proposeEdit(validation.command);
+    assert.equal(proposed.status, 'applied', `${anchorId}: ${JSON.stringify(proposed)}`);
+    const saved = await JSZip.loadAsync(await session.serialize());
     for (const file of Object.values(saved.files)) {
       if (!file.dir && /\.(xml|rels)$/i.test(file.name)) {
         const input = await file.async('nodebuffer');
@@ -215,14 +230,19 @@ test('F4 nested text boxes never become anchors or break XML when body and table
         assert.equal(result.status, 0, `${anchorId} / ${file.name}: ${result.stderr}`);
       }
     }
-    const xml = await saved.file('word/document.xml')!.async('string');
-    assert.equal(xml.split(box).length, 3);
-    for (const fragment of [before, middle, after, table, '<w:p/>']) {
+    // folio gives every paragraph (also inside a text box) a w14:paraId; apart from that the foreign markup stays as it was.
+    const xml = (await saved.file('word/document.xml')!.async('string')).replace(/ w14:paraId="[0-9A-F]+"/gi, '');
+    for (const text of ['pole nowsze', 'pole starsze']) {
+      assert.equal(xml.split(`<w:txbxContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:txbxContent>`).length, 3, `${anchorId}: ${text}`);
+    }
+    for (const fragment of [before, after, '<w:p/>']) {
       if (fragment !== changedFragment) assert.ok(xml.includes(fragment), anchorId);
     }
-    const snapshot = await editorAdapter.getStructuredSnapshot(model);
+    const snapshot = await session.snapshot('Autor Testowy');
     assert.deepEqual(snapshot.anchors.map((a) => a.anchorId), [...targets.map(([id]) => id), 'p_004']);
-    assert.equal(snapshot.anchors.find((a) => a.anchorId === anchorId)?.visibleText, 'Zmieniony tekst');
+    for (const [id, original] of targets) {
+      assert.equal(snapshot.anchors.find((a) => a.anchorId === id)?.visibleText, id === anchorId ? 'Zmieniony tekst' : original, `${anchorId} / ${id}`);
+    }
   }
 });
 

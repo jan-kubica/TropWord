@@ -1,7 +1,7 @@
 # ADR-001: Wybór silnika OOXML `.docx` (Warstwa 2), łatanie w miejscu i architektura Huba
 
 **Status:** Zaakceptowano (v1.1 — po przeglądzie zespołu i uzgodnieniu z Tropem)  
-**Aktualizacja 2026-12-14 (D16):** własny silnik `OoxmlEditorAdapter` jako silnik sesji został usunięty; jedynym silnikiem jest `folio` (ADR-003). Moduł `src/core/docx-model.ts` (dawniej `ooxml-engine.ts`) został jako biblioteka OOXML współdzielona z folio, eksportem i porównaniem.  
+**Aktualizacja 2026-12-14 (D16):** własny silnik `OoxmlEditorAdapter` jako silnik sesji został usunięty; jedynym silnikiem jest `folio` (ADR-003). Moduł `src/core/docx-model.ts` (dawniej `ooxml-engine.ts`) został jako biblioteka OOXML współdzielona z folio, eksportem i porównaniem. Martwe metody modyfikujące adaptera i interfejs `EditorAdapter` zostały usunięte (2026-12-15); `src/core/editor-adapter.ts` zawiera już tylko `getStructuredSnapshot` (odczyt kotwic i zmian).  
 **Kontekst:** PRD v2.1 — Faza 0: Bramka Decyzyjna Warstwy 2
 
 ## Problem

@@ -11,7 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { SaxesParser } from 'saxes';
-import { editorAdapter } from '../core/editor-adapter';
+import { getStructuredSnapshot } from '../core/editor-adapter';
+import { FolioEngineSession } from '../core/folio-engine-session';
 import { validateProposeEdit } from '../core/anchor-validator';
 import {
   canonicalForeignXml,
@@ -359,7 +360,7 @@ export async function runExtendedForeignFuzz(engine: EngineKind = 'folio') {
         const beforeSidecar = fs.existsSync(sessionPath) ? fs.readFileSync(sessionPath, 'utf8') : null;
         const beforeFiles = new Set(fs.readdirSync(dir));
         const currentModel = hub.getDocument(opened.docId) ?? opened.model;
-        const snapshot = await editorAdapter.getStructuredSnapshot(currentModel);
+        const snapshot = await getStructuredSnapshot(currentModel);
         const nonEmptyAnchors = snapshot.anchors.filter((a) => a.visibleText.trim().length > 3);
         const anchor = nonEmptyAnchors.length ? pick(rng, nonEmptyAnchors) : snapshot.anchors[0];
 
@@ -445,7 +446,7 @@ export async function runExtendedForeignFuzz(engine: EngineKind = 'folio') {
             keys = foreignChangeKeys(currentModel, ids);
             if (engine === 'folio') {
               // R2h: folio also resolves nested w:ins/w:del/w:moveFrom/w:moveTo authored by targetAuthor,
-              // which ooxml's editorAdapter.getStructuredSnapshot does not list separately.
+              // which getStructuredSnapshot does not list separately.
               const docXml = decodeXmlBytes(
                 await (await JSZip.loadAsync(before)).file('word/document.xml')!.async('uint8array'),
                 false,
@@ -577,8 +578,8 @@ export async function runExtendedForeignFuzz(engine: EngineKind = 'folio') {
         if (!outputPath) {
           const blockAnchors = opened.model.blocks.map((b) => (b.kind === 'paragraph' ? b.anchorId : b.tableId));
           const parsed = await parseDocxBuffer(compared, { docId: opened.docId, fileName }, blockAnchors);
-          const live = await editorAdapter.getStructuredSnapshot(opened.model);
-          const reread = await editorAdapter.getStructuredSnapshot(parsed);
+          const live = await getStructuredSnapshot(opened.model);
+          const reread = await getStructuredSnapshot(parsed);
           const livePairs = JSON.stringify(live.anchors.map((a) => [a.anchorId, a.visibleText]));
           const rereadPairs = JSON.stringify(reread.anchors.map((a) => [a.anchorId, a.visibleText]));
           if (livePairs !== rereadPairs) {
@@ -636,6 +637,26 @@ for (const engine of ENGINES) {
   });
 }
 
+const openY1 = (bytes: Uint8Array) => FolioEngineSession.open(bytes, {
+  docId: 'y1', fileName: 'y1.docx', originalPath: '', workingPath: '', sessionPath: '', originalSha256: '',
+  mode: 'review', docRevision: 1, lastCheckpointAt: null,
+});
+
+/**
+ * folio rewrites the part: it adds the w14 namespace and a paragraph id, and joins neighbouring runs of the same format. Neither changes the order or the format of anything; the rest has to come back exactly.
+ */
+function withoutFolioNormalisation(xml: string): string {
+  let out = xml
+    .replace(/ w14:paraId="[0-9A-F]+"/gi, '')
+    .replace(/ xmlns:(?:w14|mc)="[^"]*"/g, '')
+    .replace(/ mc:Ignorable="w14"/g, '')
+    .replace(/ xml:space="preserve"/g, '');
+  const join = /(<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>)[^])*<\/w:rPr>)?)((?:(?!<\/w:r>)[^])*)<\/w:r>\1(?!<w:rPr>)/;
+  for (let next = out.replace(join, '$1$2'); next !== out; next = out.replace(join, '$1$2')) out = next;
+  out = out.replace(/<\/w:t><w:t>/g, '');
+  return out;
+}
+
 test('Y1 fuzz preserves the order and format of inline elements on acceptance and rejection', async () => {
   const opaque = [
     '<w:footnoteReference w:id="2"/>', '<w:endnoteReference w:id="3"/>',
@@ -655,24 +676,28 @@ test('Y1 fuzz preserves the order and format of inline elements on acceptance an
     const zip = new JSZip();
     zip.file('word/document.xml', original);
     const source = await (await withPackageSkeleton(zip)).generateAsync({ type: 'uint8array' });
-    const model = await parseDocxBuffer(source);
-    const edit = validateProposeEdit(model, {
-      docId: model.docId, anchorId: 'p_001', oldText: '10%', newText: '20%', reason: 'Próba fuzz',
+    const session = await openY1(source);
+    const edit = validateProposeEdit(session.projection, {
+      docId: 'y1', anchorId: 'p_001', oldText: '10%', newText: '20%', reason: 'Próba fuzz',
     });
     assert.ok(edit.ok, `seed ${seed}`);
-    assert.equal((await editorAdapter.applyTrackedEdit(model, edit.command)).status, 'applied', `seed ${seed}`);
-    const proposed = await serializeModelToDocxBuffer(model, source);
+    assert.equal((await session.proposeEdit(edit.command)).status, 'applied', `seed ${seed}`);
+    const proposed = await session.serialize();
     for (const action of ['accept', 'reject'] as const) {
-      const reopened = await parseDocxBuffer(proposed);
-      const snapshot = await editorAdapter.getStructuredSnapshot(reopened);
+      const reopened = await openY1(proposed);
+      const snapshot = await reopened.snapshot(lawyer);
       assert.equal(snapshot.trackedChanges.length, 1, `seed ${seed}`);
       const { changeId } = snapshot.trackedChanges[0];
-      const result = action === 'accept' ? await editorAdapter.acceptChange(reopened, changeId)
-        : await editorAdapter.rejectChange(reopened, changeId);
+      const result = action === 'accept' ? await reopened.acceptChange(changeId, lawyer)
+        : await reopened.rejectChange(changeId, lawyer);
       assert.equal(result.status, 'applied', `seed ${seed}`);
-      const saved = await JSZip.loadAsync(await serializeModelToDocxBuffer(reopened, proposed));
+      const saved = await JSZip.loadAsync(await reopened.serialize());
       const actual = await saved.file('word/document.xml')!.async('string');
-      assert.equal(actual, action === 'accept' ? original.replace('10%', '20%') : original, `seed ${seed}, ${action}`);
+      assert.equal(
+        withoutFolioNormalisation(actual),
+        withoutFolioNormalisation(action === 'accept' ? original.replace('10%', '20%') : original),
+        `seed ${seed}, ${action}`,
+      );
     }
   }
 });
