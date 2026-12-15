@@ -228,7 +228,9 @@ function resolveSingleTargetParagraphs(
     for (const place of places) if (place.anchorId === anchor || place.anchorId.startsWith(`${anchor}.`)) out.add(place.anchorId);
   };
   if (toolName === 'propose_comment' && typeof args.replyToCommentId === 'string' && args.replyToCommentId) {
-    const thread = comments.find((candidate) => candidate.id === args.replyToCommentId);
+    const thread = comments.find(
+      (candidate) => candidate.id === args.replyToCommentId || candidate.replies.some((r) => r.id === args.replyToCommentId),
+    );
     if (!thread) return [...out];
     out.delete(String(args.anchorId ?? ''));
     under(thread.anchorId);

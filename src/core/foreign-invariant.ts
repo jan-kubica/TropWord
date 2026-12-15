@@ -40,6 +40,8 @@ interface RangeRevision {
 /** R2e: the operation's own text edit, in the visible text of its anchor (as inspect_document shows it). */
 export interface OperationEdit {
   anchorId: string;
+  /** D18: post-operation anchor of `anchorId` when an earlier insert in the same batch shifted positional numbering. */
+  afterAnchorId?: string;
   start: number;
   end: number;
   /** New length minus old length, in visible characters (tabs and breaks are not part of the visible text). */
@@ -676,16 +678,21 @@ function markerCrossedByEdit(before: readonly ForeignElement[], after: readonly 
   const visible = (element: ForeignElement) =>
     (element.markerPosition?.before ?? []).filter((node) => !node.del && !node.oneChar).reduce((sum, node) => sum + node.length, 0);
   const key = (element: ForeignElement) => `${element.part}\0${canonicalForeignXmlIn(element.outerXml, element.namespaces)}`;
-  const newEnd = edit.end + edit.delta;
-  for (const element of before) {
-    if (element.kind !== 'comment-marker' || element.place !== edit.anchorId || edit.start === edit.end) continue;
-    const was = visible(element);
-    const crossedTo = was === edit.end ? edit.start : was === edit.start ? newEnd : undefined;
-    if (crossedTo === undefined) continue;
-    const now = after.filter((other) => other.kind === 'comment-marker' && other.place === edit.anchorId && key(other) === key(element));
-    if (now.length === 1 && visible(now[0]) === crossedTo && crossedTo !== (was === edit.end ? newEnd : edit.start)) {
-      const name = element.author.trim() ? element.author : 'autor nieznany';
-      return `nie zastosowano: w trybie roboczym silnik folio postawiłby nowy tekst po drugiej stronie granicy komentarza innego autora (${name}) w miejscu ${element.place}, więc komentarz objąłby inny tekst (sprawdzono położenie znaczników komentarza na granicy zmienianego zakresu); w trybie recenzji ta sama zmiana jest zapisywana jako śledzona.`;
+  const ops = edit.batch ?? [edit];
+  for (const op of ops) {
+    if (op.newParagraph || op.substitutions || op.start === op.end) continue;
+    const afterPlace = op.afterAnchorId ?? op.anchorId;
+    const newEnd = op.end + op.delta;
+    for (const element of before) {
+      if (element.kind !== 'comment-marker' || element.place !== op.anchorId) continue;
+      const was = visible(element);
+      const crossedTo = was === op.end ? op.start : was === op.start ? newEnd : undefined;
+      if (crossedTo === undefined) continue;
+      const now = after.filter((other) => other.kind === 'comment-marker' && other.place === afterPlace && key(other) === key(element));
+      if (now.length === 1 && visible(now[0]) === crossedTo && crossedTo !== (was === op.end ? newEnd : op.start)) {
+        const name = element.author.trim() ? element.author : 'autor nieznany';
+        return `nie zastosowano: w trybie roboczym silnik folio postawiłby nowy tekst po drugiej stronie granicy komentarza innego autora (${name}) w miejscu ${element.place}, więc komentarz objąłby inny tekst (sprawdzono położenie znaczników komentarza na granicy zmienianego zakresu); w trybie recenzji ta sama zmiana jest zapisywana jako śledzona.`;
+      }
     }
   }
   return null;
@@ -805,10 +812,14 @@ function sameRanges(
     // R5b-E (E2): the untracked paragraph(s) a draft-mode operation added (after it only).
     const editOps = edit ? (edit.batch ?? [edit]) : [];
     const addedAnchors = side === 'after' && stream.part === 'word/document.xml'
-      ? new Set(editOps.filter((op) => op.newParagraph).map((op) => op.anchorId))
+      ? new Set(editOps.filter((op) => op.newParagraph).map((op) => op.afterAnchorId ?? op.anchorId))
       : undefined;
     const editedAnchors = stream.part === 'word/document.xml'
-      ? new Set(editOps.filter((op) => !op.newParagraph && !op.substitutions && op.anchorId).map((op) => op.anchorId))
+      ? new Set(
+          editOps
+            .filter((op) => !op.newParagraph && !op.substitutions && op.anchorId)
+            .map((op) => (side === 'after' ? (op.afterAnchorId ?? op.anchorId) : op.anchorId)),
+        )
       : undefined;
     // A paragraph mark this operation resolves (a deleted mark accepted, a proposed one rejected) may join its
     // paragraph with the next one in the same container instance:

@@ -16,7 +16,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { LexDocxHubService } from './hub-service';
 import { paraIdsByAnchor } from './editor-sync';
 import type { EngineSession } from '../core/engine-session';
-import type { DocumentSnapshot, ProposeBatchResult } from '../core/types';
+import type { DocumentSnapshot, ProposeBatchResult, ValidatedBatchStep } from '../core/types';
+import { collectForeignElements, describeForeignInvariantViolation, readForeignPackageParts } from '../core/foreign-invariant';
 import { generateSampleDocxBytes } from '../core/sample-contracts';
 import { createServer } from '../../server';
 import { writeHubDescriptor } from './discovery';
@@ -26,7 +27,7 @@ const STDIO_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 async function setupFixtureHub(
   t: TestContext,
-  fixtureName: 'umowa-lo.docx' | 'recenzja-lo.docx' = 'umowa-lo.docx',
+  fixtureName: 'umowa-lo.docx' | 'recenzja-lo.docx' | 'a1-lo.docx' = 'umowa-lo.docx',
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trop-d18-'));
   const filePath = path.join(dir, fixtureName);
@@ -851,4 +852,290 @@ test('D18 MCP stdio end-to-end: propose_batch works over stdio and sets isError 
   const rejBody = JSON.parse((rejResp.content as Array<{ text: string }>)[0]!.text) as ProposeBatchResult;
   assert.equal(rejBody.status, 'rejected');
   assert.equal(rejBody.steps[0]!.status, 'rejected');
+});
+
+test('D18 Major 1: draft-mode batch inserting before edited paragraph with foreign comment applies and matches single calls', async (t) => {
+  const batchEnv = await setupFixtureHub(t, 'recenzja-lo.docx');
+  const singleEnv = await setupFixtureHub(t, 'recenzja-lo.docx');
+
+  await batchEnv.hub.setWorkMode(batchEnv.docId, 'draft');
+  await singleEnv.hub.setWorkMode(singleEnv.docId, 'draft');
+
+  const beforeB = await batchEnv.inspect();
+  const beforeS = await singleEnv.inspect();
+
+  // Verify recenzja-lo.docx has a foreign comment in p_002 (Recenzent Testowy).
+  const foreignComment = beforeB.comments.find((c) => c.anchorId === 'p_002');
+  assert.ok(foreignComment, 'recenzja-lo fixture has foreign comment in p_002');
+  const p1B = beforeB.anchors.find((a) => a.anchorId === 'p_001')!;
+  const p2B = beforeB.anchors.find((a) => a.anchorId === 'p_002')!;
+  const p1S = beforeS.anchors.find((a) => a.anchorId === 'p_001')!;
+  const p2S = beforeS.anchors.find((a) => a.anchorId === 'p_002')!;
+
+  // Pick a plain trailing phrase at the end of p_002 (after the foreign comment range).
+  const tailMatch = /\S+\s+\S+$/.exec(p2B.visibleText.trim());
+  assert.ok(tailMatch, 'p_002 has trailing text');
+  const oldTail = tailMatch[0];
+  const newTail = `${oldTail} (uzupełnienie)`;
+
+  const batchRes = (await batchEnv.hub.executeMcpTool('propose_batch', {
+    docId: batchEnv.docId,
+    steps: [
+      {
+        stepId: 'ins_after_p1',
+        tool: 'propose_insert_paragraph',
+        args: { afterAnchorId: p1B.stableId!, text: 'Wstawiony akapit przed p_002.', reason: 'Wstawka draft.' },
+      },
+      {
+        stepId: 'edit_p2_tail',
+        tool: 'propose_edit',
+        args: { anchorId: p2B.stableId!, oldText: oldTail, occurrence: 1, newText: newTail, reason: 'Edycja końca p_002.' },
+      },
+    ],
+  })) as ProposeBatchResult;
+
+  assert.equal(batchRes.status, 'applied', batchRes.reason);
+  assert.equal(batchRes.docRevision, beforeB.docRevision + 1);
+  assert.equal(batchRes.steps[0]!.anchorId, 'p_002');
+  assert.equal(batchRes.steps[1]!.anchorId, 'p_003');
+  assert.equal(batchRes.steps[1]!.stableId, p2B.stableId);
+
+  // Compare against the exact same two single calls in draft mode.
+  const s1 = (await singleEnv.hub.executeMcpTool('propose_insert_paragraph', {
+    docId: singleEnv.docId,
+    afterAnchorId: p1S.stableId!,
+    text: 'Wstawiony akapit przed p_002.',
+    reason: 'Wstawka draft.',
+  })) as { status: string; reason?: string };
+  assert.equal(s1.status, 'applied', s1.reason);
+  const s2 = (await singleEnv.hub.executeMcpTool('propose_edit', {
+    docId: singleEnv.docId,
+    anchorId: p2S.stableId!,
+    oldText: oldTail,
+    occurrence: 1,
+    newText: newTail,
+    reason: 'Edycja końca p_002.',
+  })) as { status: string; reason?: string };
+  assert.equal(s2.status, 'applied', s2.reason);
+
+  const afterB = await batchEnv.inspect();
+  const afterS = await singleEnv.inspect();
+  assert.deepEqual(
+    afterB.anchors.map((a) => [a.anchorId, a.visibleText]),
+    afterS.anchors.map((a) => [a.anchorId, a.visibleText]),
+  );
+  assert.deepEqual(
+    afterB.comments.map((c) => [c.anchorId, c.author, c.body, c.quote]),
+    afterS.comments.map((c) => [c.anchorId, c.author, c.body, c.quote]),
+  );
+
+  // Also verify markerCrossedByEdit iterates over OperationEdit.batch and respects afterAnchorId.
+  const xmlBefore = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">
+  <w:body>
+    <w:p w14:paraId="10000001"><w:r><w:t>Pierwszy.</w:t></w:r></w:p>
+    <w:p w14:paraId="10000002"><w:r><w:t>abc</w:t></w:r><w:commentRangeStart w:id="1"/><w:r><w:t>def</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p>
+  </w:body>
+</w:document>`;
+  const xmlAfter = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">
+  <w:body>
+    <w:p w14:paraId="10000001"><w:r><w:t>Pierwszy.</w:t></w:r></w:p>
+    <w:p w14:paraId="20000001"><w:r><w:t>Nowy akapit.</w:t></w:r></w:p>
+    <w:p w14:paraId="10000002"><w:commentRangeStart w:id="1"/><w:r><w:t>XY</w:t></w:r><w:r><w:t>def</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p>
+  </w:body>
+</w:document>`;
+  const commentsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:comment w:id="1" w:author="Jan Obcy" w:date="2026-01-01T00:00:00Z"><w:p><w:r><w:t>Uwaga</w:t></w:r></w:p></w:comment>
+</w:comments>`;
+  const makeZip = async (docXml: string) => {
+    const z = new JSZip();
+    z.file('word/document.xml', docXml);
+    z.file('word/comments.xml', commentsXml);
+    return z.generateAsync({ type: 'uint8array' });
+  };
+  const [leftParts, rightParts] = await Promise.all([
+    readForeignPackageParts(await makeZip(xmlBefore)),
+    readForeignPackageParts(await makeZip(xmlAfter)),
+  ]);
+  const own = new Set(['Asystent', 'Prawnik']);
+  const violation = describeForeignInvariantViolation(
+    collectForeignElements(leftParts, own),
+    collectForeignElements(rightParts, own),
+    [],
+    {
+      canonical: true,
+      edit: {
+        anchorId: '',
+        start: 0,
+        end: 0,
+        delta: 0,
+        batch: [
+          { anchorId: 'p_002', afterAnchorId: 'p_002', start: 0, end: 0, delta: 0, newParagraph: true },
+          { anchorId: 'p_002', afterAnchorId: 'p_003', start: 0, end: 3, delta: -1 },
+        ],
+      },
+    },
+  );
+  assert.ok(violation, 'crossed marker inside OperationEdit.batch is refused');
+  assert.match(violation, /po drugiej stronie granicy komentarza innego autora \(Jan Obcy\) w miejscu p_002/);
+});
+
+test('D18 Major 2: whole-paragraph delete of last body paragraph conflicts with insert after previous paragraph (hub conflict + session safety nets)', async (t) => {
+  const { hub, docId, workingPath, inspect } = await setupFixtureHub(t, 'a1-lo.docx');
+  const beforeSnap = await inspect();
+  const beforeBytes = fs.readFileSync(workingPath);
+
+  const bodyParas = beforeSnap.anchors.filter((a) => /^p_\d+$/.test(a.anchorId));
+  assert.ok(bodyParas.length >= 2, 'a1-lo has at least 2 body paragraphs');
+  const prevPara = bodyParas[bodyParas.length - 2]!;
+  const lastPara = bodyParas[bodyParas.length - 1]!;
+
+  // (a) Hub-level conflict detection refuses insert after prevPara + delete all text of lastPara.
+  const refused = (await hub.executeMcpTool('propose_batch', {
+    docId,
+    steps: [
+      {
+        stepId: 'ins_prev',
+        tool: 'propose_insert_paragraph',
+        args: { afterAnchorId: prevPara.anchorId, text: 'Wstawka.', reason: 'Nowy akapit.' },
+      },
+      {
+        stepId: 'del_last',
+        tool: 'propose_edit',
+        args: { anchorId: lastPara.anchorId, oldText: lastPara.visibleText, newText: '', reason: 'Usunięcie ostatniego akapitu.' },
+      },
+    ],
+  })) as ProposeBatchResult;
+
+  assert.equal(refused.status, 'rejected');
+  assert.equal(refused.docRevision, beforeSnap.docRevision);
+  assert.match(refused.reason ?? '', /kroki „ins_prev” i „del_last” dotyczą tego samego akapitu/);
+  assert.equal(refused.steps[0]!.status, 'rejected');
+  assert.equal(refused.steps[1]!.status, 'rejected');
+  assert.equal(fs.readFileSync(workingPath).equals(beforeBytes), true, 'working copy untouched');
+
+  // (b) Engine-level safety net: calling session.proposeBatch directly also refuses before mutating reviewer.
+  const session = (hub as unknown as { sessions: Map<string, EngineSession> }).sessions.get(docId)!;
+  const directSteps: ValidatedBatchStep[] = [
+    {
+      stepId: 'ins_prev',
+      index: 0,
+      tool: 'propose_insert_paragraph',
+      command: {
+        docId,
+        afterAnchorId: prevPara.anchorId,
+        text: 'Wstawka.',
+        style: 'Normal',
+        styleGiven: false,
+        reason: 'Nowy akapit.',
+        legalBasis: [],
+        author: 'Asystent',
+        needsVerification: false,
+        detectedCitations: [],
+        verifications: [],
+      },
+    },
+    {
+      stepId: 'del_last',
+      index: 1,
+      tool: 'propose_edit',
+      command: {
+        docId,
+        anchorId: lastPara.anchorId,
+        oldText: lastPara.visibleText,
+        newText: '',
+        matchStart: 0,
+        matchEnd: lastPara.visibleText.length,
+        reason: 'Usunięcie ostatniego akapitu.',
+        legalBasis: [],
+        author: 'Asystent',
+        needsVerification: false,
+        detectedCitations: [],
+        verifications: [],
+      },
+    },
+  ];
+  const directRefused = await session.proposeBatch(directSteps);
+  assert.equal(directRefused.status, 'rejected');
+  assert.match(directRefused.reason, /kroki „ins_prev” i „del_last” dotyczą tego samego akapitu/);
+  assert.equal(session.projection.docRevision, beforeSnap.docRevision);
+
+  // (c) Safety net: an insert whose created block is missing after commit rolls back and never returns anchorId "".
+  type ReviewerWithApply = {
+    applyDocumentOperations: (...args: unknown[]) => { applied: Array<{ id: string }>; skipped: unknown[] };
+  };
+  const reviewer = (session as unknown as { reviewer: ReviewerWithApply }).reviewer;
+  const origApply = reviewer.applyDocumentOperations.bind(reviewer);
+  reviewer.applyDocumentOperations = () => ({ applied: [{ id: 'step_0' }], skipped: [] });
+  try {
+    const missingBlock = await session.proposeBatch([directSteps[0]!]);
+    assert.equal(missingBlock.status, 'rejected');
+    assert.match(missingBlock.reason, /nie utworzył oczekiwanego nowego akapitu dla kroku „ins_prev”/);
+    assert.equal(session.projection.docRevision, beforeSnap.docRevision);
+  } finally {
+    reviewer.applyDocumentOperations = origApply;
+  }
+
+  const afterSafety = await inspect();
+  assert.equal(afterSafety.docRevision, beforeSnap.docRevision);
+  assert.deepEqual(
+    afterSafety.anchors.map((a) => a.visibleText),
+    beforeSnap.anchors.map((a) => a.visibleText),
+  );
+});
+
+test('D18 Minor: two replies to different comment IDs of the same thread are grouped by thread root and refused', async (t) => {
+  const { hub, docId, workingPath, inspect } = await setupFixtureHub(t, 'umowa-lo.docx');
+  const snap0 = await inspect();
+  const p4 = snap0.anchors.find((a) => a.anchorId === 'p_004')!;
+
+  // Create root thread c_0 and one reply c_1 in that thread.
+  const root = (await hub.executeMcpTool('propose_comment', {
+    docId,
+    anchorId: p4.stableId!,
+    quote: '14 dni',
+    body: 'Wątek główny.',
+    category: 'question',
+  })) as { status: string; commentId: string };
+  assert.equal(root.status, 'applied');
+
+  const firstReply = (await hub.executeMcpTool('propose_comment', {
+    docId,
+    anchorId: '',
+    quote: '',
+    body: 'Pierwsza odpowiedź.',
+    replyToCommentId: root.commentId,
+    category: 'question',
+  })) as { status: string; commentId: string };
+  assert.equal(firstReply.status, 'applied');
+  assert.notEqual(firstReply.commentId, root.commentId);
+
+  const beforeSnap = await inspect();
+  const beforeBytes = fs.readFileSync(workingPath);
+
+  // Batch replying to root.commentId AND to firstReply.commentId (different IDs in the same thread).
+  const res = (await hub.executeMcpTool('propose_batch', {
+    docId,
+    steps: [
+      {
+        stepId: 'r_root',
+        tool: 'propose_comment',
+        args: { anchorId: '', quote: '', body: 'Odpowiedź do korzenia.', replyToCommentId: root.commentId },
+      },
+      {
+        stepId: 'r_child',
+        tool: 'propose_comment',
+        args: { anchorId: '', quote: '', body: 'Odpowiedź do odpowiedzi.', replyToCommentId: firstReply.commentId },
+      },
+    ],
+  })) as ProposeBatchResult;
+
+  assert.equal(res.status, 'rejected');
+  assert.equal(res.docRevision, beforeSnap.docRevision);
+  assert.match(res.reason ?? '', new RegExp(`kroki „r_root” i „r_child” dotyczą tego samego wątku komentarza ${root.commentId}`));
+  assert.equal(res.steps[0]!.status, 'rejected');
+  assert.equal(res.steps[1]!.status, 'rejected');
+  assert.equal(fs.readFileSync(workingPath).equals(beforeBytes), true);
 });

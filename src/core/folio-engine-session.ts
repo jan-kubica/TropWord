@@ -2164,6 +2164,37 @@ export class FolioEngineSession implements EngineSession {
       return { status: 'rejected', reason: preErrors[0]!.reason, stepErrors: preErrors };
     }
 
+    // D18 Major 2(b) safety net: deleting the whole last paragraph also claims the previous paragraph's mark
+    // (`prevLastBlockId`). Refuse before mutating `reviewer` if any insert (or other step) targets that same block.
+    const prevLastOwners = new Map<string, PreparedEdit>();
+    for (const p of prepared) {
+      if (p.kind === 'edit' && p.prevLastBlockId) prevLastOwners.set(p.prevLastBlockId, p);
+    }
+    if (prevLastOwners.size > 0) {
+      const collisionErrors: Array<{ index: number; stepId: string; reason: string }> = [];
+      for (const p of prepared) {
+        const targetBlockId = p.kind === 'comment_reply' ? p.parentBlockId : p.blockId;
+        if (!targetBlockId) continue;
+        const owner = prevLastOwners.get(targetBlockId);
+        if (!owner || owner === p) continue;
+        const anchor = [...this.anchorBlocks].find(([, id]) => id === targetBlockId)?.[0] ?? targetBlockId;
+        const label = findParagraphByAnchor(this.projection.blocks, anchor)?.paragraph.stableId ?? anchor;
+        const ordered = [owner.step, p.step].sort((a, b) => a.index - b.index);
+        const reason = `nie zastosowano: kroki „${ordered[0]!.stepId}” i „${ordered[1]!.stepId}” dotyczą tego samego akapitu ${label} (usunięcie całego ostatniego akapitu obejmuje także znak poprzedniego akapitu); w jednej partii dozwolona jest jedna operacja na akapit — połącz kroki albo rozdziel je na dwa wywołania. Dokument się nie zmienił.`;
+        if (!collisionErrors.some((e) => e.index === owner.step.index)) {
+          collisionErrors.push({ index: owner.step.index, stepId: owner.step.stepId, reason });
+        }
+        if (!collisionErrors.some((e) => e.index === p.step.index)) {
+          collisionErrors.push({ index: p.step.index, stepId: p.step.stepId, reason });
+        }
+      }
+      if (collisionErrors.length > 0) {
+        return { status: 'rejected', reason: collisionErrors[0]!.reason, stepErrors: collisionErrors };
+      }
+    }
+
+    const preBytes = this.current;
+    const preState = this.captureState();
     const author = steps[0]?.command.author ?? ASSISTANT;
     const folioSteps = prepared.filter((p): p is PreparedEdit | PreparedInsert | PreparedCommentNew => p.kind !== 'comment_reply');
     const replySteps = prepared.filter((p): p is PreparedCommentReply => p.kind === 'comment_reply');
@@ -2346,6 +2377,7 @@ export class FolioEngineSession implements EngineSession {
           const oneCharDelta = (command.newText.match(/[\t\n]/g) ?? []).length;
           draftEdits.push({
             anchorId: command.anchorId,
+            afterAnchorId: anchorId,
             start: command.matchStart,
             end: command.matchEnd,
             delta: command.newText.length - oneCharDelta - (command.matchEnd - command.matchStart),
@@ -2376,13 +2408,20 @@ export class FolioEngineSession implements EngineSession {
             ?? blocksNow.find((b) => !blocksBefore.has(b.id) && !claimedNewBlockIds.has(b.id));
           createdBlockId = candidate?.id;
         }
-        if (createdBlockId) {
-          claimedNewBlockIds.add(createdBlockId);
-          for (const c of allChanges) {
-            if (revisionsBefore.has(`chg_${c.id}`)) continue;
-            if (allExplicitRevIds.has(c.id) && !stepRevIds.has(c.id)) continue;
-            if (c.blockId === createdBlockId) stepRevIds.add(c.id);
-          }
+        if (!createdBlockId || !blockToAnchor.has(createdBlockId)) {
+          await this.restoreSnapshot(preBytes, preState);
+          const reason = `nie zastosowano: silnik folio nie utworzył oczekiwanego nowego akapitu dla kroku „${p.step.stepId}” (sprawdzono bloki po zapisie); przywrócono stan sprzed partii. Dokument się nie zmienił.`;
+          return {
+            status: 'rejected',
+            reason,
+            stepErrors: [{ index: p.step.index, stepId: p.step.stepId, reason }],
+          };
+        }
+        claimedNewBlockIds.add(createdBlockId);
+        for (const c of allChanges) {
+          if (revisionsBefore.has(`chg_${c.id}`)) continue;
+          if (allExplicitRevIds.has(c.id) && !stepRevIds.has(c.id)) continue;
+          if (c.blockId === createdBlockId) stepRevIds.add(c.id);
         }
         const added = recordStepChangeMeta(stepRevIds, {
           reason: command.reason,
@@ -2391,11 +2430,11 @@ export class FolioEngineSession implements EngineSession {
           detectedCitations: command.detectedCitations,
           verifications: command.verifications,
         });
-        const anchorId = (createdBlockId ? blockToAnchor.get(createdBlockId) : undefined) ?? '';
-        const stableId = anchorId ? findParagraphByAnchor(this.projection.blocks, anchorId)?.paragraph.stableId : undefined;
+        const anchorId = blockToAnchor.get(createdBlockId)!;
+        const stableId = findParagraphByAnchor(this.projection.blocks, anchorId)?.paragraph.stableId;
         const afterAnchorId = p.afterTable ? command.afterAnchorId : (blockToAnchor.get(p.blockId) ?? command.afterAnchorId);
-        if (this.projection.mode === 'draft' && anchorId) {
-          draftEdits.push({ anchorId, start: 0, end: 0, delta: 0, newParagraph: true });
+        if (this.projection.mode === 'draft') {
+          draftEdits.push({ anchorId, afterAnchorId: anchorId, start: 0, end: 0, delta: 0, newParagraph: true });
         }
         stepResults.push({
           stepId: p.step.stepId,
@@ -2523,21 +2562,8 @@ export class FolioEngineSession implements EngineSession {
         let res: ApplyResult;
         if (step.tool === 'propose_edit') {
           res = await this.proposeEdit({ ...step.command, anchorId: currentAnchor });
-          if (res.status === 'applied' && this.projection.mode === 'draft') {
-            const oneCharDelta = (step.command.newText.match(/[\t\n]/g) ?? []).length;
-            draftEdits.push({
-              anchorId: currentAnchor,
-              start: step.command.matchStart,
-              end: step.command.matchEnd,
-              delta: step.command.newText.length - oneCharDelta - (step.command.matchEnd - step.command.matchStart),
-              oneCharDelta,
-            });
-          }
         } else if (step.tool === 'propose_insert_paragraph') {
           res = await this.proposeInsertParagraph({ ...step.command, afterAnchorId: currentAnchor });
-          if (res.status === 'applied' && this.projection.mode === 'draft' && res.anchorId) {
-            draftEdits.push({ anchorId: res.anchorId, start: 0, end: 0, delta: 0, newParagraph: true });
-          }
         } else {
           res = await this.proposeComment(
             step.command.replyToCommentId ? step.command : { ...step.command, anchorId: currentAnchor },
@@ -2548,7 +2574,12 @@ export class FolioEngineSession implements EngineSession {
           const reason = res.reason ?? 'nie zastosowano: krok partii nie powiódł się; dokument się nie zmienił.';
           return { status: 'rejected', reason, stepErrors: [{ index: step.index, stepId: step.stepId, reason }] };
         }
-        if (step.tool === 'propose_insert_paragraph' && res.anchorId) {
+        if (step.tool === 'propose_insert_paragraph') {
+          if (!res.anchorId) {
+            await this.restoreSnapshot(preBytes, preState);
+            const reason = `nie zastosowano: silnik folio nie utworzył oczekiwanego nowego akapitu dla kroku „${step.stepId}” (sprawdzono bloki po zapisie); przywrócono stan sprzed partii. Dokument się nie zmienił.`;
+            return { status: 'rejected', reason, stepErrors: [{ index: step.index, stepId: step.stepId, reason }] };
+          }
           const createdBlock = this.anchorBlocks.get(res.anchorId);
           if (createdBlock) preBlockIdByIndex.set(step.index, createdBlock);
         }
@@ -2573,6 +2604,32 @@ export class FolioEngineSession implements EngineSession {
       for (const item of results) {
         const b = preBlockIdByIndex.get(item.index);
         if (b && blockToAnchor.has(b)) item.anchorId = blockToAnchor.get(b)!;
+      }
+      if (this.projection.mode === 'draft') {
+        for (let i = 0; i < steps.length; i += 1) {
+          const step = steps[i]!;
+          const item = results[i]!;
+          if (step.tool === 'propose_edit') {
+            const oneCharDelta = (step.command.newText.match(/[\t\n]/g) ?? []).length;
+            draftEdits.push({
+              anchorId: step.command.anchorId,
+              afterAnchorId: item.anchorId,
+              start: step.command.matchStart,
+              end: step.command.matchEnd,
+              delta: step.command.newText.length - oneCharDelta - (step.command.matchEnd - step.command.matchStart),
+              oneCharDelta,
+            });
+          } else if (step.tool === 'propose_insert_paragraph' && item.anchorId) {
+            draftEdits.push({
+              anchorId: item.anchorId,
+              afterAnchorId: item.anchorId,
+              start: 0,
+              end: 0,
+              delta: 0,
+              newParagraph: true,
+            });
+          }
+        }
       }
       this.projection.docRevision = preState.docRevision + 1;
       return {

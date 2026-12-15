@@ -605,7 +605,9 @@ export function validateProposeComment(
   if (bidiInBody) return { ok: false, reason: bidiControlCharacterMessage('body', bidiInBody) };
 
   if (input.replyToCommentId) {
-    const parent = model.comments.find((c) => c.id === input.replyToCommentId);
+    const parent = model.comments.find(
+      (c) => c.id === input.replyToCommentId || c.replies.some((r) => r.id === input.replyToCommentId),
+    );
     if (!parent) {
       return {
         ok: false,

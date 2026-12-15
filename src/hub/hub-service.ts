@@ -27,6 +27,7 @@ import type {
   LegalAuditReport,
   OpenChangesPerSide,
   OpenChangesPolicy,
+  ParagraphBlock,
   PdfMissingFont,
   ProposeBatchResult,
   ProposeBatchStepTool,
@@ -56,6 +57,7 @@ import {
 import {
   findParagraphByAnchor,
   findXmlIllegalCharacter,
+  getNormalizedParagraphText,
   validateInsertParagraph,
   validateLawyerAuthorName,
   validateProposeComment,
@@ -4753,6 +4755,30 @@ export class LexDocxHubService {
     const paraLabel = (anchorId: string) =>
       findParagraphByAnchor(model.blocks, anchorId)?.paragraph.stableId ?? anchorId;
 
+    const resolveCommentThreadRoot = (commentId: string): string => {
+      const thread = model.comments.find(
+        (t) => t.id === commentId || t.replies.some((r) => r.id === commentId),
+      );
+      return thread?.id ?? commentId;
+    };
+
+    // Document-order paragraphs for detecting whole-paragraph deletion of the last body paragraph
+    // (folio deletes the last paragraph by also marking the previous paragraph's mark as deleted).
+    const allDocParas: ParagraphBlock[] = [];
+    for (const block of model.blocks) {
+      if (block.kind === 'paragraph') {
+        allDocParas.push(block);
+      } else if (block.kind === 'table') {
+        for (const row of block.rows) {
+          for (const cell of row.cells) {
+            for (const para of cell.paragraphs) allDocParas.push(para);
+          }
+        }
+      }
+    }
+    const lastDocPara = allDocParas.at(-1);
+    const prevOfLastDocPara = allDocParas.length >= 2 ? allDocParas.at(-2) : undefined;
+
     const referencesPriorInsertId = (rawAnchor: string): boolean => {
       if (!rawAnchor || priorInserts.length === 0) return false;
       for (const ins of priorInserts) {
@@ -4877,10 +4903,29 @@ export class LexDocxHubService {
         }
         m.resolvedAnchor = validation.command.anchorId;
         validatedSteps.push({ stepId: m.stepId, index: m.index, tool: 'propose_edit', command: validation.command });
-        targetsByStep.set(m.index, {
-          stepId: m.stepId,
-          targets: [{ key: `para:${validation.command.anchorId}`, kind: 'paragraph', label: paraLabel(validation.command.anchorId) }],
-        });
+        const editKeys: TargetKey[] = [
+          { key: `para:${validation.command.anchorId}`, kind: 'paragraph', label: paraLabel(validation.command.anchorId) },
+        ];
+        // D18 Major 2(a): deleting all text of the last body paragraph deletes the block by marking the
+        // previous paragraph's mark as deleted, so claim the previous paragraph as a conflict key too.
+        if (
+          validation.command.newText === '' &&
+          validation.command.matchStart === 0 &&
+          /^p_\d+$/.test(validation.command.anchorId) &&
+          lastDocPara &&
+          validation.command.anchorId === lastDocPara.anchorId &&
+          prevOfLastDocPara
+        ) {
+          const lastText = getNormalizedParagraphText(lastDocPara);
+          if (validation.command.matchEnd === lastText.length && lastText.trim().length > 0) {
+            editKeys.push({
+              key: `para:${prevOfLastDocPara.anchorId}`,
+              kind: 'paragraph',
+              label: paraLabel(prevOfLastDocPara.anchorId),
+            });
+          }
+        }
+        targetsByStep.set(m.index, { stepId: m.stepId, targets: editKeys });
       } else if (stepTool === 'propose_insert_paragraph') {
         const input: ProposeInsertParagraphInput = {
           docId,
@@ -4954,10 +4999,11 @@ export class LexDocxHubService {
         validatedSteps.push({ stepId: m.stepId, index: m.index, tool: 'propose_comment', command: validation.command });
         const keys: TargetKey[] = [];
         if (validation.command.replyToCommentId) {
+          const threadRoot = resolveCommentThreadRoot(validation.command.replyToCommentId);
           keys.push({
-            key: `thread:${validation.command.replyToCommentId}`,
+            key: `thread:${threadRoot}`,
             kind: 'comment_thread',
-            label: validation.command.replyToCommentId,
+            label: threadRoot,
           });
         }
         if (validation.command.anchorId) {
