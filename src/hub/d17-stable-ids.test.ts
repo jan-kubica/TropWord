@@ -436,7 +436,7 @@ test('D17: reject + reopen + insert reissues Folio low id (00000001) and hub ref
       assert.equal(ins2.stableId, firstInsertedPid, 'folio reissued 00000001 after reopen');
 
       const revBefore = ins2.docRevision!;
-      // Targeting pid_00000001 MUST be refused as ambiguous/reissued
+      // Targeting pid_00000001 without expectedDocRevision MUST be refused as ambiguous/reissued
       const refused = (await hub2.executeMcpTool('propose_comment', {
         docId: reopened.docId,
         anchorId: firstInsertedPid,
@@ -448,19 +448,39 @@ test('D17: reject + reopen + insert reissues Folio low id (00000001) and hub ref
       assert.doesNotMatch(refused.reason ?? '', /rev\./);
       assert.match(refused.reason ?? '', /pid_00000001/);
       assert.match(refused.reason ?? '', /p_003/);
-      assert.match(refused.reason ?? '', /\(sprawdzono .*\); odczytaj dokument ponownie \(inspect_document\)/);
+      assert.match(refused.reason ?? '', /odczytaj dokument ponownie \(inspect_document\) i podaj expectedDocRevision z tej odpowiedzi\.$/);
 
-      // Nothing changed on refusal
+      // Nothing changed on refusal; inspect_document alone does NOT unlock without expectedDocRevision
       const snap = (await hub2.executeMcpTool('inspect_document', { docId: reopened.docId })) as InspectResult;
       assert.equal(snap.docRevision, revBefore);
 
-      // Positional anchor p_003 with expectedDocRevision still works cleanly
+      const stillRefusedNoRev = (await hub2.executeMcpTool('propose_comment', {
+        docId: reopened.docId,
+        anchorId: firstInsertedPid,
+        quote: 'inny akapit',
+        body: 'Bez expectedDocRevision po inspect.',
+      })) as ProposalResult;
+      assert.equal(stillRefusedNoRev.status, 'rejected');
+
+      // With expectedDocRevision === current docRevision, pid_00000001 is accepted on p_003
+      const okByPidWithRev = (await hub2.executeMcpTool('propose_comment', {
+        docId: reopened.docId,
+        anchorId: firstInsertedPid,
+        quote: 'inny akapit',
+        body: 'Komentarz po inspect z expectedDocRevision.',
+        expectedDocRevision: snap.docRevision,
+      })) as ProposalResult;
+      assert.equal(okByPidWithRev.status, 'applied');
+      assert.equal(okByPidWithRev.anchorId, 'p_003');
+      assert.equal(okByPidWithRev.stableId, firstInsertedPid);
+
+      // Positional anchor p_003 with updated expectedDocRevision also works cleanly
       const okByPositional = (await hub2.executeMcpTool('propose_comment', {
         docId: reopened.docId,
         anchorId: 'p_003',
-        quote: 'inny akapit',
+        quote: 'Zupełnie',
         body: 'Komentarz przez kotwicę pozycyjną.',
-        expectedDocRevision: revBefore,
+        expectedDocRevision: okByPidWithRev.docRevision,
       })) as ProposalResult;
       assert.equal(okByPositional.status, 'applied');
       assert.equal(okByPositional.anchorId, 'p_003');
@@ -715,7 +735,7 @@ test('D17: old sidecars without paragraphIds load cleanly, and R-WC1 external re
   });
 });
 
-test('D17 M1 + F2 regression: resetToOriginal carries ledger forward, refuses reissued pid_00000001, and inspect_document re-validates present ids', async () => {
+test('D17 M1 + expectedDocRevision rule: resetToOriginal refuses without expectedDocRevision even after inspect, applies with expectedDocRevision', async () => {
   await withWorkspace(async (dir) => {
     const body =
       '<w:p w14:paraId="60000001"><w:r><w:t>Akapit pierwszy.</w:t></w:r></w:p>' +
@@ -736,7 +756,7 @@ test('D17 M1 + F2 regression: resetToOriginal carries ledger forward, refuses re
 
       await hub.resetToOriginal(opened.docId);
 
-      // F1/F2: before inspect_document, pid_60000001 (neighbor vanished on reset) is refused as ambiguous
+      // Before inspect_document: refused without expectedDocRevision
       const preInspect = (await hub.executeMcpTool('propose_edit', {
         docId: opened.docId,
         anchorId: 'pid_60000001',
@@ -745,24 +765,50 @@ test('D17 M1 + F2 regression: resetToOriginal carries ledger forward, refuses re
         reason: 'Przed inspect',
       })) as ProposalResult;
       assert.equal(preInspect.status, 'rejected');
-      assert.match(preInspect.reason ?? '', /niejednoznaczny/);
+      assert.match(preInspect.reason ?? '', /odczytaj dokument ponownie \(inspect_document\) i podaj expectedDocRevision z tej odpowiedzi\.$/);
 
-      // F2: inspect_document acknowledges present ids (pid_60000001, pid_60000002), while vanished pid_00000001 stays in removed!
+      // inspect_document is pure read-only: calling it without passing expectedDocRevision STILL refuses!
+      const sidecarPath = path.join(dir, 'reset.asystent.session.json');
+      const sidecarBeforeInspect = fs.readFileSync(sidecarPath, 'utf8');
       const inspected = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
       assert.equal(inspected.anchors.length, 2);
+      assert.equal(fs.readFileSync(sidecarPath, 'utf8'), sidecarBeforeInspect, 'inspect_document must never mutate or persist sidecar');
 
-      // Now pid_60000002 applies cleanly, AND Folio reissues pid_00000001 on p_003
+      const afterInspectNoRev = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_60000001',
+        oldText: 'pierwszy',
+        newText: 'PIERWSZY',
+        reason: 'Po inspect bez expectedDocRevision',
+      })) as ProposalResult;
+      assert.equal(afterInspectNoRev.status, 'rejected');
+      assert.match(afterInspectNoRev.reason ?? '', /niejednoznaczny/);
+
+      // Passing stale expectedDocRevision is refused by revision guard before pid resolution
+      const staleRev = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_60000001',
+        oldText: 'pierwszy',
+        newText: 'PIERWSZY',
+        reason: 'Stara rewizja',
+        expectedDocRevision: inspected.docRevision + 99,
+      })) as ProposalResult;
+      assert.equal(staleRev.status, 'rejected');
+      assert.match(staleRev.reason ?? '', /propozycja dotyczy wersji/);
+
+      // Passing current expectedDocRevision from inspect_document succeeds on pid_60000002 (inserting pid_00000001 on p_003)
       const ins2 = (await hub.executeMcpTool('propose_insert_paragraph', {
         docId: opened.docId,
         afterAnchorId: 'pid_60000002',
         text: 'Zupełnie inna klauzula.',
         reason: 'Wstawienie po resecie',
+        expectedDocRevision: inspected.docRevision,
       })) as ProposalResult;
       assert.equal(ins2.status, 'applied');
       assert.equal(ins2.anchorId, 'p_003');
       assert.equal(ins2.stableId, 'pid_00000001');
 
-      // Stale agent targeting old pid_00000001 (without re-inspecting after ins2) is STILL refused as ambiguous!
+      // Stale agent targeting old pid_00000001 without expectedDocRevision is STILL refused as ambiguous
       const staleComment = (await hub.executeMcpTool('propose_comment', {
         docId: opened.docId,
         anchorId: ins1.stableId!,
@@ -774,17 +820,18 @@ test('D17 M1 + F2 regression: resetToOriginal carries ledger forward, refuses re
       assert.match(staleComment.reason ?? '', /pid_00000001/);
       assert.match(staleComment.reason ?? '', /p_003/);
 
-      // F2: pid_60000001 also works cleanly after the earlier inspect_document
-      const postInspect = (await hub.executeMcpTool('propose_edit', {
+      // With current expectedDocRevision, pid_60000001 applies cleanly on p_001
+      const postInspectWithRev = (await hub.executeMcpTool('propose_edit', {
         docId: opened.docId,
         anchorId: 'pid_60000001',
         oldText: 'pierwszy',
         newText: 'PIERWSZY',
-        reason: 'Po inspect',
+        reason: 'Po inspect z expectedDocRevision',
+        expectedDocRevision: ins2.docRevision,
       })) as ProposalResult;
-      assert.equal(postInspect.status, 'applied');
-      assert.equal(postInspect.anchorId, 'p_001');
-      assert.equal(postInspect.stableId, 'pid_60000001');
+      assert.equal(postInspectWithRev.status, 'applied');
+      assert.equal(postInspectWithRev.anchorId, 'p_001');
+      assert.equal(postInspectWithRev.stableId, 'pid_60000001');
     } finally {
       await hub.close();
     }
@@ -928,13 +975,47 @@ test('D17 F1 regression: Google Docs renumbering across identical clauses ("nie 
       })) as ProposalResult;
       assert.equal(shiftedCell.status, 'rejected');
       assert.match(shiftedCell.reason ?? '', /niejednoznaczny/);
+
+      // Variant 3 (Opus F1 residual probe): A, 4 empty paragraphs, B; insert empty paragraph at top & renumber from 01 ->
+      // pid_00000004 lands on old 3rd empty paragraph (same whole-doc ordinal=2 and empty neighbors, different runIndex 2 -> 1)!
+      const origRunProbe =
+        '<w:p w14:paraId="00000001"><w:r><w:t>A</w:t></w:r></w:p>' +
+        '<w:p w14:paraId="00000002"/>' +
+        '<w:p w14:paraId="00000003"/>' +
+        '<w:p w14:paraId="00000004"/>' +
+        '<w:p w14:paraId="00000005"/>' +
+        '<w:p w14:paraId="00000006"><w:r><w:t>B</w:t></w:r></w:p>';
+      fs.writeFileSync(path.join(dir, 'f1-run-probe.docx'), await makeDocx(origRunProbe));
+      const o3 = await hub.openDocument('f1-run-probe.docx', 'review');
+      await hub.saveWorkingCopy(o3.docId);
+
+      const gdocsRunProbe = await makeDocx(
+        '<w:p w14:paraId="00000001"/>' +
+        '<w:p w14:paraId="00000002"><w:r><w:t>A</w:t></w:r></w:p>' +
+        '<w:p w14:paraId="00000003"/>' +
+        '<w:p w14:paraId="00000004"/>' +
+        '<w:p w14:paraId="00000005"/>' +
+        '<w:p w14:paraId="00000006"/>' +
+        '<w:p w14:paraId="00000007"><w:r><w:t>B</w:t></w:r></w:p>',
+      );
+      fs.writeFileSync(path.join(dir, 'f1-run-probe.asystent.docx'), gdocsRunProbe);
+      await hub.reloadDocument(o3.docId, { confirm: true });
+
+      const shiftedRunEmpty = (await hub.executeMcpTool('propose_insert_paragraph', {
+        docId: o3.docId,
+        afterAnchorId: 'pid_00000004',
+        text: 'Wstawiony po 4.',
+        reason: 'Opus F1 residual probe',
+      })) as ProposalResult;
+      assert.equal(shiftedRunEmpty.status, 'rejected', 'pid_00000004 must be caught via runIndex mismatch');
+      assert.match(shiftedRunEmpty.reason ?? '', /niejednoznaczny/);
     } finally {
       await hub.close();
     }
   });
 });
 
-test('D17 m3 + F2 regression: reopen with missing ledger (downgrade round-trip) refuses changed ids until inspect_document, then applies and persists', async () => {
+test('D17 m3 + expectedDocRevision rule: reopen with missing ledger refuses changed ids even after inspect, applies with expectedDocRevision', async () => {
   await withWorkspace(async (dir) => {
     const origBody =
       '<w:p w14:paraId="62000000"><w:r><w:t>Wprowadzenie niezmienione.</w:t></w:r></w:p>' +
@@ -967,18 +1048,19 @@ test('D17 m3 + F2 regression: reopen with missing ledger (downgrade round-trip) 
     try {
       const reopened = await hub2.openDocument('downgrade.docx', 'review');
 
-      // Deleted paragraph from X.docx -> refused as removed
+      // Deleted paragraph from X.docx -> refused as removed even with expectedDocRevision
       const removedRes = (await hub2.executeMcpTool('propose_edit', {
         docId: reopened.docId,
         anchorId: 'pid_62000003',
         oldText: 'usunięta',
         newText: 'nowa',
         reason: 'Test',
+        expectedDocRevision: reopened.docRevision,
       })) as ProposalResult;
       assert.equal(removedRes.status, 'rejected');
       assert.match(removedRes.reason ?? '', /został usunięty/);
 
-      // Rewritten paragraph -> refused as ambiguous before inspect_document
+      // Rewritten paragraph -> refused as ambiguous without expectedDocRevision
       const changedRes = (await hub2.executeMcpTool('propose_comment', {
         docId: reopened.docId,
         anchorId: 'pid_62000002',
@@ -988,7 +1070,7 @@ test('D17 m3 + F2 regression: reopen with missing ledger (downgrade round-trip) 
       assert.equal(changedRes.status, 'rejected');
       assert.match(changedRes.reason ?? '', /niejednoznaczny/);
 
-      // Distant unchanged paragraph (own text & neighbors unchanged) -> works immediately
+      // Distant unchanged paragraph (own text & neighbors unchanged) -> works immediately without expectedDocRevision
       const okUnchanged = (await hub2.executeMcpTool('propose_edit', {
         docId: reopened.docId,
         anchorId: 'pid_62000000',
@@ -999,32 +1081,28 @@ test('D17 m3 + F2 regression: reopen with missing ledger (downgrade round-trip) 
       assert.equal(okUnchanged.status, 'applied');
       assert.equal(okUnchanged.stableId, 'pid_62000000');
 
-      // F2: filtered inspect_document matching only pid_62000001 leaves pid_62000002 still refused!
-      await hub2.executeMcpTool('inspect_document', { docId: reopened.docId, sectionFilter: 'pid_62000001' });
+      // inspect_document does NOT unlock pid_62000002 without expectedDocRevision
+      const inspected = (await hub2.executeMcpTool('inspect_document', { docId: reopened.docId })) as InspectResult;
       const stillRefused = (await hub2.executeMcpTool('propose_comment', {
         docId: reopened.docId,
         anchorId: 'pid_62000002',
         quote: 'treść',
-        body: 'Przed pełnym inspect',
+        body: 'Po inspect bez expectedDocRevision',
       })) as ProposalResult;
       assert.equal(stillRefused.status, 'rejected');
+      assert.match(stillRefused.reason ?? '', /podaj expectedDocRevision z tej odpowiedzi/);
 
-      // F2: full inspect_document acknowledges pid_62000002 (drops from removed, persists to sidecar)
-      await hub2.executeMcpTool('inspect_document', { docId: reopened.docId });
-      const persistedAfterInspect = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as PersistedSessionSidecar;
-      assert.equal(persistedAfterInspect.paragraphIds?.removed['pid_62000002'], undefined, 'acknowledged pid dropped from persisted removed');
-      assert.ok(persistedAfterInspect.paragraphIds?.removed['pid_62000003'], 'vanished pid stays in persisted removed');
-
-      // Now pid_62000002 applies cleanly to the right paragraph!
-      const okAfterInspect = (await hub2.executeMcpTool('propose_comment', {
+      // Passing expectedDocRevision === current docRevision applies cleanly to p_003!
+      const okWithRev = (await hub2.executeMcpTool('propose_comment', {
         docId: reopened.docId,
         anchorId: 'pid_62000002',
         quote: 'downgrade',
-        body: 'Komentarz po inspect_document.',
+        body: 'Komentarz po inspect z expectedDocRevision.',
+        expectedDocRevision: inspected.docRevision,
       })) as ProposalResult;
-      assert.equal(okAfterInspect.status, 'applied');
-      assert.equal(okAfterInspect.anchorId, 'p_003');
-      assert.equal(okAfterInspect.stableId, 'pid_62000002');
+      assert.equal(okWithRev.status, 'applied');
+      assert.equal(okWithRev.anchorId, 'p_003');
+      assert.equal(okWithRev.stableId, 'pid_62000002');
     } finally {
       await hub2.close();
     }

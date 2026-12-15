@@ -123,9 +123,10 @@ export function hashParagraphText(text: string): string {
 
 /**
  * F1: computes a 12-hex context fingerprint per `stableId` in a single document snapshot:
- * `sha256(container | textHash | sameTextOrdinal | prevContainer:prevTextHash | nextContainer:nextTextHash).slice(0, 12)`.
- * Catches external renumbering even when an id shifts onto another paragraph with identical text
- * (duplicate clauses like `"nie dotyczy"`, runs of empty paragraphs, or repeated `"—"` table cells).
+ * `sha256(container | textHash | sameTextOrdinal | runIndex | prevContainer:prevTextHash | nextContainer:nextTextHash).slice(0, 12)`.
+ * Includes both the whole-document ordinal among same-text paragraphs (`sameTextOrdinal`) and the
+ * 0-based index within the paragraph's run of consecutive identical paragraphs (`runIndex`), so
+ * external renumbering shifts are caught even inside runs of empty paragraphs or repeated clauses.
  */
 export function computeContextFingerprints(
   entries: readonly ParagraphLedgerEntry[],
@@ -133,18 +134,24 @@ export function computeContextFingerprints(
   const textHashes = entries.map((entry) => hashParagraphText(entry.text));
   const sameTextOrdinals = new Map<string, number>();
   const out = new Map<string, string>();
+  let prevRunIdx = 0;
 
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
     const textHash = textHashes[i]!;
     const ord = sameTextOrdinals.get(textHash) ?? 0;
     sameTextOrdinals.set(textHash, ord + 1);
+    const runIdx =
+      i > 0 && entries[i - 1]!.container === entry.container && textHashes[i - 1] === textHash
+        ? prevRunIdx + 1
+        : 0;
+    prevRunIdx = runIdx;
     if (out.has(entry.stableId)) continue;
     const prev = i > 0 ? `${entries[i - 1]!.container}:${textHashes[i - 1]!}` : '^';
     const next = i + 1 < entries.length ? `${entries[i + 1]!.container}:${textHashes[i + 1]!}` : '$';
     const fingerprint = crypto
       .createHash('sha256')
-      .update(`${entry.container}|${textHash}|${ord}|${prev}|${next}`, 'utf8')
+      .update(`${entry.container}|${textHash}|${ord}|${runIdx}|${prev}|${next}`, 'utf8')
       .digest('hex')
       .slice(0, 12);
     out.set(entry.stableId, fingerprint);
@@ -436,61 +443,6 @@ export function carryForwardLedgerOnEpochBump(params: {
 }
 
 /**
- * F2: once `inspect_document` returns a paragraph carrying a `stableId` that was previously in
- * `removed` (and that `stableId` is unique in the current document), drop it from `removed` and
- * record its current context fingerprint in `issued` so the agent is not trapped in a permanent
- * dead end after `resetToOriginal`, external reload, or pre-D17 sidecar reopen.
- * Vanished ids (not returned by `inspect_document`) stay in `removed`.
- */
-export function acknowledgeInspectedStableIds(
-  ledger: ParagraphIdLedger,
-  allCurrentEntries: readonly ParagraphLedgerEntry[],
-  returnedStableIds: readonly string[],
-  cap = PARAGRAPH_ID_LEDGER_CAP,
-): { ledger: ParagraphIdLedger; changed: boolean } {
-  if (returnedStableIds.length === 0) return { ledger, changed: false };
-  const candidates = new Set<string>();
-  for (const pid of returnedStableIds) {
-    if (pid && Object.prototype.hasOwnProperty.call(ledger.removed, pid)) {
-      candidates.add(pid);
-    }
-  }
-  if (candidates.size === 0) return { ledger, changed: false };
-
-  const counts = new Map<string, number>();
-  for (const entry of allCurrentEntries) {
-    counts.set(entry.stableId, (counts.get(entry.stableId) ?? 0) + 1);
-  }
-  const currentFingerprints = computeContextFingerprints(allCurrentEntries);
-  const activePids = new Set(currentFingerprints.keys());
-
-  const removed: Record<string, RemovedParagraphIdEntry> = { ...ledger.removed };
-  const issued: Record<string, string> = { ...ledger.issued };
-  let changed = false;
-
-  for (const pid of candidates) {
-    if (counts.get(pid) !== 1) continue;
-    const fp = currentFingerprints.get(pid);
-    if (!fp) continue;
-    delete removed[pid];
-    delete issued[pid];
-    issued[pid] = fp;
-    changed = true;
-  }
-
-  if (!changed) return { ledger, changed: false };
-  return {
-    changed: true,
-    ledger: {
-      epoch: ledger.epoch,
-      ...(ledger.rev !== undefined ? { rev: ledger.rev } : {}),
-      issued: capIssued(issued, activePids, cap),
-      removed: capRemoved(removed, activePids, cap),
-    },
-  };
-}
-
-/**
  * Folio / Word paragraph-mark join rule: when paragraph `P1` is joined with the next paragraph `P2`
  * in the same container, `P2` survives (keeping its `w14:paraId`) and `P1`'s content is prepended
  * to `P2`. Returns `true` when `survivorAfter` clearly absorbed `vanished`'s non-empty text ahead
@@ -627,6 +579,10 @@ export type StableIdResolution =
 /**
  * Resolves a validated `pid_<8 hex>` stable id against the current document paragraphs and ledger.
  * Caller handles story-part lookup via `storyMatch` when the id is not in the body/tables.
+ *
+ * Rule for ids present in both the document (uniquely) and `ledger.removed` (e.g. after reset,
+ * external reload, pre-D17 sidecar reopen, or in-epoch reissue): accepted ONLY when the caller
+ * passed `expectedDocRevision` equal to the current `docRevision` (proving it read the current state).
  */
 export function resolveStableId(params: {
   stableId: string;
@@ -634,9 +590,11 @@ export function resolveStableId(params: {
   ledger: ParagraphIdLedger;
   docRevision: number;
   tool: 'propose_edit' | 'propose_insert_paragraph' | 'propose_comment';
+  /** True when the tool call supplied `expectedDocRevision === docRevision`. */
+  expectedDocRevisionMatches?: boolean;
   storyMatch?: StoryAnchor | null;
 }): StableIdResolution {
-  const { stableId, entries, ledger, docRevision, tool, storyMatch } = params;
+  const { stableId, entries, ledger, docRevision, tool, expectedDocRevisionMatches, storyMatch } = params;
   const matches = entries.filter((entry) => entry.stableId === stableId);
 
   if (matches.length > 1) {
@@ -652,11 +610,11 @@ export function resolveStableId(params: {
 
   if (matches.length === 1) {
     const current = matches[0]!;
-    if (removedEntry) {
+    if (removedEntry && !expectedDocRevisionMatches) {
       return {
         ok: false,
         code: 'ambiguous',
-        reason: `nie zastosowano: identyfikator ${stableId} jest niejednoznaczny — został wcześniej usunięty lub zmieniony poza sesją w wersji ${removedEntry.rev}, a obecnie wskazuje na akapit (${current.anchorId}) (sprawdzono dziennik usuniętych identyfikatorów sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document), aby potwierdzić aktualny identyfikator albo użyj kotwicy pozycyjnej ${current.anchorId} z parametrem expectedDocRevision.`,
+        reason: `nie zastosowano: identyfikator ${stableId} jest niejednoznaczny — został wcześniej usunięty lub zmieniony poza sesją w wersji ${removedEntry.rev}, a obecnie wskazuje na akapit (${current.anchorId}) (sprawdzono dziennik usuniętych identyfikatorów sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document) i podaj expectedDocRevision z tej odpowiedzi.`,
       };
     }
     return { ok: true, anchorId: current.anchorId, stableId };

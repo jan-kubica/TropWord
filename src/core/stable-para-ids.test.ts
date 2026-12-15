@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import {
   PARAGRAPH_ID_LEDGER_CAP,
-  acknowledgeInspectedStableIds,
   advanceParagraphIdLedger,
   carryForwardLedgerOnEpochBump,
   computeContextFingerprints,
@@ -198,12 +197,36 @@ test('D17 carryForwardLedgerOnEpochBump preserves removed, marks missing and con
 
   const unchangedRes = resolveStableId({ stableId: 'pid_10000001', entries: afterReload, ledger: carried, docRevision: 1, tool: 'propose_edit' });
   assert.equal(unchangedRes.ok, true);
+  // Without expectedDocRevisionMatches: refused with explicit expectedDocRevision instruction
   const changedRes = resolveStableId({ stableId: 'pid_10000003', entries: afterReload, ledger: carried, docRevision: 1, tool: 'propose_edit' });
   assert.equal(changedRes.ok, false);
   if (!changedRes.ok) {
     assert.equal(changedRes.code, 'ambiguous');
+    assert.match(changedRes.reason, /odczytaj dokument ponownie \(inspect_document\) i podaj expectedDocRevision z tej odpowiedzi\.$/);
     assert.doesNotMatch(changedRes.reason, /rev\./);
   }
+  // With expectedDocRevisionMatches: true on uniquely present id -> accepted
+  const confirmedRes = resolveStableId({
+    stableId: 'pid_10000003',
+    entries: afterReload,
+    ledger: carried,
+    docRevision: 1,
+    tool: 'propose_edit',
+    expectedDocRevisionMatches: true,
+  });
+  assert.deepEqual(confirmedRes, { ok: true, anchorId: 'p_003', stableId: 'pid_10000003' });
+  // Vanished id is STILL refused even when expectedDocRevisionMatches is true
+  const vanishedEvenWithRev = resolveStableId({
+    stableId: 'pid_00000001',
+    entries: afterReload,
+    ledger: carried,
+    docRevision: 1,
+    tool: 'propose_edit',
+    expectedDocRevisionMatches: true,
+  });
+  assert.equal(vanishedEvenWithRev.ok, false);
+  if (!vanishedEvenWithRev.ok) assert.equal(vanishedEvenWithRev.code, 'removed');
+
   const notFoundRes = resolveStableId({ stableId: 'pid_77777777', entries: afterReload, ledger: carried, docRevision: 1, tool: 'propose_edit' });
   assert.equal(notFoundRes.ok, false);
   if (!notFoundRes.ok) {
@@ -211,14 +234,6 @@ test('D17 carryForwardLedgerOnEpochBump preserves removed, marks missing and con
     assert.match(notFoundRes.reason, /w aktualnej wersji 1 dokumentu/);
     assert.doesNotMatch(notFoundRes.reason, /wszystkie|rev\./);
   }
-
-  // F2: acknowledgeInspectedStableIds drops returned present ids from removed while keeping vanished ones
-  const ack = acknowledgeInspectedStableIds(carried, afterReload, ['pid_10000003']);
-  assert.equal(ack.changed, true);
-  assert.equal(ack.ledger.removed['pid_10000003'], undefined);
-  assert.ok(ack.ledger.removed['pid_10000002'], 'unreturned id stays in removed');
-  assert.ok(ack.ledger.removed['pid_00000001'], 'vanished id stays in removed');
-  assert.equal(ack.ledger.issued['pid_10000003'], computeContextFingerprints(afterReload).get('pid_10000003'));
 });
 
 test('D17 sanitizeParagraphIdLedger tolerates missing, legacy array-issued, or malformed sidecar data', () => {
