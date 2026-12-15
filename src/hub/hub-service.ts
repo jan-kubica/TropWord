@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { assertSafeDocxZipSize, assertWellFormedDocxXml } from './docx-validation';
+import { equalBytes } from '../core/bytes';
 import { isChangeActionAvailable, isCleanExportBlockedByChange } from '../core/types';
 import type {
   ApplyResult,
@@ -1459,9 +1460,13 @@ export class LexDocxHubService {
 
     this.assertNoExternalChange(docId, model.originalPath, safeWorking);
     const bytes = await session.serialize();
-    const violation = await this.foreignViolation(session.lastGoodBytes, bytes, resolved, false, false, this.ownAuthors(docId), edit);
-    if (violation) {
-      throw new ForeignInvariantError(violation);
+    // Provable self-compare: identical bytes with no resolved keys and no draft edit cannot violate foreign invariants.
+    const selfCompare = equalBytes(session.lastGoodBytes, bytes);
+    if (!(selfCompare && resolved.length === 0 && !edit)) {
+      const violation = await this.foreignViolation(session.lastGoodBytes, bytes, resolved, false, false, this.ownAuthors(docId), edit);
+      if (violation) {
+        throw new ForeignInvariantError(violation);
+      }
     }
 
     // Atomic verified write: tmp -> fsync -> read-back verify -> rename

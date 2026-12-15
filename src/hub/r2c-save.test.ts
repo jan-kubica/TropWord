@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import JSZip from 'jszip';
+import { assertWellFormedDocxXml } from './docx-validation';
 import { call, ENGINES, inspect, openCase } from '../../tests/acceptance/helpers';
 
 const edit = { anchorId: 'p_003', oldText: 'Wykonawca', occurrence: 1, newText: 'Zleceniobiorca', reason: 'Test.' };
@@ -62,4 +63,43 @@ test('R2c folio (finding 7): a comment resolution that throws leaves the engine 
   assert.equal(live.projection.comments.find((comment) => comment.id === thread.id)?.resolved, undefined);
   const next = await call(c, 'propose_edit', { anchorId: 'p_003', oldText: 'Wykonawca', occurrence: 1, newText: 'Zleceniobiorca', reason: 'Test.' });
   assert.equal(next.status, 'applied', next.reason);
+});
+
+test('perf-1 writeVerifiedCopy guard: still refuses when serialized bytes alter a foreign change or break XML', async (t) => {
+  const c = await openCase('folio', 'recenzja-lo');
+  t.after(c.cleanup);
+  await c.hub.saveWorkingCopy(c.docId);
+
+  // Tamper serialized bytes so a foreign tracked change is removed -> writeVerifiedCopy must NOT short-cut and MUST refuse.
+  const session = (c.hub as unknown as { sessions: Map<string, { serialize(): Promise<Uint8Array>; lastGoodBytes: Uint8Array }> }).sessions.get(c.docId)!;
+  const origSerialize = session.serialize.bind(session);
+  const zip = await JSZip.loadAsync(session.lastGoodBytes);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const stripped = xml.replace(/<w:ins\b[^>]*>[\s\S]*?<\/w:ins>/, '');
+  assert.notEqual(stripped, xml, 'recenzja-lo has a foreign insertion to tamper with');
+  zip.file('word/document.xml', stripped);
+  const tampered = await zip.generateAsync({ type: 'uint8array' });
+  session.serialize = async () => tampered;
+  await assert.rejects(
+    () => c.hub.saveWorkingCopy(c.docId),
+    /nie zastosowano|zmian/i,
+    'writeVerifiedCopy must still run foreignViolation and refuse when serialized bytes differ from lastGoodBytes',
+  );
+  session.serialize = origSerialize;
+
+  // assertWellFormedDocxXml must still refuse malformed XML even when buffer === baseline,
+  // and must still catch newly introduced paragraph-container violations against a different baseline.
+  const badZip = await JSZip.loadAsync(c.original);
+  badZip.file('word/document.xml', '<w:document><w:body><w:p><w:r><w:t>unclosed');
+  const badBytes = await badZip.generateAsync({ type: 'uint8array' });
+  await assert.rejects(() => assertWellFormedDocxXml(badBytes, badBytes), /niepoprawny składniowo XML/);
+
+  const emptyCellZip = await JSZip.loadAsync(c.original);
+  const origDoc = await emptyCellZip.file('word/document.xml')!.async('string');
+  emptyCellZip.file('word/document.xml', origDoc.replace('<w:body>', '<w:body><w:tbl><w:tr><w:tc></w:tc></w:tr></w:tbl>'));
+  const emptyCellBytes = await emptyCellZip.generateAsync({ type: 'uint8array' });
+  // Self-baseline succeeds (caches package as syntactically well-formed)
+  await assertWellFormedDocxXml(emptyCellBytes, emptyCellBytes);
+  // Different baseline still catches the newly introduced empty table cell
+  await assert.rejects(() => assertWellFormedDocxXml(emptyCellBytes, c.original), /word\/document\.xml/);
 });

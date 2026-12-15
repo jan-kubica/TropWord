@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import JSZip from 'jszip';
 import { SaxesParser } from 'saxes';
 import { paragraphContainerViolations } from '../core/ooxml-structure';
+import { equalBytes } from '../core/bytes';
 import { decodeXmlBytes } from '../core/xml-text';
 
 const MAX_ZIP_ENTRIES = 2000;
@@ -86,7 +87,23 @@ function rememberWellFormed(key: string): void {
   if (wellFormedParts.size > WELL_FORMED_CACHE_LIMIT) wellFormedParts.delete(wellFormedParts.values().next().value!);
 }
 
+/**
+ * Full-package hashes whose XML/rels parts have all passed well-formedness parsing. When a caller re-checks the exact
+ * same bytes against themselves (`equalBytes(buffer, baseline)`), no part changed (so no paragraph-container violation
+ * can be newly introduced) and syntax was already verified.
+ */
+const WELL_FORMED_PACKAGES_LIMIT = 64;
+const wellFormedPackages = new Set<string>();
+function rememberWellFormedPackage(key: string): void {
+  wellFormedPackages.add(key);
+  if (wellFormedPackages.size > WELL_FORMED_PACKAGES_LIMIT) wellFormedPackages.delete(wellFormedPackages.values().next().value!);
+}
+
 export async function assertWellFormedDocxXml(buffer: Uint8Array, baseline?: Uint8Array): Promise<void> {
+  const pkgHash = crypto.createHash('sha256').update(buffer).digest('base64');
+  if (baseline !== undefined && equalBytes(buffer, baseline) && wellFormedPackages.has(pkgHash)) {
+    return;
+  }
   const zip = await JSZip.loadAsync(buffer);
   const base = baseline ? await JSZip.loadAsync(baseline).catch(() => undefined) : undefined;
   for (const entry of Object.values(zip.files)) {
@@ -121,4 +138,5 @@ export async function assertWellFormedDocxXml(buffer: Uint8Array, baseline?: Uin
     });
     if (introduced.length) throw new Error(`Część ${entry.name}: ${introduced[0]}`);
   }
+  rememberWellFormedPackage(pkgHash);
 }
