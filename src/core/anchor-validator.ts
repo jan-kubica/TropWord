@@ -658,11 +658,22 @@ export function validateProposeComment(
       reason: 'nie zastosowano: cytat komentarza obejmuje tekst ukryty (w:vanish/w:webHidden); wskaż cytat z widocznego tekstu akapitu.',
     };
   }
+  // Break-it 1.3: a quote that stands in the paragraph more than once is refused like an ambiguous oldText of propose_edit; the
+  // comment would otherwise be anchored to the first occurrence without a word. The agent gives a longer quote (one that stands once).
+  const visibleHits = quoteHits.filter((at) => !rangeOverlapsHiddenSegment(found.paragraph, at, at + input.quote.length));
+  if (visibleHits.length > 1) {
+    return {
+      ok: false,
+      reason: `nie zastosowano: niejednoznaczne dopasowanie cytatu (znaleziono ${polishCount(visibleHits.length, 'wystąpienie', 'wystąpienia', 'wystąpień')} w kotwicy ${input.anchorId}) — podaj dłuższy cytat (quote), który występuje w akapicie tylko raz`,
+    };
+  }
 
   const legalBasis = Array.isArray(input.legalBasis)
     ? input.legalBasis.map((s) => s.trim()).filter(Boolean)
     : [];
   for (const basis of legalBasis) {
+    const illegalInBasis = findXmlIllegalCharacter(basis);
+    if (illegalInBasis) return { ok: false, reason: xmlIllegalCharacterMessage('legalBasis', illegalInBasis) };
     const bidiInBasis = findBidiControlCharacter(basis);
     if (bidiInBasis) return { ok: false, reason: bidiControlCharacterMessage('legalBasis', bidiInBasis) };
   }

@@ -34,7 +34,7 @@ for (const engine of ENGINES) {
     const c = await openCase(engine, 'komentarz-poi', LAWYER, bytes);
     t.after(c.cleanup);
     const bodies = ['Pierwsza uwaga.', 'Druga uwaga.', 'Trzecia uwaga.'];
-    for (const [index, quote] of ['this', 'is', 'paragraph'].entries()) {
+    for (const [index, quote] of ['this', ' is ', 'paragraph'].entries()) {
       const answer = await c.hub.applyLawyerProposal('propose_comment', { docId: c.docId, anchorId: 'p_001', quote, body: bodies[index], category: 'risk' }) as { status: string; reason?: string };
       assert.equal(answer.status, 'applied', `comment ${index + 1}: ${answer.reason}`);
       await c.hub.saveWorkingCopy(c.docId);
