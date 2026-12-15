@@ -208,10 +208,13 @@ export function isRejectedResult(result: unknown): boolean {
 
 export function formatMcpToolResult(result: unknown) {
   const isError = isRejectedResult(result);
-  const structuredContent =
-    !isError && result !== null && typeof result === 'object' && !Array.isArray(result)
+  // Every tool declares an object outputSchema, so a non-error result must carry an object structuredContent; a
+  // non-object hub result (array, primitive, null) is wrapped as { result } instead of failing (D19b review).
+  const structuredContent = isError
+    ? undefined
+    : result !== null && typeof result === 'object' && !Array.isArray(result)
       ? (result as Record<string, unknown>)
-      : undefined;
+      : { result };
   return {
     content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
     ...(structuredContent !== undefined ? { structuredContent } : {}),

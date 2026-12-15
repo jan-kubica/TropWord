@@ -110,154 +110,13 @@ const batchStepSchema = z.discriminatedUnion('tool', [
   }),
 ]);
 
-// Permissive object-rooted output schemas (JSON Schema 2020-12 `type: "object"` + `additionalProperties: {}`):
-// keeps 2025-era structuredContent unwrapped while allowing additive fields from future hub versions.
-const openDocumentOutputSchema = z.looseObject({
-  docId: z.string(),
-  fileName: z.string(),
-  docRevision: z.number().int(),
-  mode: z.enum(['review', 'draft']),
-  restoredFromCheckpoint: z.boolean().optional(),
-  anchorCount: z.number().int().optional(),
-  trackedChangesCount: z.number().int().optional(),
-  commentsCount: z.number().int().optional(),
-  modeNotice: z.string().optional(),
-  namespaceWarning: z.string().optional(),
-  externalWorkingCopyWarning: z.string().optional(),
-  externalChange: z.string().optional(),
-  externalChangeFile: z.string().optional(),
-  confirmedAuthorAliases: z.array(z.string()).optional(),
-});
+// One permissive output schema for every tool: an object root (so 2025-era clients get structuredContent unwrapped)
+// with no required fields and no enums. The SDK validates every non-error result against the outputSchema and turns
+// a mismatch into an error, even after the hub has applied the change; the hub is a separate, long-running process
+// that may be newer or older than this server, so any field or value it adds must never make a result fail here
+// (D19b review). Field-level documentation stays in the tool descriptions.
+const permissiveOutputSchema = z.looseObject({});
 
-const snapshotAnchorOutputSchema = z.looseObject({
-  anchorId: z.string(),
-  stableId: z.string().optional(),
-  kind: z.enum(['paragraph', 'table_cell']),
-  style: z.string(),
-  locationLabel: z.string(),
-  visibleText: z.string(),
-  hasTrackedChanges: z.boolean(),
-});
-
-const inspectDocumentOutputSchema = z.looseObject({
-  docId: z.string(),
-  fileName: z.string().optional(),
-  docRevision: z.number().int(),
-  mode: z.enum(['review', 'draft']).optional(),
-  anchors: z.array(snapshotAnchorOutputSchema),
-  clientExportBlockers: z.array(z.string()).optional(),
-  cleanExportBlockers: z.array(z.string()).optional(),
-  assistantComments: z.number().int().optional(),
-  trackedChanges: z.array(z.looseObject({
-    changeId: z.string(),
-    anchorId: z.string(),
-    kind: z.string(),
-    author: z.string(),
-  })).optional(),
-  comments: z.array(z.looseObject({
-    id: z.string(),
-    anchorId: z.string(),
-    author: z.string(),
-    body: z.string(),
-  })).optional(),
-  storyAnchors: z.array(z.looseObject({
-    anchorId: z.string(),
-    partName: z.string(),
-    kind: z.string(),
-    locationLabel: z.string(),
-    visibleText: z.string(),
-  })).optional(),
-});
-
-const applyResultOutputSchema = z.looseObject({
-  status: z.enum(['applied', 'rejected']),
-  reason: z.string().optional(),
-  changeId: z.string().optional(),
-  relatedChangeIds: z.array(z.string()).optional(),
-  commentId: z.string().optional(),
-  anchorId: z.string().optional(),
-  stableId: z.string().optional(),
-  docRevision: z.number().int().optional(),
-  needsVerification: z.boolean().optional(),
-  detectedCitations: z.array(z.string()).optional(),
-  verifications: z.array(z.looseObject({})).optional(),
-  verificationDisplay: z.array(z.string()).optional(),
-});
-
-const batchStepOutputSchema = z.looseObject({
-  stepId: z.string(),
-  index: z.number().int(),
-  tool: z.string(),
-  status: z.enum(['applied', 'rejected', 'not_applied']),
-  changeId: z.string().optional(),
-  relatedChangeIds: z.array(z.string()).optional(),
-  commentId: z.string().optional(),
-  anchorId: z.string().optional(),
-  stableId: z.string().optional(),
-  needsVerification: z.boolean().optional(),
-  detectedCitations: z.array(z.string()).optional(),
-  verifications: z.array(z.looseObject({})).optional(),
-  verificationDisplay: z.array(z.string()).optional(),
-  reason: z.string().optional(),
-});
-
-const proposeBatchOutputSchema = z.looseObject({
-  status: z.enum(['applied', 'rejected']),
-  docRevision: z.number().int().optional(),
-  reason: z.string().optional(),
-  steps: z.array(batchStepOutputSchema),
-});
-
-const runLegalAuditOutputSchema = z.looseObject({
-  docId: z.string(),
-  docRevision: z.number().int().optional(),
-  generatedAt: z.string().optional(),
-  checksRun: z.array(z.string()).optional(),
-  includeOrphanSpaces: z.boolean().optional(),
-  crossRefSummary: z.looseObject({
-    totalReferencesFound: z.number().int(),
-    checkedReferences: z.number().int(),
-    brokenReferences: z.number().int(),
-    uncheckedReferences: z.number().int(),
-    uncheckedAutoNumberedCount: z.number().int(),
-    summarySentence: z.string(),
-  }).optional(),
-  summary: z.looseObject({
-    total: z.number().int(),
-  }),
-  findings: z.array(z.looseObject({
-    id: z.string(),
-    category: z.string(),
-    severity: z.enum(['error', 'warning', 'info']),
-    title: z.string(),
-    description: z.string(),
-    anchorId: z.string(),
-    locationLabel: z.string(),
-    excerpt: z.string(),
-  })),
-});
-
-const applyTypographyOutputSchema = z.looseObject({
-  status: z.enum(['applied', 'rejected']),
-  reason: z.string().optional(),
-  updatedSegments: z.number().int().optional(),
-  docRevision: z.number().int().optional(),
-});
-
-const saveWorkingCopyOutputSchema = z.looseObject({
-  workingFileName: z.string(),
-  workingPath: z.string(),
-  sessionPath: z.string(),
-  savedAt: z.string(),
-  docRevision: z.number().int(),
-  verified: z.boolean(),
-});
-
-/**
- * Builds an McpServer with all 9 TropWord MCP tools registered in deterministic order
- * (`MCP_TOOL_ORDER`). Used as the factory for `serveStdio` so both 2026-07-28 and 2025-era
- * clients share the exact same tool definitions.
- */
 function createMcpServer(callHubTool: HubToolCaller): McpServer {
   const server = new McpServer(
     {
@@ -284,7 +143,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         filePath: z.string().describe('Ścieżka względna lub bezwzględna wewnątrz sandboxa --workspace'),
         mode: z.enum(['review', 'draft']).optional().describe('Tryb pracy: review (Track Changes) lub draft'),
       }),
-      outputSchema: openDocumentOutputSchema,
+      outputSchema: permissiveOutputSchema,
       annotations: MCP_TOOL_ANNOTATIONS.open_document,
     },
     async (args) => formatMcpToolResult(await callHubTool('open_document', args))
@@ -300,7 +159,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         sectionFilter: z.string().optional().describe('Opcjonalny filtr sekcji, frazy, kotwicy lub stableId'),
         includeTables: z.boolean().optional().describe('Czy uwzględnić komórki tabel (domyślnie true)'),
       }),
-      outputSchema: inspectDocumentOutputSchema,
+      outputSchema: permissiveOutputSchema,
       annotations: MCP_TOOL_ANNOTATIONS.inspect_document,
     },
     async (args) => formatMcpToolResult(await callHubTool('inspect_document', args))
@@ -325,7 +184,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         verifications: z.array(verificationSchema).optional(),
         expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu propozycja jest odrzucana'),
       }),
-      outputSchema: applyResultOutputSchema,
+      outputSchema: permissiveOutputSchema,
       annotations: MCP_TOOL_ANNOTATIONS.propose_edit,
     },
     async (args) => formatMcpToolResult(await callHubTool('propose_edit', args))
@@ -348,7 +207,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         verifications: z.array(verificationSchema).optional(),
         expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu propozycja jest odrzucana'),
       }),
-      outputSchema: applyResultOutputSchema,
+      outputSchema: permissiveOutputSchema,
       annotations: MCP_TOOL_ANNOTATIONS.propose_insert_paragraph,
     },
     async (args) => formatMcpToolResult(await callHubTool('propose_insert_paragraph', args))
@@ -371,7 +230,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         verifications: z.array(verificationSchema).optional(),
         expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu propozycja jest odrzucana'),
       }),
-      outputSchema: applyResultOutputSchema,
+      outputSchema: permissiveOutputSchema,
       annotations: MCP_TOOL_ANNOTATIONS.propose_comment,
     },
     async (args) => formatMcpToolResult(await callHubTool('propose_comment', args))
@@ -388,7 +247,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         steps: z.array(batchStepSchema).describe('Lista od 1 do 50 niezależnych kroków propozycji (propose_edit, propose_insert_paragraph, propose_comment) z unikalnymi stepId.'),
         author: z.unknown().optional(),
       }),
-      outputSchema: proposeBatchOutputSchema,
+      outputSchema: permissiveOutputSchema,
       annotations: MCP_TOOL_ANNOTATIONS.propose_batch,
     },
     async (args) => formatMcpToolResult(await callHubTool('propose_batch', args))
@@ -406,7 +265,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
           .optional()
           .describe('Opcjonalnie: włącza zgrupowaną kontrolę brakujących twardych spacji po jednoliterowych wyrazach (a, i, o, u, w, z); domyślnie false.'),
       }),
-      outputSchema: runLegalAuditOutputSchema,
+      outputSchema: permissiveOutputSchema,
       annotations: MCP_TOOL_ANNOTATIONS.run_legal_audit,
     },
     async (args) => formatMcpToolResult(await callHubTool('run_legal_audit', args))
@@ -421,7 +280,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         docId: z.string(),
         scope: z.enum(['new_changes_only', 'full_clean_no_track_changes']),
       }),
-      outputSchema: applyTypographyOutputSchema,
+      outputSchema: permissiveOutputSchema,
       annotations: MCP_TOOL_ANNOTATIONS.apply_typography,
     },
     async (args) => formatMcpToolResult(await callHubTool('apply_typography', args))
@@ -435,7 +294,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
       inputSchema: z.object({
         docId: z.string(),
       }),
-      outputSchema: saveWorkingCopyOutputSchema,
+      outputSchema: permissiveOutputSchema,
       annotations: MCP_TOOL_ANNOTATIONS.save_working_copy,
     },
     async (args) => formatMcpToolResult(await callHubTool('save_working_copy', args))

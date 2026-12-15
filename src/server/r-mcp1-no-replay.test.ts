@@ -576,3 +576,27 @@ test('R-MCP1 unit: timeout and error classification fail closed for mutating too
   assert.doesNotMatch(deadRes.reason, /nieznany/i);
 });
 
+
+test('D19b: a hub result with an unknown status, a missing field or a non-object root reaches the agent unchanged (no isError)', async (t: TestContext) => {
+  const { root, stateDir, workspace } = await setupEnv(t);
+  const batch = { status: 'partially_applied', steps: [{ stepId: 's1', status: 'skipped', extra: { nowe: true } }] };
+  const audit = ['tablica', 1, null];
+  await startFakeHub(t, stateDir, workspace, 'd'.repeat(64), (call, _req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ result: call.tool === 'propose_batch' ? batch : audit }));
+  });
+  const client = await connectMcp(t, stateDir, root);
+
+  const batchResponse = await client.callTool({
+    name: 'propose_batch',
+    arguments: { docId: 'doc_1', steps: [{ stepId: 's1', tool: 'propose_comment', args: { anchorId: 'p_001', quote: 'x', body: 'y', category: 'question' } }] },
+  });
+  assert.notEqual(batchResponse.isError, true, JSON.stringify(batchResponse.content));
+  assert.deepEqual(parseToolPayload(batchResponse), batch);
+  assert.deepEqual(batchResponse.structuredContent, batch);
+
+  const auditResponse = await client.callTool({ name: 'run_legal_audit', arguments: { docId: 'doc_1' } });
+  assert.notEqual(auditResponse.isError, true, JSON.stringify(auditResponse.content));
+  assert.deepEqual(JSON.parse((auditResponse.content as Array<{ text: string }>)[0].text), audit);
+  assert.deepEqual(auditResponse.structuredContent, { result: audit });
+});
