@@ -137,12 +137,14 @@ export function namespaceBindingMessage(problems: readonly NamespaceBindingProbl
  */
 export async function namespaceBindingWarning(bytes: Uint8Array | ArrayBuffer | Buffer): Promise<string | undefined> {
   const pkg = await readZipPackage(bytes);
-  const problems: NamespaceBindingProblem[] = [];
-  for (const name of await xmlPartNames(pkg)) {
-    const xml = await pkg.xmlText(name);
-    if (xml !== undefined) problems.push(...namespaceBindingProblems(name, xml));
-  }
-  return problems.length > 0 ? namespaceBindingMessage(problems) : undefined;
+  return pkg.memo('namespace-check:warning', async () => {
+    const problems: NamespaceBindingProblem[] = [];
+    for (const name of await xmlPartNames(pkg)) {
+      const xml = await pkg.xmlText(name);
+      if (xml !== undefined) problems.push(...namespaceBindingProblems(name, xml));
+    }
+    return problems.length > 0 ? namespaceBindingMessage(problems) : undefined;
+  });
 }
 
 /** Refuses a package in which a known namespace is bound to an unusual prefix (any XML or rels part). */

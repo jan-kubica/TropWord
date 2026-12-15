@@ -8,6 +8,8 @@ import {
   exportBytesForClient,
   scanDocxZipForLeaks,
 } from './export-layer';
+import { countAssistantComments } from './assistant-comments';
+import { assertCanonicalNamespaces } from './namespace-check';
 import { exportDocxForClient, getClientExportBlockerLists, parseDocxBuffer, serializeModelToDocxBuffer } from './docx-model';
 import { generateSampleDocxBytes } from './sample-contracts';
 
@@ -80,4 +82,39 @@ test('R1-2 the leak scan runs on bytes alone', async () => {
   const [{ bytes }] = await inputs();
   const audit = await scanDocxZipForLeaks(bytes, ['claude-'], bytes);
   assert.equal(audit.passed, true);
+});
+
+test('perf-1 leak scan: skips unchanged binary entries, still detects added tokens in modified binary entries, dedupes namespace check, and counts orphan comments accurately', async () => {
+  const baseZip = new JSZip();
+  baseZip.file('word/document.xml', '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:commentRangeStart w:id="1"/><w:r><w:t>Treść</w:t></w:r><w:commentRangeEnd w:id="1"/></w:p></w:body></w:document>');
+  baseZip.file('word/media/image1.bin', Buffer.from([0x89, 0x50, 0x4e, 0x47, ...Buffer.from('claude-preexisting', 'latin1')]));
+  const baseBytes = await baseZip.generateAsync({ type: 'uint8array' });
+
+  // Unchanged binary part passes and is counted in scannedFiles.
+  const sameAudit = await scanDocxZipForLeaks(baseBytes, ['claude-'], baseBytes);
+  assert.equal(sameAudit.passed, true);
+  assert.equal(sameAudit.scannedFiles, 2);
+
+  // Modified binary part with a new forbidden token (latin1 with high bytes) MUST still be caught.
+  const modZip = await JSZip.loadAsync(baseBytes);
+  modZip.file('word/media/image1.bin', Buffer.from([0xff, 0xfe, ...Buffer.from('claude-preexisting claude-added', 'latin1')]));
+  const modBytes = await modZip.generateAsync({ type: 'uint8array' });
+  const modAudit = await scanDocxZipForLeaks(modBytes, ['claude-'], baseBytes);
+  assert.equal(modAudit.passed, false);
+  assert.equal(modAudit.leaks[0]?.file, 'word/media/image1.bin');
+  assert.equal(modAudit.leaks[0]?.addedOccurrences, 1);
+
+  // assertCanonicalNamespaces memoises per bytes and still throws on repeated calls for non-canonical prefixes.
+  const badNsZip = new JSZip();
+  badNsZip.file('word/document.xml', '<?xml version="1.0" encoding="UTF-8"?><x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:body><x:p/></x:body></x:document>');
+  const badNsBytes = await badNsZip.generateAsync({ type: 'uint8array' });
+  await assert.rejects(() => assertCanonicalNamespaces(badNsBytes), /Eksport zablokowany/);
+  await assert.rejects(() => assertCanonicalNamespaces(badNsBytes), /Eksport zablokowany/);
+
+  // countAssistantComments ignores <w:commentRangeStart> in document.xml (0) and catches orphan <w:comment> in comments.data (1).
+  assert.deepEqual(await countAssistantComments(baseBytes), { total: 0, withForeignReplies: 0 });
+  const orphanZip = await JSZip.loadAsync(baseBytes);
+  orphanZip.file('word/comments.data', '<?xml version="1.0" encoding="UTF-8"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="77" w:author="Asystent"><w:p><w:r><w:t>Ukryta</w:t></w:r></w:p></w:comment></w:comments>');
+  const orphanBytes = await orphanZip.generateAsync({ type: 'uint8array' });
+  assert.deepEqual(await countAssistantComments(orphanBytes), { total: 1, withForeignReplies: 0 });
 });

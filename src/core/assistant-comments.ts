@@ -99,15 +99,20 @@ async function readAll(pkg: ReadOnlyZip, names: readonly string[]): Promise<Arra
 }
 
 /** Comments of the assistant in XML parts that no relationship or content type marks as comments (the export refuses them). */
+const COMMENT_ELEMENT_TAG = /<(?:[\w.-]+:)?comment(?=\s|\/|>)/;
+
 async function countOrphanAssistantComments(pkg: ReadOnlyZip, commentParts: readonly string[], assistant: string): Promise<number> {
-  let count = 0;
-  for (const name of await xmlPartNames(pkg)) {
-    if (commentParts.includes(name)) continue;
-    const xml = await readText(pkg, name);
-    if (!xml || !/comment/i.test(xml)) continue;
-    count += assistantComments(readComments(name, xml), assistant).length;
-  }
-  return count;
+  const key = `assistant-comments:orphans:${assistant}:${commentParts.join('\u0000')}`;
+  return pkg.memo(key, async () => {
+    let count = 0;
+    for (const name of await xmlPartNames(pkg)) {
+      if (commentParts.includes(name)) continue;
+      const xml = await readText(pkg, name);
+      if (!xml || !COMMENT_ELEMENT_TAG.test(xml)) continue;
+      count += assistantComments(readComments(name, xml), assistant).length;
+    }
+    return count;
+  });
 }
 
 /**

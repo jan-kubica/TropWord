@@ -11,6 +11,7 @@ import { assistantDurableIds } from './assistant-comments';
 import { assertNoCommentRemnants, assertNoNewDanglingRelationships, findCommentParts, isCommentRelationshipType, resolveTarget } from './comment-parts';
 import { xmlPartNames } from './xml-parts';
 import { readZipPackage, type ReadOnlyZip } from './zip-cache';
+import { equalBytes } from './bytes';
 import {
   deriveInitials,
   isAuthorlessProtectedElement,
@@ -210,19 +211,17 @@ interface PreparedPartLeakData {
   latin1Lower?: string;
 }
 
-async function preparePartLeakData(pkg: ReadOnlyZip, name: string): Promise<PreparedPartLeakData> {
-  const bytes = (await pkg.bytes(name))!;
+const leakUtf8Decoder = new TextDecoder();
+
+async function preparePartLeakData(pkg: ReadOnlyZip, name: string, preloadedBytes?: Uint8Array): Promise<PreparedPartLeakData> {
+  const bytes = preloadedBytes ?? (await pkg.bytes(name))!;
   if (/\.(xml|rels)$/i.test(name)) {
     return { isXml: true, xml: prepareXmlLeakSource(decodeXmlBytes(bytes, false)) };
   }
-  const latin1: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += 8192) {
-    latin1.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
-  }
   return {
     isXml: false,
-    utf8Lower: new TextDecoder().decode(bytes).toLowerCase(),
-    latin1Lower: latin1.join('').toLowerCase(),
+    utf8Lower: leakUtf8Decoder.decode(bytes).toLowerCase(),
+    latin1Lower: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1').toLowerCase(),
   };
 }
 
@@ -283,8 +282,19 @@ export async function scanDocxZipForLeaks(
 
   for (const name of pkg.paths()) {
     scannedFiles += 1;
+    const isXmlPart = /\.(xml|rels)$/i.test(name);
     const hasBaseline = Boolean(original?.has(name));
-    const preparedOutput = await preparePartLeakData(pkg, name);
+    let outputBytes: Uint8Array | undefined;
+    // Binary entries never carry assistantIdentities or folio tool traces; when byte-identical to the original,
+    // exportCount === originalCount for every token so addedOccurrences is provably 0.
+    if (!isXmlPart && hasBaseline && original) {
+      outputBytes = await pkg.bytes(name);
+      const baselineBytes = await original.bytes(name);
+      if (outputBytes && baselineBytes && equalBytes(outputBytes, baselineBytes)) {
+        continue;
+      }
+    }
+    const preparedOutput = await preparePartLeakData(pkg, name, outputBytes);
     const preparedBaseline: { data?: PreparedPartLeakData } = {};
     for (const pattern of tokens) {
       const token = pattern.toLowerCase();
