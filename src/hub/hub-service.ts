@@ -3836,6 +3836,10 @@ export class LexDocxHubService {
     ) {
       return { status: 'rejected', reason: 'nie zastosowano: narzędzie MCP otrzymało pole author.' };
     }
+    // Break-it 1.4: the file written by save_working_copy holds what the windows of the document hold, so they save first.
+    if (toolName === 'save_working_copy') {
+      return this.withWindowsFlushed(String(args.docId || this.activeDocId || ''), () => this.executeTool(toolName, args, 'Asystent'));
+    }
     // R3n D3a: a window holds the lawyer's typing from the flush until the operation is loaded; editor:release (after
     // the operation's doc:revision, or with none when it was refused) tells it the operation ended.
     const releaseDocId = agentTargetAnchors(toolName, args) ? String(args.docId || this.activeDocId || '') : '';
@@ -4391,6 +4395,33 @@ export class LexDocxHubService {
     if ((ack.caretParaIds ?? []).length === 0 && ack.pendingParaIds.length === 0) return null;
     flush.ack = ack;
     return null;
+  }
+
+  /**
+   * Break-it 1.4 / 1.5: before an operation that writes the document out (save_working_copy, an export), every window of the
+   * document is asked to save its pending typing (the same `editor:flush` an agent's proposal sends), so the file holds what the
+   * lawyer typed in ANY window and not only in the one that asked. It runs before the document's queue is entered (the windows
+   * save through that queue). The windows hold the lawyer's typing until `editor:release`, sent when the operation ended.
+   * Nothing is refused here: the caret and unsaved-paragraph refusals belong to the proposals that edit a paragraph.
+   */
+  private async withWindowsFlushed<T>(docId: string, run: () => Promise<T>): Promise<T> {
+    const session = docId ? this.sessions.get(docId) : undefined;
+    let flushId: string | undefined;
+    let held = false;
+    if (session && this.editorFlushGate) {
+      const started = Date.now();
+      const ack = await this.editorFlushGate(docId, session.projection.docRevision);
+      if (ack) {
+        held = true;
+        flushId = ack.flushId;
+        this.lastFlush.set(docId, { ...ack, waitedMs: ack.waitedMs ?? Date.now() - started });
+      }
+    }
+    try {
+      return await run();
+    } finally {
+      if (held) this.emit({ type: 'editor:release', docId, payload: flushId ? { flushId } : {} });
+    }
   }
 
   /**
