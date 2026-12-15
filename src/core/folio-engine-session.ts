@@ -30,7 +30,7 @@ import { paraIdAt, w14ParaIdOf, w14Prefixes, withParaIds } from './para-ids';
 import { withCommentParaIds } from './comment-para-ids';
 import { NO_UTF16_PARTS, fromFolioView, toFolioView, utf16Parts, type Utf16Parts } from './folio-input';
 import { renumberRevisions, revisionTagIds, stableRevisionIds, type RevisionSignature, type Shortened, type ShortenedInDecision } from './folio-revision-ids';
-import { decisionMismatch, proposalMismatch, revisionOffsets, rewriteMismatch } from './revision-views';
+import { batchRewriteMismatch, decisionMismatch, proposalMismatch, revisionOffsets, rewriteMismatch } from './revision-views';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
 import { declaredAsUtf8, decodeXmlBytes, escapeXml, unescapeXml, xmlAttribute } from './xml-text';
 import { readZipPackage } from './zip-cache';
@@ -2574,12 +2574,23 @@ export class FolioEngineSession implements EngineSession {
       if (refused) return refuse(refused);
     }
     for (let step = 0; ; step++) {
-      const next = typographyUpdates(this.projection, scope).find(({ segment }) => segment.type === 'ins');
-      if (!next) break;
+      const pending = typographyUpdates(this.projection, scope).filter(({ segment }) => segment.type === 'ins');
+      if (pending.length === 0) break;
       if (step >= initial.length) {
         return refuse('nie zastosowano: po zmianie typografii wstawka Asystenta nadal ma tekst do zmiany (sprawdzono reguły typografii jeszcze raz na tekście po zapisie); przywrócono stan sprzed typografii.');
       }
-      const refused = await this.typographyInsertion(next);
+      // Take at most one insertion per paragraph per wave so edits and proposal records are independent.
+      const seenAnchors = new Set<string>();
+      const wave: TypographyUpdate[] = [];
+      for (const item of pending) {
+        if (!seenAnchors.has(item.para.anchorId)) {
+          seenAnchors.add(item.para.anchorId);
+          wave.push(item);
+        }
+      }
+      const refused = wave.length === 1
+        ? await this.typographyInsertion(wave[0])
+        : await this.typographyInsertionsBatched(wave, scope);
       if (refused) return refuse(refused);
     }
     model.docRevision += 1;
@@ -2646,6 +2657,224 @@ export class FolioEngineSession implements EngineSession {
       }
       return null;
     }, { parts: [], paragraphs: FolioEngineSession.touched([...edits.keys()]) });
+  }
+
+  /**
+   * Batches non-overlapping insertions in distinct paragraphs into one commit with `batchRewriteMismatch`
+   * post-condition verification. When batch verification fails, bisects down to `typographyInsertion` (which tries
+   * 'after' -> 'before' -> 'pieces' per insertion) so the observable result, bytes, and proposal records match.
+   */
+  private async typographyInsertionsBatched(wave: readonly TypographyUpdate[], scope: TypographyScope): Promise<string | null> {
+    if (wave.length === 0) return null;
+    if (wave.length === 1) return this.typographyInsertion(wave[0]);
+
+    const bisect = async (): Promise<string | null> => {
+      const mid = Math.floor(wave.length / 2);
+      const rightKeys = wave.slice(mid).map((u) => ({ anchorId: u.para.anchorId, ooxmlId: u.segment.ooxmlId }));
+      const leftRefused = mid === 1
+        ? await this.typographyInsertion(wave[0])
+        : await this.typographyInsertionsBatched(wave.slice(0, mid), scope);
+      if (leftRefused) return leftRefused;
+      // Re-resolve the right half against the live projection rebuilt by the left half's commit.
+      const live = typographyUpdates(this.projection, scope).filter(({ segment }) => segment.type === 'ins');
+      const rightWave: TypographyUpdate[] = [];
+      for (const key of rightKeys) {
+        const match = live.find((u) => u.para.anchorId === key.anchorId && u.segment.ooxmlId === key.ooxmlId)
+          ?? live.find((u) => u.para.anchorId === key.anchorId);
+        if (match && !rightWave.includes(match)) rightWave.push(match);
+      }
+      if (rightWave.length === 0) return null;
+      return rightWave.length === 1
+        ? this.typographyInsertion(rightWave[0])
+        : this.typographyInsertionsBatched(rightWave, scope);
+    };
+
+    const elements = collectForeignElements(await readForeignPackageParts(this.current), new Set([ASSISTANT]));
+    const docXml = await documentXml(this.current);
+    const changesById = new Map(this.folioChanges().map((change) => [change.id, change]));
+    const prepared: Array<{
+      update: TypographyUpdate;
+      place: { block: { id: string; text: string }; offsets: number[]; start: number; end: number };
+      id: number;
+      range: [number, number];
+      way: 'after' | 'before' | 'pieces';
+      old?: { kind: string; text: string };
+      beforeAnchorChangeIds: Set<string>;
+    }> = [];
+
+    for (const update of wave) {
+      const { para, segment } = update;
+      const place = this.segmentPlace(para, segment);
+      if (typeof place === 'string') return bisect();
+      const id = segment.ooxmlId && /^\d+$/.test(segment.ooxmlId) ? Number(segment.ooxmlId) : undefined;
+      const range = FolioEngineSession.folioRange(place.offsets, place.start, place.end);
+      if (id === undefined || !range) return bisect();
+      const mismatch = rangeMismatch(para.anchorId, 'oldText', segment.text, place.block.text, range[0], range[1]);
+      if (mismatch) return bisect();
+      if (foreignBoundaryAtOwnInsertion(elements, 'word/document.xml', String(id))) {
+        return `nie zastosowano: w akapicie ${para.anchorId} granica komentarza stoi we wstawce Asystenta albo tuż przy niej (sprawdzono znaczniki zakresu komentarza obok tekstu wstawki); zmiana typografii tej wstawki zmieniłaby tekst objęty komentarzem, więc jej nie zastosowano. Popraw typografię w Wordzie albo najpierw rozstrzygnij komentarz; przywrócono stan sprzed typografii.`;
+      }
+      const owner = (at: number) => {
+        let offset = 0;
+        for (const seg of para.segments) {
+          if (seg.type === 'del') continue;
+          if (at < offset + seg.text.length) return seg;
+          offset += seg.text.length;
+        }
+        return undefined;
+      };
+      const plainAt = (at: number) => {
+        const seg = owner(at);
+        return Boolean(seg && seg.type === 'text' && !seg.rawInlineXml && !seg.changeId);
+      };
+      const movable = !FolioEngineSession.hasCommentRangeInXml(docXml, id);
+      const way: 'after' | 'before' | 'pieces' =
+        movable && place.end < place.offsets.length - 1 && plainAt(place.end) && place.offsets[place.end] === range[1]
+          ? 'after'
+          : movable && place.start > 0 && plainAt(place.start - 1) && place.offsets[place.start - 1] === range[0] - 1
+            ? 'before'
+            : 'pieces';
+      const old = changesById.get(id);
+      prepared.push({
+        update,
+        place,
+        id,
+        range,
+        way,
+        old: old ? { kind: String(old.type), text: old.text } : undefined,
+        beforeAnchorChangeIds: this.paragraphChangeIds(para.anchorId),
+      });
+    }
+
+    // Distinct w:id check (guards against split segments sharing one ooxmlId in the same batch).
+    const replacements = new Map<number, string>();
+    for (const item of prepared) {
+      if (replacements.has(item.id)) return bisect();
+      replacements.set(item.id, item.update.text);
+    }
+
+    const snapshotBefore = this.revisionSnapshot();
+    const replace = (reviewer: FolioDocxReviewer, blockId: string, blockText: string, from: number, to: number, replacement: string) => {
+      const handle = this.rangeHandle({ blockId, text: blockText, startOffset: from, endOffset: to });
+      if (!handle) return NO_RANGE;
+      return FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+        this.batch([{ id: 'typography', type: 'replaceRange', range: handle, replace: replacement }], 'tracked-changes'),
+        { undefinedReferences: 'refuse', wordDiff: { granularity: 'character' } },
+      ));
+    };
+
+    const refused = await this.commit(ASSISTANT, (reviewer) => {
+      // Phase 1: remove all movable insertions in distinct blocks in a single applyDocumentOperations batch.
+      const removeOps: Array<{ id: string; type: 'replaceRange'; range: NonNullable<ReturnType<typeof createFolioAITextRangeHandle>>; replace: string }> = [];
+      const insertOps: Array<{ id: string; type: 'replaceRange'; range: NonNullable<ReturnType<typeof createFolioAITextRangeHandle>>; replace: string }> = [];
+      const piecesItems: typeof prepared = [];
+      for (let i = 0; i < prepared.length; i += 1) {
+        const item = prepared[i];
+        if (item.way === 'pieces') {
+          piecesItems.push(item);
+          continue;
+        }
+        const blockId = item.place.block.id;
+        const blockText = item.place.block.text;
+        const { range, way, update: { text } } = item;
+        const removeHandle = this.rangeHandle({ blockId, text: blockText, startOffset: range[0], endOffset: range[1] });
+        if (!removeHandle) return NO_RANGE;
+        removeOps.push({ id: `typography_rm_${i}`, type: 'replaceRange', range: removeHandle, replace: '' });
+        const rest = blockText.slice(0, range[0]) + blockText.slice(range[1]);
+        const insertHandle = way === 'before'
+          ? this.rangeHandle({ blockId, text: rest, startOffset: range[0] - 1, endOffset: range[0] })
+          : this.rangeHandle({ blockId, text: rest, startOffset: range[0], endOffset: range[0] + 1 });
+        if (!insertHandle) return NO_RANGE;
+        insertOps.push({
+          id: `typography_ins_${i}`,
+          type: 'replaceRange',
+          range: insertHandle,
+          replace: way === 'before' ? rest[range[0] - 1] + text : text + rest[range[0]],
+        });
+      }
+      if (removeOps.length > 0) {
+        const removed = FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+          this.batch(removeOps, 'tracked-changes'),
+          { undefinedReferences: 'refuse', wordDiff: { granularity: 'character' } },
+        ));
+        if (removed) return removed;
+        const inserted = FolioEngineSession.skipped(reviewer.applyDocumentOperations(
+          this.batch(insertOps, 'tracked-changes'),
+          { undefinedReferences: 'refuse', wordDiff: { granularity: 'character' } },
+        ));
+        if (inserted) return inserted;
+      }
+      for (const item of piecesItems) {
+        const blockId = item.place.block.id;
+        let current = item.place.block.text;
+        const { range, update: { segment, text } } = item;
+        for (const hunk of textHunks(segment.text, text).reverse()) {
+          let { start, end, text: replacement } = hunk;
+          if (start === end && start > 0) replacement = segment.text[--start] + replacement;
+          else if (start === end) replacement += segment.text[end++];
+          const from = range[0] + start;
+          const to = range[0] + end;
+          const failed = replace(reviewer, blockId, current, from, to, replacement);
+          if (failed) return failed;
+          current = current.slice(0, from) + replacement + current.slice(to);
+        }
+      }
+      return null;
+    }, {
+      parts: [],
+      paragraphs: FolioEngineSession.touched(prepared.map((item) => item.place.block.id)),
+      preserves: 'R',
+      post: (beforeXml, afterXml) => {
+        const mismatch = batchRewriteMismatch(beforeXml, afterXml, replacements, ASSISTANT);
+        return mismatch ? `typography-batch:${mismatch}` : null;
+      },
+    });
+
+    if (refused) return bisect();
+
+    // Attribute removed and newly added revisions per paragraph so every proposal keeps its exact record.
+    const after = this.revisionSnapshot();
+    const allRemoved = [...snapshotBefore].filter((id) => !after.has(id));
+    const allAdded = [...after].filter((id) => !snapshotBefore.has(id));
+    const allAddedInProjection = [...this.changeIds()].filter((id) => !snapshotBefore.has(id));
+    const afterFolioChanges = this.folioChanges();
+    const folioChangeById = new Map(afterFolioChanges.map((change) => [change.id, change]));
+    for (const item of prepared) {
+      const removed = allRemoved.filter((id) => id === `chg_${item.id}` || item.beforeAnchorChangeIds.has(id));
+      const afterAnchorChangeIds = this.paragraphChangeIds(item.update.para.anchorId);
+      const addedInProjection = allAddedInProjection.filter((id) => afterAnchorChangeIds.has(id));
+      const addedRevIds = new Set(addedInProjection.flatMap((id) => this.revisionIds(id)));
+      const added = allAdded.filter((id) => {
+        if (addedInProjection.includes(id)) return true;
+        const m = /^chg_(\d+)$/.exec(id);
+        return m ? addedRevIds.has(Number(m[1])) : false;
+      });
+      const addedRevisions = [...addedRevIds]
+        .map((revId) => folioChangeById.get(revId))
+        .filter((change): change is FolioReviewChange => Boolean(change))
+        .map((change) => ({ kind: String(change.type), text: change.text }));
+      this.applyMovedProposalRecord(removed, added, addedInProjection, item.old ? [item.old] : [], addedRevisions);
+    }
+    this.applyMetadata();
+    return null;
+  }
+
+  private paragraphChangeIds(anchorId: string): Set<string> {
+    const ids = new Set<string>();
+    for (const para of paragraphsOf(this.projection)) {
+      if (para.anchorId !== anchorId) continue;
+      for (const seg of para.segments) if (seg.type !== 'text' && seg.changeId) ids.add(seg.changeId);
+      if (para.trackedChangeId) ids.add(para.trackedChangeId);
+    }
+    return ids;
+  }
+
+  private static hasCommentRangeInXml(xml: string, id: number): boolean {
+    const at = xml.search(new RegExp(`<w:ins\\b[^>]*\\bw:id="${id}"`));
+    if (at < 0) return true;
+    const open = Math.max(xml.lastIndexOf('<w:p>', at), xml.lastIndexOf('<w:p ', at));
+    const close = xml.indexOf('</w:p>', at);
+    return /<w:comment(?:RangeStart|RangeEnd)\b/.test(xml.slice(Math.max(open, 0), close < 0 ? xml.length : close));
   }
 
   /**
@@ -2750,12 +2979,7 @@ export class FolioEngineSession implements EngineSession {
 
   /** R5b-B1: whether the paragraph that holds the insertion w:id `id` has a comment range marker. */
   private async commentRangeAround(id: number): Promise<boolean> {
-    const xml = await documentXml(this.current);
-    const at = xml.search(new RegExp(`<w:ins\\b[^>]*\\bw:id="${id}"`));
-    if (at < 0) return true;
-    const open = Math.max(xml.lastIndexOf('<w:p>', at), xml.lastIndexOf('<w:p ', at));
-    const close = xml.indexOf('</w:p>', at);
-    return /<w:comment(?:RangeStart|RangeEnd)\b/.test(xml.slice(Math.max(open, 0), close < 0 ? xml.length : close));
+    return FolioEngineSession.hasCommentRangeInXml(await documentXml(this.current), id);
   }
 
   /**
@@ -2771,6 +2995,17 @@ export class FolioEngineSession implements EngineSession {
     const addedRevisions = this.folioChanges()
       .filter((change) => addedIds.has(change.id))
       .map((change) => ({ kind: String(change.type), text: change.text }));
+    this.applyMovedProposalRecord(removed, added, addedInProjection, removedRevisions, addedRevisions);
+    this.applyMetadata();
+  }
+
+  private applyMovedProposalRecord(
+    removed: readonly string[],
+    added: readonly string[],
+    addedInProjection: readonly string[],
+    removedRevisions: ReadonlyArray<{ kind: string; text: string }>,
+    addedRevisions: ReadonlyArray<{ kind: string; text: string }>,
+  ): void {
     for (const [key, meta] of [...this.changeMeta]) {
       const group = meta.proposalChangeIds ?? [key];
       if (!removed.includes(key) && !group.some((id) => removed.includes(id))) continue;
@@ -2795,7 +3030,6 @@ export class FolioEngineSession implements EngineSession {
         this.changeMeta.set(key, updated);
       }
     }
-    this.applyMetadata();
   }
 
   setMode(mode: WorkMode): void {

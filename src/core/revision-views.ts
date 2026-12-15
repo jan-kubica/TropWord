@@ -227,6 +227,68 @@ export function rewriteMismatch(beforeXml: string, afterXml: string, ids: Readon
   return null;
 }
 
+/**
+ * Batch version of `rewriteMismatch`: verifies that every insertion `id` in `replacements` was rewritten to
+ * `replacements.get(id)` at its exact A-view offset, R is identical, A is identical to expected, every other
+ * revision is unchanged, and every newly added revision is an insertion of `author` inside one of the replaced spans.
+ */
+export function batchRewriteMismatch(
+  beforeXml: string,
+  afterXml: string,
+  replacements: ReadonlyMap<number, string>,
+  author: string,
+): RewriteMismatch | null {
+  const before = documentSegments(beforeXml);
+  const after = documentSegments(afterXml);
+  if (viewR(before) !== viewR(after)) return 'R';
+  const expected: Segment[] = [];
+  const placed = new Set<number>();
+  const expectedSpans: Array<{ id: number; aStart: number; aEnd: number; text: string }> = [];
+  let aCursor = 0;
+  for (const segment of before) {
+    const matchingIds = segment.ins.filter((revision) => replacements.has(revision.id)).map((revision) => revision.id);
+    if (matchingIds.length === 0) {
+      expected.push(segment);
+      if (segment.del.length === 0) aCursor += segment.text.length;
+    } else if (matchingIds.length === 1) {
+      const id = matchingIds[0];
+      if (!placed.has(id)) {
+        placed.add(id);
+        const nextText = replacements.get(id)!;
+        expected.push({ ...segment, text: nextText });
+        if (segment.del.length === 0) {
+          expectedSpans.push({ id, aStart: aCursor, aEnd: aCursor + nextText.length, text: nextText });
+          aCursor += nextText.length;
+        }
+      }
+    } else {
+      return 'others';
+    }
+  }
+  if (placed.size !== replacements.size || expectedSpans.length !== replacements.size) return 'others';
+  if (viewA(expected) !== viewA(after)) return 'A';
+  const known = new Set(revisionSummaries(before).map((revision) => `${revision.kind}:${revision.id}`));
+  const actual = revisionSummaries(after);
+  const kept = actual.filter((revision) => known.has(`${revision.kind}:${revision.id}`));
+  const added = actual.filter((revision) => !known.has(`${revision.kind}:${revision.id}`));
+  const others = revisionSummaries(expected).filter((revision) => !(revision.kind === 'ins' && replacements.has(revision.id)));
+  if (sameRevisions(others, kept, 'both')) return 'others';
+  if (added.some((revision) => revision.kind !== 'ins' || revision.author !== author || revision.mark)) return 'new';
+  const assigned = new Map<number, RevisionSummary[]>();
+  for (const rev of added) {
+    const hit = expectedSpans.find((span) => rev.aOffset >= span.aStart && rev.aOffset + rev.text.length <= span.aEnd);
+    if (!hit) return 'new';
+    const list = assigned.get(hit.id) ?? [];
+    list.push(rev);
+    assigned.set(hit.id, list);
+  }
+  for (const span of expectedSpans) {
+    const list = (assigned.get(span.id) ?? []).sort((a, b) => a.aOffset - b.aOffset);
+    if (list.map((revision) => revision.text).join('') !== span.text) return 'new';
+  }
+  return null;
+}
+
 /** Offsets of each revision id in R and in A (for keeping folio's revision ids stable). */
 export function revisionOffsets(xml: string): Map<string, { rOffset: number; aOffset: number }> {
   return new Map(revisionSummaries(documentSegments(xml)).map((revision) => [`${revision.kind}:${revision.id}`, revision]));

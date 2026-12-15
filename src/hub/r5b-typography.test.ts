@@ -141,3 +141,126 @@ for (const engine of ENGINE_KINDS) {
     assert.deepEqual(texts(await inspect(hub, docId)), ['Tekst bez zmian.', 'Cudze "w domu" 10 zł - koniec']);
   });
 }
+
+test('perf-1 apply_typography batch: multi-paragraph + same-paragraph + whole-paragraph insertions match per-insertion records and XML', async (t) => {
+  const body =
+    '<w:p><w:r><w:t>Akapit pierwszy zawiera kwotę bazową do zmiany.</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:t>Akapit drugi opisuje zakres usług oraz termin odbioru.</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:t>Akapit trzeci dotyczy kar umownych za opóźnienie.</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:t>Akapit czwarty określa okres wypowiedzenia umowy.</w:t></w:r></w:p>' +
+    '<w:p><w:ins w:id="30" w:author="Asystent" w:date="2024-02-01T00:00:00Z"><w:r><w:t xml:space="preserve">Wstawka "cały akapit" w art. 5 - 10 zł</w:t></w:r></w:ins></w:p>' +
+    FOREIGN;
+
+  const { hub, docId } = await open(t, 'folio', body);
+  // 4 separate proposals across 4 paragraphs + 2nd insertion in paragraph 2 (same-paragraph multi-wave).
+  const edits = [
+    { anchorId: 'p_001', oldText: 'kwotę bazową', newText: 'kwotę bazową "nową" w wysokości 100 zł - netto', reason: 'Powód 1' },
+    { anchorId: 'p_002', oldText: 'zakres usług', newText: 'zakres usług "nowych" w ramach umowy', reason: 'Powód 2a' },
+    { anchorId: 'p_002', oldText: 'termin odbioru', newText: 'termin odbioru w dniu 5 zł - odbiór', reason: 'Powód 2b' },
+    { anchorId: 'p_003', oldText: 'kar umownych', newText: 'kar umownych "nowych" w kwocie 20 zł', reason: 'Powód 3' },
+    { anchorId: 'p_004', oldText: 'okres wypowiedzenia', newText: 'okres wypowiedzenia "nowy" w art. 7 - 30 dni', reason: 'Powód 4' },
+  ];
+  for (const e of edits) {
+    const res = await call(hub, 'propose_edit', { docId, ...e });
+    assert.equal(res.status, 'applied', JSON.stringify(res));
+  }
+
+  const typo = await call(hub, 'apply_typography', { docId, scope: 'new_changes_only' });
+  assert.equal(typo.status, 'applied', JSON.stringify(typo));
+  assert.equal(typo.updatedSegments, 6);
+
+  const snapshot = await inspect(hub, docId);
+  assert.deepEqual(texts(snapshot), [
+    'Akapit pierwszy zawiera kwotę bazową „nową” w\u00a0wysokości 100\u00a0zł – netto do zmiany.',
+    'Akapit drugi opisuje zakres usług „nowych” w\u00a0ramach umowy oraz termin odbioru w\u00a0dniu 5\u00a0zł – odbiór.',
+    'Akapit trzeci dotyczy kar umownych „nowych” w\u00a0kwocie 20\u00a0zł za opóźnienie.',
+    'Akapit czwarty określa okres wypowiedzenia „nowy” w\u00a0art.\u00a07 – 30 dni umowy.',
+    'Wstawka „cały akapit” w\u00a0art.\u00a05 – 10\u00a0zł',
+    'Cudze "w domu" 10 zł - koniec',
+  ]);
+
+  // Every proposal kept its own reason (no cross-contamination between batched proposals).
+  const byReason = new Map<string, string[]>();
+  for (const ch of snapshot.trackedChanges) {
+    if (ch.author === 'Asystent' && ch.reason) {
+      const list = byReason.get(ch.reason) ?? [];
+      list.push(ch.changeId);
+      byReason.set(ch.reason, list);
+    }
+  }
+  for (const r of ['Powód 1', 'Powód 2a', 'Powód 2b', 'Powód 3', 'Powód 4']) {
+    assert.ok((byReason.get(r)?.length ?? 0) >= 1, `missing reason ${r}`);
+  }
+
+  // Foreign insertion remained untouched.
+  const foreign = snapshot.trackedChanges.filter((c) => c.author === 'Jan Kowalski');
+  assert.deepEqual(foreign.map((c) => c.newText), ['Cudze "w domu" 10 zł - koniec']);
+
+  // Rejecting each assistant proposal resolves its whole proposal cleanly back to original text.
+  for (const r of ['Powód 1', 'Powód 2a', 'Powód 2b', 'Powód 3', 'Powód 4']) {
+    const cur = await inspect(hub, docId);
+    const ch = cur.trackedChanges.find((c) => c.author === 'Asystent' && c.reason === r);
+    assert.ok(ch, `expected change for ${r}`);
+    const res = await hub.resolveChange(docId, ch.changeId, 'reject');
+    assert.equal(res.result.status, 'applied', `${r}: ${JSON.stringify(res.result)}`);
+  }
+  const afterReject = await inspect(hub, docId);
+  assert.equal(afterReject.anchors[0].visibleText, 'Akapit pierwszy zawiera kwotę bazową do zmiany.');
+  assert.equal(afterReject.anchors[1].visibleText, 'Akapit drugi opisuje zakres usług oraz termin odbioru.');
+  assert.equal(afterReject.anchors[2].visibleText, 'Akapit trzeci dotyczy kar umownych za opóźnienie.');
+  assert.equal(afterReject.anchors[3].visibleText, 'Akapit czwarty określa okres wypowiedzenia umowy.');
+});
+
+test('perf-1 apply_typography batch on fixture umowa-lo.docx produces the same document.xml and change records as sequential per-insertion rewrites', async (t) => {
+  const fixturePath = path.resolve(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', 'umowa-lo.docx');
+  const fixtureBytes = await fs.readFile(fixturePath);
+
+  const runScenario = async (forceSequential: boolean) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lex-r5b-typo-cmp-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    await fs.writeFile(path.join(dir, 'umowa-lo.docx'), fixtureBytes);
+    const hub = new LexDocxHubService(dir, 'Mecenas Testowy', { enableDiskWatch: false });
+    try {
+      const opened = await hub.openDocument('umowa-lo.docx', 'review');
+      const snap0 = await inspect(hub, opened.docId);
+      const targets = snap0.anchors.filter((a) => !a.hasTrackedChanges && a.visibleText.length > 35 && /^p_\d+$/.test(a.anchorId)).slice(0, 4);
+      assert.equal(targets.length, 4);
+      for (let i = 0; i < targets.length; i += 1) {
+        const word = targets[i].visibleText.match(/\p{L}{5,}/u)![0];
+        const res = await call(hub, 'propose_edit', {
+          docId: opened.docId,
+          anchorId: targets[i].anchorId,
+          oldText: word,
+          newText: `${word} "nowy" w art. ${i + 1} - 10 zł`,
+          reason: `Typo fixture ${i + 1}`,
+        });
+        assert.equal(res.status, 'applied', JSON.stringify(res));
+      }
+      if (forceSequential) {
+        // Force the single-insertion path on the exact same pre-typography state.
+        const sess = (hub as unknown as { sessions: Map<string, { typographyInsertionsBatched: unknown; typographyInsertion: (u: unknown) => Promise<string | null> }> }).sessions.get(opened.docId)!;
+        sess.typographyInsertionsBatched = async (wave: unknown[]) => sess.typographyInsertion(wave[0]);
+      }
+      const typo = await call(hub, 'apply_typography', { docId: opened.docId, scope: 'new_changes_only' });
+      assert.equal(typo.status, 'applied', JSON.stringify(typo));
+      assert.equal(typo.updatedSegments, 4);
+      const snap = await inspect(hub, opened.docId);
+      const zip = await JSZip.loadAsync(await fs.readFile(opened.model.workingPath));
+      const docXml = (await zip.file('word/document.xml')!.async('string'))
+        .replace(/w:date="[^"]*"/g, 'w:date="D"')
+        .replace(/w16du:dateUtc="[^"]*"/g, 'w16du:dateUtc="D"')
+        .replace(/w:rsid\w*="[^"]*"/g, 'w:rsid="R"');
+      const changes = snap.trackedChanges.map(({ changeId, author, kind, oldText, newText, reason, anchorId }) => ({
+        changeId, author, kind, oldText, newText, reason, anchorId,
+      }));
+      return { docXml, changes };
+    } finally {
+      await hub.close();
+    }
+  };
+
+  const batched = await runScenario(false);
+  const sequential = await runScenario(true);
+  assert.deepEqual(batched.changes, sequential.changes, 'batched typography trackedChanges & reasons must match sequential');
+  assert.equal(batched.docXml, sequential.docXml, 'batched typography word/document.xml must match sequential (modulo timestamps/rsids)');
+});
