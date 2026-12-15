@@ -311,7 +311,6 @@ export async function runExtendedForeignFuzz(engine: EngineKind = 'folio') {
     'edit',
     'insert',
     'comment',
-    'manual_edit',
     'typography',
     'resolve_accept',
     'resolve_reject',
@@ -399,9 +398,6 @@ export async function runExtendedForeignFuzz(engine: EngineKind = 'folio') {
               category: 'question',
             })) as { status?: string };
             refused = res.status === 'rejected';
-          } else if (operation === 'manual_edit' && anchor) {
-            const res = await hub.applyManualEdit(opened.docId, anchor.anchorId, `${anchor.visibleText} dopisek`);
-            refused = res.result.status === 'rejected';
           } else if (operation === 'typography') {
             const res = (await hub.executeMcpTool('apply_typography', {
               docId: opened.docId,

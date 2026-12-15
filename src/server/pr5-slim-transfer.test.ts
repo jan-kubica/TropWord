@@ -17,6 +17,24 @@ import type { DocumentModel } from '../core/types';
 
 const LAWYER = 'r.pr. Jan Kowalski';
 const FIXTURE = 'umowa-lo';
+/** A real mutation that answers with the model and the stamp: the lawyer comments on a paragraph and then resolves the thread. */
+async function commentAndResolve(
+  api: (method: string, url: string, body?: unknown, slim?: boolean) => Promise<{ status: number; body: any }>,
+  docId: string,
+  anchor: { anchorId: string; visibleText: string },
+  slim: boolean,
+) {
+  const added = await api('POST', `/api/documents/${docId}/manual-proposal/propose_comment`, {
+    anchorId: anchor.anchorId, quote: anchor.visibleText.slice(0, 6), body: 'Komentarz PR5',
+  });
+  assert.equal(added.status, 200, JSON.stringify(added.body).slice(0, 300));
+  assert.equal(added.body.result.status, 'applied', JSON.stringify(added.body.result));
+  const active = await api('GET', `/api/documents/active?docId=${docId}`);
+  const thread = active.body.active.model.comments.at(-1);
+  assert.ok(thread, 'the new thread is in the model');
+  return api('POST', `/api/documents/${docId}/comments/${thread.id}/resolve`, { resolved: true }, slim);
+}
+
 const fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'tests', 'fixtures', 'edytor', `${name}.docx`));
 
 interface HubEventMessage { type: string; docId?: string; stateSeq?: number; hubEpoch?: string; payload: Record<string, unknown> }
@@ -131,7 +149,7 @@ test('PR5: X-Trop-Model: slim HTTP answers omit blocks/comments and leave the hu
   // A mutation answered slim keeps its PR4 stamp; the hub's model still has its blocks afterwards.
   const anchor = activeFull.body.active.snapshot.anchors.find((a: { visibleText: string }) => a.visibleText.trim().length > 10);
   assert.ok(anchor);
-  const edited = await api('POST', `/api/documents/${docId}/manual-edit`, { anchorId: anchor.anchorId, newText: `${anchor.visibleText} PR5` }, true);
+  const edited = await commentAndResolve(api, docId, anchor, true);
   assert.equal(edited.status, 200, JSON.stringify(edited.body).slice(0, 300));
   assert.deepEqual(edited.body.model.blocks, []);
   assert.equal(edited.body.model.blocksOmitted, true);
@@ -153,7 +171,7 @@ test('PR5: a slim WebSocket subscriber gets a slim doc:state, a plain one the fu
   assert.equal(subscribed?.payload.slimModel, true);
 
   const anchor = opened.body.snapshot.anchors.find((a: { visibleText: string }) => a.visibleText.trim().length > 10);
-  const edited = await api('POST', `/api/documents/${docId}/manual-edit`, { anchorId: anchor.anchorId, newText: `${anchor.visibleText} PR5` });
+  const edited = await commentAndResolve(api, docId, anchor, false);
   assert.equal(edited.status, 200);
   const isState = (event: HubEventMessage) => event.type === 'doc:state' && event.stateSeq === edited.body.stateSeq;
   const slimEvent = await until(folio.events, isState);

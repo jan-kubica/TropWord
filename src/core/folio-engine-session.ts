@@ -37,10 +37,8 @@ import JSZip from 'jszip';
 import {
   findAllOccurrences,
   findParagraphByAnchor,
-  findXmlIllegalCharacter,
   getNormalizedParagraphText,
   rangeOverlapsHiddenSegment,
-  xmlIllegalCharacterMessage,
 } from './anchor-validator';
 import { describeScopeViolation } from './scope-guard';
 import { rejectBlockSdtInsertedMarkXml } from './block-sdt-mark';
@@ -2535,13 +2533,6 @@ export class FolioEngineSession implements EngineSession {
 
     const changeIds = [...bodyChangeIds, ...storyChangeIds];
     return { targets, changeIds, flaggedChangeIds };
-  }
-
-  applyManualEdit(anchorId: string, newText: string, author: string): ApplyResult {
-    void anchorId; void author;
-    const illegal = findXmlIllegalCharacter(newText);
-    if (illegal) return refusal(xmlIllegalCharacterMessage('newText', illegal));
-    return refusal('nie zastosowano: ręczna edycja akapitu nie jest jeszcze dostępna w silniku folio; dokument się nie zmienił.');
   }
 
   /**

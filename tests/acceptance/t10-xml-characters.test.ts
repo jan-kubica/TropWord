@@ -62,7 +62,7 @@ for (const engine of ENGINES) {
     });
   }
 
-  test(`[${engine}] T-10 a new paragraph, a comment and a manual edit with U+0001 fail without poisoning the session`, async (t) => {
+  test(`[${engine}] T-10 an edit, a new paragraph and a comment with U+0001 fail without poisoning the session`, async (t) => {
     const c = await openCase(engine, 'umowa-lo');
     t.after(c.cleanup);
     const before = await inspect(c);
@@ -73,13 +73,8 @@ for (const engine of ENGINES) {
     assert.notEqual(insert.status, 'applied');
     const comment = await call(c, 'propose_comment', { anchorId: first.anchorId, quote: first.visibleText.slice(0, 6), body: bad });
     assert.notEqual(comment.status, 'applied');
-    let manual: { result: { status: string } } | Error;
-    try {
-      manual = await c.hub.applyManualEdit(c.docId, first.anchorId, `${first.visibleText} ${bad}`);
-    } catch (error) {
-      manual = error as Error;
-    }
-    assert.ok(manual instanceof Error || manual.result.status !== 'applied');
+    const edit = await call(c, 'propose_edit', { anchorId: first.anchorId, ...word(first), newText: bad, reason: 'Zmiana testowa.' });
+    assert.notEqual(edit.status, 'applied');
 
     assert.equal((await goodEdit(c, second)).status, 'applied');
     const comment2 = await call(c, 'propose_comment', { anchorId: third.anchorId, quote: third.visibleText.slice(0, 6), body: 'Poprawny komentarz.' });
@@ -101,7 +96,7 @@ const ILLEGAL = [
 
 for (const engine of ENGINES) {
   for (const [label, bad, code] of ILLEGAL) {
-    test(`[${engine}] T-10 the validator refuses ${label} in newText, a new paragraph, a comment, a reply and a manual edit, with one sentence`, async (t) => {
+    test(`[${engine}] T-10 the validator refuses ${label} in newText, a new paragraph, a comment and a reply, with one sentence`, async (t) => {
       const c = await openCase(engine, 'umowa-lo');
       t.after(c.cleanup);
       const before = await inspect(c);
@@ -130,10 +125,6 @@ for (const engine of ENGINES) {
       assert.equal(reply.threw, undefined);
       assert.equal(reply.status, 'rejected');
       assert.match(reply.reason ?? '', sentence);
-
-      const manual = await c.hub.applyManualEdit(c.docId, first.anchorId, `${first.visibleText} ${bad}`);
-      assert.equal(manual.result.status, 'rejected');
-      assert.match(manual.result.reason ?? '', /niedozwolony w XML/);
 
       const after = await inspect(c);
       assert.equal(after.docRevision, before.docRevision + 1, 'only the valid comment was a revision');

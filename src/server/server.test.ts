@@ -76,7 +76,7 @@ test('F1 every document mutation requires a token and rejects a wrong Origin', a
     '/api/workspace/upload', '/api/documents/open', '/api/documents/test/mode',
     '/api/documents/test/manual-proposal/propose_insert_paragraph',
     '/api/documents/test/manual-proposal/propose_comment',
-    '/api/documents/test/manual-edit', '/api/documents/test/changes/test/accept',
+    '/api/documents/test/changes/test/accept',
     '/api/documents/test/changes/test/reject', '/api/documents/test/changes/accept-all',
     '/api/documents/test/changes/reject-all',
     '/api/documents/test/comments/test/resolve', '/api/documents/test/reset',

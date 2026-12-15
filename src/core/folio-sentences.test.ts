@@ -114,10 +114,8 @@ test('R2c/R2d sentence: insertion after a table not followed by a body paragraph
   assert.equal(result.reason, 'nie zastosowano: bezpośrednio po tabeli tbl_0 nie stoi zwykły akapit treści głównej (sprawdzono element po tabeli w word/document.xml), a silnik folio wstawia nowy akapit tylko przed albo po akapicie; dokument się nie zmienił.');
 });
 
-test('R2b sentence: manual edit is not available on folio, without roadmap words; R5b-1: typography is', async (t) => {
+test('R5b-1: typography is available on folio', async (t) => {
   const { c } = await folio(t);
-  const manual = await c.hub.applyManualEdit(c.docId, 'p_003', 'Wykonawca zobowiązuje się do wszystkiego:');
-  assert.equal(manual.result.reason, 'nie zastosowano: ręczna edycja akapitu nie jest jeszcze dostępna w silniku folio; dokument się nie zmienił.');
   const typography = await call(c, 'apply_typography', { scope: 'new_changes_only' });
   assert.equal(typography.status, 'applied', JSON.stringify(typography));
 });

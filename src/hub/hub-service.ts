@@ -1800,32 +1800,6 @@ export class LexDocxHubService {
     });
   }
 
-  async applyManualEdit(
-    docId: string,
-    anchorId: string,
-    newText: string
-  ): Promise<{ result: ApplyResult; model: DocumentModel; snapshot: DocumentSnapshot; audit: LegalAuditReport }> {
-    return this.enqueueForDoc(docId, async () => {
-      const session = this.sessions.get(docId);
-      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
-      const model = session.projection;
-      let res = await this.guarded(session, () => session.applyManualEdit(anchorId, newText, this.defaultAuthor));
-      if (res.status === 'applied') {
-        const blocked = await this.commitSession(session, []);
-        if (blocked) res = { ...res, status: 'rejected', reason: blocked };
-        else if (!this.authorConfigured) this.placeholderEditedDocs.add(docId);
-      }
-      const snapshot = await this.snapshotOf(session);
-      const audit = this.auditFor(docId, model);
-      this.audits.set(docId, audit);
-      this.emitState(docId, model, snapshot, audit);
-      if (res.reason) {
-        res = { ...res, reason: humanizeLawyerMessage(res.reason, snapshot.anchors.map((anchor) => anchor.anchorId)) };
-      }
-      return { result: res, model, snapshot, audit };
-    });
-  }
-
   async resolveChange(
     docId: string,
     changeId: string,

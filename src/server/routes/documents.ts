@@ -112,17 +112,6 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
     }
   });
 
-  app.post('/api/documents/:docId/manual-edit', requireAuth, async (req, res) => {
-    try {
-      const anchorId = String(req.body?.anchorId || '');
-      const newText = typeof req.body?.newText === 'string' ? req.body.newText : '';
-      const out = await hub.applyManualEdit(req.params.docId, anchorId, newText);
-      res.json(withStateStamp(out));
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd ręcznej edycji.' });
-    }
-  });
-
   app.post('/api/documents/:docId/manual-proposal/:tool(propose_insert_paragraph|propose_comment)', requireAuth, async (req, res) => {
     try {
       const tool = req.params.tool === 'propose_comment' ? 'propose_comment' : 'propose_insert_paragraph';

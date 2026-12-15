@@ -131,8 +131,6 @@ export interface EngineSession {
     listedChanges: readonly TrackedChangeSummary[],
     lawyerAuthor: string,
   ): Promise<ResolveByAuthorOutcome>;
-  /** The lawyer typed new text into a paragraph (tracked in review mode). */
-  applyManualEdit(anchorId: string, newText: string, author: string): ApplyResult;
   /** R5b: folio saves each step in memory, so its typography is asynchronous. */
   applyTypography(scope: TypographyScope): TypographyApplyResult | Promise<TypographyApplyResult>;
   setMode(mode: WorkMode): void;
