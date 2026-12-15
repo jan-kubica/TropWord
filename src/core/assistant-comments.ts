@@ -99,7 +99,7 @@ async function readAll(pkg: ReadOnlyZip, names: readonly string[]): Promise<Arra
 }
 
 /** Comments of the assistant in XML parts that no relationship or content type marks as comments (the export refuses them). */
-const COMMENT_ELEMENT_TAG = /<(?:[\w.-]+:)?comment(?=\s|\/|>)/;
+const COMMENT_ELEMENT_TAG = /<(?:[^\s<>:/!?]+:)?comment(?=\s|\/|>)/;
 
 async function countOrphanAssistantComments(pkg: ReadOnlyZip, commentParts: readonly string[], assistant: string): Promise<number> {
   const key = `assistant-comments:orphans:${assistant}:${commentParts.join('\u0000')}`;

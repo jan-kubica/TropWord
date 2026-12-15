@@ -43,8 +43,17 @@ function memoPromise<K, T>(map: Map<K, Promise<T>>, key: K, compute: () => Promi
   return promise;
 }
 
-function wrapZipArchive(archive: ZipArchive): ReadOnlyZip {
+function wrapZipArchive(archive: ZipArchive, view: Uint8Array): ReadOnlyZip {
   const pathList = Object.freeze(archive.paths());
+  // ZipArchive checks CRC-32 when it inflates an entry; JSZip (which every caller used before) does not. A package
+  // with a wrong CRC on one entry must read exactly as before (review of perf-1), so a failed entry read falls back
+  // to JSZip for that entry instead of failing the whole operation.
+  let lenient: Promise<JSZip> | undefined;
+  const leniently = async (name: string): Promise<Uint8Array | undefined> => {
+    lenient ??= JSZip.loadAsync(view);
+    const file = (await lenient).file(name);
+    return file && !file.dir ? file.async('uint8array') : undefined;
+  };
   const bytesCache = new Map<string, Promise<Uint8Array | undefined>>();
   const textCache = new Map<string, Promise<string | undefined>>();
   const xmlCache = new Map<string, Promise<string | undefined>>();
@@ -54,7 +63,12 @@ function wrapZipArchive(archive: ZipArchive): ReadOnlyZip {
     if (!archive.has(name)) return Promise.resolve(undefined);
     return memoPromise(bytesCache, name, async () => {
       const entry = archive.entry(name);
-      return entry ? entry.bytes() : undefined;
+      if (!entry) return undefined;
+      try {
+        return await entry.bytes();
+      } catch {
+        return leniently(name);
+      }
     });
   };
 
@@ -161,7 +175,7 @@ export function readZipPackage(input: ZipBytesInput): Promise<ReadOnlyZip> {
     return hit.pkg;
   }
   const pkg = ZipArchive.read(view)
-    .then(wrapZipArchive)
+    .then((archive) => wrapZipArchive(archive, view))
     .catch(() => JSZip.loadAsync(view).then(wrapJSZip));
   const entry: CacheEntry = { byteLength: view.byteLength, pkg };
   packageCache.set(key, entry);

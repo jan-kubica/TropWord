@@ -2225,20 +2225,25 @@ export class LexDocxHubService {
       const decisions: LawyerDecisionRecord[] = [];
       let stoppedAt: { changeId: string; reason: string } | undefined;
       let mutated = false;
-      for (const changeId of changeIds) {
-        const outcome = this.applyOneApproval(docId, session, byId, listed, ownAuthors, changeId, { skipAlreadyApproved: true });
-        if (!outcome.ok) {
-          stoppedAt = { changeId, reason: outcome.reason };
-          break;
+      try {
+        for (const changeId of changeIds) {
+          const outcome = this.applyOneApproval(docId, session, byId, listed, ownAuthors, changeId, { skipAlreadyApproved: true });
+          if (!outcome.ok) {
+            stoppedAt = { changeId, reason: outcome.reason };
+            break;
+          }
+          approvedCount += 1;
+          approvedChangeIds.push(...outcome.changeIds);
+          if (outcome.decision) {
+            decisions.push(outcome.decision);
+            mutated = true;
+          }
         }
-        approvedCount += 1;
-        approvedChangeIds.push(...outcome.changeIds);
-        if (outcome.decision) {
-          decisions.push(outcome.decision);
-          mutated = true;
-        }
+      } finally {
+        // An approval that is already in memory reaches session.json even when a later one throws (the single-change
+        // loop saved after every approval).
+        if (mutated) this.persistSession(session);
       }
-      if (mutated) this.persistSession(session);
       const snapshot = await this.snapshotOf(session);
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);

@@ -264,3 +264,41 @@ test('perf-1 apply_typography batch on fixture umowa-lo.docx produces the same d
   assert.deepEqual(batched.changes, sequential.changes, 'batched typography trackedChanges & reasons must match sequential');
   assert.equal(batched.docXml, sequential.docXml, 'batched typography word/document.xml must match sequential (modulo timestamps/rsids)');
 });
+
+test('perf-1 apply_typography batch: two insertions in one paragraph give the same document as the one-by-one path (folio numbers the w:id of one batch in its own order; text, reasons and structure are identical)', async (t) => {
+  const body =
+    '<w:p><w:r><w:t>Akapit pierwszy zawiera kwotę bazową do zmiany oraz drugi termin.</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:t>Akapit drugi opisuje zakres usług oraz termin odbioru.</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:t>Akapit trzeci dotyczy kar umownych za opóźnienie.</w:t></w:r></w:p>' +
+    FOREIGN;
+  const run = async (forceSequential: boolean) => {
+    const { hub, docId } = await open(t, 'folio', body);
+    for (const e of [
+      { anchorId: 'p_001', oldText: 'kwotę bazową', newText: 'kwotę bazową "nową" w wysokości 100 zł - netto', reason: 'R1a' },
+      { anchorId: 'p_001', oldText: 'drugi termin', newText: 'drugi termin "nowy" w art. 3 - 7 dni', reason: 'R1b' },
+      { anchorId: 'p_002', oldText: 'zakres usług', newText: 'zakres usług "nowych" w ramach umowy', reason: 'R2' },
+      { anchorId: 'p_003', oldText: 'kar umownych', newText: 'kar umownych "nowych" w kwocie 20 zł', reason: 'R3' },
+    ]) {
+      const res = await call(hub, 'propose_edit', { docId, ...e });
+      assert.equal(res.status, 'applied', JSON.stringify(res));
+    }
+    if (forceSequential) {
+      const sess = (hub as unknown as { sessions: Map<string, { typographyInsertionsBatched: unknown; typographyInsertion: (u: unknown) => Promise<string | null> }> }).sessions.get(docId)!;
+      sess.typographyInsertionsBatched = async (wave: unknown[]) => sess.typographyInsertion(wave[0]);
+    }
+    const typo = await call(hub, 'apply_typography', { docId, scope: 'new_changes_only' });
+    assert.equal(typo.status, 'applied', JSON.stringify(typo));
+    const zip = await JSZip.loadAsync((await hub.getWorkingCopy(docId)).bytes);
+    const docXml = (await zip.file('word/document.xml')!.async('string'))
+      .replace(/w:date="[^"]*"/g, 'w:date="D"').replace(/w16du:dateUtc="[^"]*"/g, 'w16du:dateUtc="D"').replace(/w:rsid\w*="[^"]*"/g, 'w:rsid="R"');
+    const changes = (await inspect(hub, docId)).trackedChanges.map(({ changeId, author, kind, oldText, newText, reason }) => ({ changeId, author, kind, oldText, newText, reason }));
+    return { docXml, changes };
+  };
+  const batched = await run(false);
+  const sequential = await run(true);
+  const noIds = (r: typeof batched) => ({
+    xml: r.docXml.replace(/w:id="\d+"/g, 'w:id="N"'),
+    changes: r.changes.map(({ changeId: _id, ...rest }) => rest).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+  });
+  assert.deepEqual(noIds(batched), noIds(sequential));
+});

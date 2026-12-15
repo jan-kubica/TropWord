@@ -2579,14 +2579,15 @@ export class FolioEngineSession implements EngineSession {
       if (step >= initial.length) {
         return refuse('nie zastosowano: po zmianie typografii wstawka Asystenta nadal ma tekst do zmiany (sprawdzono reguły typografii jeszcze raz na tekście po zapisie); przywrócono stan sprzed typografii.');
       }
-      // Take at most one insertion per paragraph per wave so edits and proposal records are independent.
+      // A wave is the longest prefix of the pending insertions (in document order) with distinct paragraphs: edits and
+      // proposal records stay independent, and the order is exactly the sequential order, so folio hands out the same
+      // new w:ids as the one-by-one path (review: skipping a second insertion of a paragraph reordered them).
       const seenAnchors = new Set<string>();
       const wave: TypographyUpdate[] = [];
       for (const item of pending) {
-        if (!seenAnchors.has(item.para.anchorId)) {
-          seenAnchors.add(item.para.anchorId);
-          wave.push(item);
-        }
+        if (seenAnchors.has(item.para.anchorId)) break;
+        seenAnchors.add(item.para.anchorId);
+        wave.push(item);
       }
       const refused = wave.length === 1
         ? await this.typographyInsertion(wave[0])
