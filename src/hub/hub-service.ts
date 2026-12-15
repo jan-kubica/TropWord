@@ -63,11 +63,15 @@ import { exportBytesForClient, roundDateToMinuteIso } from '../core/export-layer
 import { listFormattingRevisions } from '../core/format-revisions';
 import { commentIdentityRefusal, protectedCommentsRefusal } from './editor-comment-identity';
 import { findStoryAnchorByParaId, listStoryAnchors, storyAnchorRefusal } from '../core/story-anchors';
+import { parseDocxBuffer } from '../core/docx-model';
 import {
   advanceParagraphIdLedger,
+  carryForwardLedgerOnEpochBump,
   createInitialLedger,
   extractParagraphEntries,
   malformedStableIdMessage,
+  mergeParagraphIdLedgers,
+  parsePersistedLedger,
   parseStableParaIdInput,
   resolveStableId,
   sanitizeParagraphIdLedger,
@@ -1064,7 +1068,7 @@ export class LexDocxHubService {
       throw unreadableFile(sourcePath, error);
     }
 
-    const session = await this.openSession(sourceBuffer, {
+    const openMeta: EngineOpenMeta = {
       docId,
       fileName,
       originalPath: realOriginal,
@@ -1074,8 +1078,22 @@ export class LexDocxHubService {
       mode,
       docRevision: 1,
       lastCheckpointAt: restoredFromCheckpoint ? fs.statSync(workingPath).mtime.toISOString() : null,
-    }).catch((error: unknown) => { throw unreadableFile(sourcePath, error); });
+    };
+    const session = await this.openSession(sourceBuffer, openMeta).catch((error: unknown) => {
+      throw unreadableFile(sourcePath, error);
+    });
     const model = session.projection;
+
+    const rawPersistedLedger = parsePersistedLedger(raw?.paragraphIds);
+    const needsOriginalBaseline = Boolean(
+      restoredFromCheckpoint &&
+        raw &&
+        (!rawPersistedLedger ||
+          (rawPersistedLedger.rev !== undefined && rawPersistedLedger.rev < raw.docRevision)),
+    );
+    const originalEntries = needsOriginalBaseline
+      ? await this.extractOriginalParagraphEntries(originalBuffer, openMeta)
+      : undefined;
 
     this.restoreSidecarForLoadedSession({
       docId,
@@ -1086,6 +1104,7 @@ export class LexDocxHubService {
       sourceBuffer,
       raw,
       reset,
+      originalEntries,
     });
 
     // R4g D10: the lawyer learns at opening that the export will refuse this package, not at the end of the work.
@@ -1116,6 +1135,19 @@ export class LexDocxHubService {
     };
   }
 
+  private async extractOriginalParagraphEntries(
+    originalBuffer: Buffer,
+    meta: EngineOpenMeta,
+  ): Promise<ParagraphLedgerEntry[] | undefined> {
+    try {
+      const withIds = await withParaIds(originalBuffer);
+      const parsed = await parseDocxBuffer(withIds, meta);
+      return extractParagraphEntries(parsed.blocks);
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * R-WC2: restores persisted sidecar metadata into a freshly opened or reloaded session.
    * - Happy path (matching `workingSha256`, legacy sidecar without `workingSha256`, or non-checkpoint load):
@@ -1135,27 +1167,40 @@ export class LexDocxHubService {
     reset?: boolean;
     /** D17 / R-WC1: true when invoked during an explicit reload after an external disk change. */
     externalReload?: boolean;
+    /** D17 / m3: baseline paragraph entries from `X.docx` when opening a checkpoint whose ledger is missing or stale. */
+    originalEntries?: readonly ParagraphLedgerEntry[];
   }): void {
-    const { docId, session, workingPath, sessionPath, restoredFromCheckpoint, sourceBuffer, raw, reset, externalReload } = params;
+    const { docId, session, workingPath, sessionPath, restoredFromCheckpoint, sourceBuffer, raw, reset, externalReload, originalEntries } = params;
     const currentEntries = extractParagraphEntries(session.projection.blocks);
-    const prevKnownEpoch = Math.max(
-      this.paragraphIdLedgers.get(docId)?.epoch ?? 0,
-      typeof raw?.paragraphIds?.epoch === 'number' && Number.isInteger(raw.paragraphIds.epoch) && raw.paragraphIds.epoch >= 1
-        ? raw.paragraphIds.epoch
-        : 0,
-    );
+    const previousInMemoryLedger = this.paragraphIdLedgers.get(docId);
+    const previousCommittedEntries = this.lastCommittedParagraphs.get(docId);
+    const persistedLedger = parsePersistedLedger(raw?.paragraphIds);
+    const combinedPreviousLedger = mergeParagraphIdLedgers(persistedLedger, previousInMemoryLedger);
+
     this.externalWorkingCopyWarnings.delete(docId);
     if (reset || !raw) {
       this.workingSidecarSha256.delete(docId);
       this.confirmedAuthorAliases.delete(docId);
       this.approvedChanges.delete(docId);
-      if (reset) {
-        this.paragraphIdLedgers.set(docId, createInitialLedger(currentEntries, prevKnownEpoch + 1));
-      } else {
-        this.paragraphIdLedgers.set(docId, createInitialLedger(currentEntries, 1));
+      if (!raw) {
+        // D17 / M1: carry forward in-memory history on reset or reload without sidecar; fresh open gets initial ledger.
+        if (reset || previousInMemoryLedger || previousCommittedEntries) {
+          this.paragraphIdLedgers.set(
+            docId,
+            carryForwardLedgerOnEpochBump({
+              previousLedger: previousInMemoryLedger,
+              previousEntries: previousCommittedEntries,
+              nextEntries: currentEntries,
+              nextRevision: session.projection.docRevision,
+              markChangedTextRemoved: true,
+            }),
+          );
+        } else {
+          this.paragraphIdLedgers.set(docId, createInitialLedger(currentEntries, 1, session.projection.docRevision));
+        }
+        this.lastCommittedParagraphs.set(docId, currentEntries);
+        return;
       }
-      this.lastCommittedParagraphs.set(docId, currentEntries);
-      if (!raw) return;
     }
 
     const expectedWorkingSha256 =
@@ -1237,11 +1282,32 @@ export class LexDocxHubService {
       if (bound.length > 0) this.approvedChanges.set(docId, new Map(bound.map((id) => [id, prints[id]])));
       else this.approvedChanges.delete(docId);
 
-      // D17: restore paragraphId ledger on normal checkpoint reopen, or bump epoch & clear on fresh/reset/external reload.
-      if (reset || !restoredFromCheckpoint || externallyEditedWorkingCopy || externalReload) {
-        this.paragraphIdLedgers.set(docId, createInitialLedger(currentEntries, prevKnownEpoch > 0 ? prevKnownEpoch + 1 : 1));
+      // D17 / M1 / m3: restore paragraphId ledger on normal checkpoint reopen, or carry forward across epoch bumps
+      // (reset, external reload, externally modified working copy, fresh load with orphaned sidecar, or missing/stale ledger).
+      const staleOrMissingLedger = Boolean(
+        restoredFromCheckpoint &&
+          (!persistedLedger || (persistedLedger.rev !== undefined && persistedLedger.rev < raw.docRevision)),
+      );
+      if (reset || !restoredFromCheckpoint || externallyEditedWorkingCopy || externalReload || staleOrMissingLedger) {
+        const baselineEntries =
+          originalEntries && previousCommittedEntries
+            ? [...originalEntries, ...previousCommittedEntries]
+            : (previousCommittedEntries ?? originalEntries);
+        this.paragraphIdLedgers.set(
+          docId,
+          carryForwardLedgerOnEpochBump({
+            previousLedger: combinedPreviousLedger,
+            previousEntries: baselineEntries,
+            nextEntries: currentEntries,
+            nextRevision: session.projection.docRevision,
+            markChangedTextRemoved: true,
+          }),
+        );
       } else {
-        this.paragraphIdLedgers.set(docId, sanitizeParagraphIdLedger(raw.paragraphIds, currentEntries));
+        this.paragraphIdLedgers.set(
+          docId,
+          sanitizeParagraphIdLedger(raw.paragraphIds, currentEntries, session.projection.docRevision),
+        );
       }
       this.lastCommittedParagraphs.set(docId, currentEntries);
 
@@ -1771,7 +1837,7 @@ export class LexDocxHubService {
         );
       }
 
-      const nextSession = await this.openSession(sourceBuffer, {
+      const reloadMeta: EngineOpenMeta = {
         docId,
         fileName: current.fileName,
         originalPath: realOriginal,
@@ -1781,13 +1847,21 @@ export class LexDocxHubService {
         mode: current.mode,
         docRevision: 1,
         lastCheckpointAt: loadFromWorking ? fs.statSync(workingPath).mtime.toISOString() : null,
-      }).catch((error: unknown) => {
+      };
+      const nextSession = await this.openSession(sourceBuffer, reloadMeta).catch((error: unknown) => {
         throw unreadableFile(sourcePath, error);
       });
       const model = nextSession.projection;
 
       const externalDiskChange = workChange === 'changed' || workChange === 'created' || origChange === 'changed';
       if (loadFromWorking && raw) {
+        const rawPersistedLedger = parsePersistedLedger(raw.paragraphIds);
+        const needsOriginalBaseline =
+          !rawPersistedLedger ||
+          (rawPersistedLedger.rev !== undefined && rawPersistedLedger.rev < raw.docRevision);
+        const originalEntries = needsOriginalBaseline
+          ? await this.extractOriginalParagraphEntries(originalBuffer, reloadMeta)
+          : undefined;
         this.restoreSidecarForLoadedSession({
           docId,
           session: nextSession,
@@ -1797,20 +1871,29 @@ export class LexDocxHubService {
           sourceBuffer,
           raw,
           externalReload: externalDiskChange,
+          originalEntries,
         });
       } else {
-        const prevEpoch = Math.max(
-          this.paragraphIdLedgers.get(docId)?.epoch ?? 0,
-          typeof raw?.paragraphIds?.epoch === 'number' && Number.isInteger(raw.paragraphIds.epoch) && raw.paragraphIds.epoch >= 1
-            ? raw.paragraphIds.epoch
-            : 0,
+        const prevLedger = mergeParagraphIdLedgers(
+          parsePersistedLedger(raw?.paragraphIds),
+          this.paragraphIdLedgers.get(docId),
         );
+        const prevEntries = this.lastCommittedParagraphs.get(docId);
         const reloadedEntries = extractParagraphEntries(nextSession.projection.blocks);
         this.externalWorkingCopyWarnings.delete(docId);
         this.workingSidecarSha256.delete(docId);
         this.confirmedAuthorAliases.delete(docId);
         this.approvedChanges.delete(docId);
-        this.paragraphIdLedgers.set(docId, createInitialLedger(reloadedEntries, prevEpoch + 1));
+        this.paragraphIdLedgers.set(
+          docId,
+          carryForwardLedgerOnEpochBump({
+            previousLedger: prevLedger,
+            previousEntries: prevEntries,
+            nextEntries: reloadedEntries,
+            nextRevision: model.docRevision,
+            markChangedTextRemoved: true,
+          }),
+        );
         this.lastCommittedParagraphs.set(docId, reloadedEntries);
         this.decisions.delete(docId);
         this.internalComments.delete(docId);
@@ -4114,18 +4197,16 @@ export class LexDocxHubService {
     }
 
     const docId = String(args.docId || this.activeDocId || '');
-    const session = this.sessions.get(docId);
-    if (!session) {
+    const initialSession = this.sessions.get(docId);
+    if (!initialSession) {
       return {
         status: 'rejected',
         reason: `nie zastosowano: brak otwartego dokumentu o docId="${docId}". Najpierw wywołaj open_document.`,
       };
     }
 
-    const model = session.projection;
-
     if (toolName === 'inspect_document') {
-      const snapshot = await this.snapshotOf(session, 'full');
+      const snapshot = await this.snapshotOf(initialSession, 'full');
       const sectionFilter =
         typeof args.sectionFilter === 'string' && args.sectionFilter.trim()
           ? args.sectionFilter.trim().toLowerCase()
@@ -4170,7 +4251,7 @@ export class LexDocxHubService {
         ...(snapshot.authorAliasWarnings?.length ? { authorAliasWarnings: snapshot.authorAliasWarnings } : {}),
         ...(snapshot.confirmedAuthorAliases?.length ? { confirmedAuthorAliases: snapshot.confirmedAuthorAliases } : {}),
         // R4h C (additive): the paragraphs of headers, footers, footnotes and endnotes, with their part. Read-only.
-        ...(await this.storyAnchorsOf(session).then((list) => list.length > 0 ? { storyAnchors: list } : {})),
+        ...(await this.storyAnchorsOf(initialSession).then((list) => list.length > 0 ? { storyAnchors: list } : {})),
         trackedChanges: snapshot.trackedChanges.map((change) => ({
           ...change, verificationDisplay: change.verifications.map(formatVerificationDisplay),
         })),
@@ -4185,6 +4266,17 @@ export class LexDocxHubService {
     }
 
     return this.enqueueForDoc(docId, async () => {
+      // D17 / m1: re-read session & model inside the queue so a queued reload/editorSave/reset/thread delete
+      // that swapped `this.sessions` ahead of this call is always observed before pid resolution and validation.
+      const session = this.sessions.get(docId);
+      if (!session) {
+        return {
+          status: 'rejected',
+          reason: `nie zastosowano: brak otwartego dokumentu o docId="${docId}". Najpierw wywołaj open_document.`,
+        };
+      }
+      const model = session.projection;
+
       // PROP-08 / A16: an optional expectedDocRevision pins the version the proposal was written against.
       const proposal = ['propose_edit', 'propose_insert_paragraph', 'propose_comment'].includes(toolName);
       if (proposal && args.expectedDocRevision !== undefined && typeof args.expectedDocRevision !== 'number') {

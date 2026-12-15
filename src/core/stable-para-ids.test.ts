@@ -4,8 +4,10 @@ import JSZip from 'jszip';
 import {
   PARAGRAPH_ID_LEDGER_CAP,
   advanceParagraphIdLedger,
+  carryForwardLedgerOnEpochBump,
   createInitialLedger,
   formatStableParaId,
+  hashParagraphText,
   malformedStableIdMessage,
   parseStableParaIdInput,
   resolveStableId,
@@ -20,10 +22,16 @@ import { withPackageSkeleton } from '../../tests/helpers/valid-package';
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
 
-test('D17 formatStableParaId formats 1–8 hex digits as pid_<8 uppercase hex> and rejects invalid values', () => {
+test('D17 formatStableParaId formats 1–8 hex digits (< 0x80000000, > 0) as pid_<8 uppercase hex> and omits invalid/high values (m4)', () => {
   assert.equal(formatStableParaId('1a000001'), 'pid_1A000001');
   assert.equal(formatStableParaId('00000001'), 'pid_00000001');
+  assert.equal(formatStableParaId('7fffffff'), 'pid_7FFFFFFF');
   assert.equal(formatStableParaId('1a'), 'pid_0000001A');
+  // m4: 0x00000000 and >= 0x80000000 cannot be bound by Folio -> omitted
+  assert.equal(formatStableParaId('00000000'), undefined);
+  assert.equal(formatStableParaId('80000000'), undefined);
+  assert.equal(formatStableParaId('9A000001'), undefined);
+  assert.equal(formatStableParaId('FFFFFFFF'), undefined);
   assert.equal(formatStableParaId(''), undefined);
   assert.equal(formatStableParaId(undefined), undefined);
   assert.equal(formatStableParaId('123456789'), undefined);
@@ -82,6 +90,8 @@ test('D17 ledger diff detects removed vs merged (Folio join rule) and follows mu
   assert.equal(mergedRes.ok, false);
   if (!mergedRes.ok) {
     assert.equal(mergedRes.code, 'merged');
+    assert.match(mergedRes.reason, /w wersji 2/);
+    assert.doesNotMatch(mergedRes.reason, /rev\./);
     assert.match(mergedRes.reason, /pid_10000002/);
     assert.match(mergedRes.reason, /p_001/);
     assert.match(mergedRes.reason, /odczytaj dokument ponownie \(inspect_document\)/);
@@ -130,9 +140,11 @@ test('D17 ledger enforces cap of 2000 entries on issued and removed (evicting ol
     text: `Akapit ${i + 1}`,
   }));
   let ledger = createInitialLedger(initialEntries, 1);
-  assert.equal(ledger.issued.length, 2000);
-  assert.equal(ledger.issued[0], initialEntries[50]!.stableId);
-  assert.equal(ledger.issued.at(-1), initialEntries[2049]!.stableId);
+  const issuedKeys = Object.keys(ledger.issued);
+  assert.equal(issuedKeys.length, 2000);
+  assert.equal(issuedKeys[0], initialEntries[50]!.stableId);
+  assert.equal(issuedKeys.at(-1), initialEntries[2049]!.stableId);
+  assert.match(ledger.issued[issuedKeys[0]!]!, /^[0-9a-f]{12}$/);
 
   // Remove 2050 paragraphs across two revisions: rev 2 removes first 100, rev 3 removes remaining 1950.
   const midEntries = initialEntries.slice(100);
@@ -151,16 +163,61 @@ test('D17 ledger enforces cap of 2000 entries on issued and removed (evicting ol
   assert.ok(ledger.removed[initialEntries[2049]!.stableId]);
 });
 
-test('D17 sanitizeParagraphIdLedger tolerates missing, old, or malformed sidecar data', () => {
+test('D17 carryForwardLedgerOnEpochBump preserves removed, marks missing and text-changed ids removed (M1)', () => {
+  const initial: ParagraphLedgerEntry[] = [
+    { anchorId: 'p_001', stableId: 'pid_10000001', container: 'body', text: 'Bez zmian.' },
+    { anchorId: 'p_002', stableId: 'pid_10000002', container: 'body', text: 'Stara treść.' },
+    { anchorId: 'p_003', stableId: 'pid_00000001', container: 'body', text: 'Wstawiony.' },
+  ];
+  let ledger = createInitialLedger(initial, 1, 2);
+  ledger = { ...ledger, removed: { pid_10000099: { kind: 'removed', rev: 1 } } };
+
+  const afterReload: ParagraphLedgerEntry[] = [
+    { anchorId: 'p_001', stableId: 'pid_10000001', container: 'body', text: 'Bez zmian.' },
+    { anchorId: 'p_002', stableId: 'pid_10000002', container: 'body', text: 'Zupełnie nowa treść po Google Docs.' },
+  ];
+  const carried = carryForwardLedgerOnEpochBump({
+    previousLedger: ledger,
+    previousEntries: initial,
+    nextEntries: afterReload,
+    nextRevision: 1,
+    markChangedTextRemoved: true,
+  });
+  assert.equal(carried.epoch, 2);
+  assert.deepEqual(carried.removed['pid_10000099'], { kind: 'removed', rev: 1 }, 'keeps prior removed entries');
+  assert.deepEqual(carried.removed['pid_00000001'], { kind: 'removed', rev: 1 }, 'marks vanished issued id removed');
+  assert.deepEqual(carried.removed['pid_10000002'], { kind: 'removed', rev: 1 }, 'marks text-changed id removed');
+  assert.equal(carried.removed['pid_10000001'], undefined, 'unchanged paragraph stays valid');
+
+  const unchangedRes = resolveStableId({ stableId: 'pid_10000001', entries: afterReload, ledger: carried, docRevision: 1, tool: 'propose_edit' });
+  assert.equal(unchangedRes.ok, true);
+  const changedRes = resolveStableId({ stableId: 'pid_10000002', entries: afterReload, ledger: carried, docRevision: 1, tool: 'propose_edit' });
+  assert.equal(changedRes.ok, false);
+  if (!changedRes.ok) {
+    assert.equal(changedRes.code, 'ambiguous');
+    assert.doesNotMatch(changedRes.reason, /rev\./);
+  }
+  const notFoundRes = resolveStableId({ stableId: 'pid_77777777', entries: afterReload, ledger: carried, docRevision: 1, tool: 'propose_edit' });
+  assert.equal(notFoundRes.ok, false);
+  if (!notFoundRes.ok) {
+    assert.equal(notFoundRes.code, 'not_found');
+    assert.match(notFoundRes.reason, /w aktualnej wersji 1 dokumentu/);
+    assert.doesNotMatch(notFoundRes.reason, /wszystkie|rev\./);
+  }
+});
+
+test('D17 sanitizeParagraphIdLedger tolerates missing, legacy array-issued, or malformed sidecar data', () => {
   const current: ParagraphLedgerEntry[] = [
     { anchorId: 'p_001', stableId: 'pid_10000001', container: 'body', text: 'Alfa' },
   ];
   assert.deepEqual(sanitizeParagraphIdLedger(undefined, current), {
     epoch: 1,
-    issued: ['pid_10000001'],
+    rev: 1,
+    issued: { pid_10000001: hashParagraphText('Alfa') },
     removed: {},
   });
 
+  // Legacy array-form `issued` still loads cleanly
   const restored = sanitizeParagraphIdLedger(
     {
       epoch: 3,
@@ -173,9 +230,14 @@ test('D17 sanitizeParagraphIdLedger tolerates missing, old, or malformed sidecar
       },
     },
     current,
+    5,
   );
   assert.equal(restored.epoch, 3);
-  assert.deepEqual(restored.issued, ['pid_10000001', 'pid_00000001']);
+  assert.equal(restored.rev, 5);
+  assert.deepEqual(restored.issued, {
+    pid_00000001: '',
+    pid_10000001: hashParagraphText('Alfa'),
+  });
   assert.deepEqual(restored.removed, {
     pid_00000001: { kind: 'removed', rev: 4 },
     pid_10000002: { kind: 'merged', into: 'pid_10000001', rev: 5 },

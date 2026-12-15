@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { DocumentBlock } from './types';
 import { getNormalizedParagraphText } from './anchor-validator';
 import type { StoryAnchor } from './story-anchors';
@@ -8,8 +9,13 @@ import type { StoryAnchor } from './story-anchors';
  * Positional anchors (`p_NNN`, `tbl_N.r_R.c_C.p_P`) shift whenever paragraphs are inserted,
  * deleted, split, or merged. Stable paragraph ids follow the paragraph across edits, saves,
  * and reopens. The hub keeps a size-capped per-document ledger in `X.asystent.session.json`
- * so vanished, merged, and reissued ids (such as Folio's low ids `00000001` after reject +
- * reopen + insert) are detected and refused clearly instead of silently landing on another clause.
+ * so vanished, merged, externally altered, and reissued ids (such as Folio's low ids
+ * `00000001` after reject/reset/reload + insert) are detected and refused clearly instead of
+ * silently landing on another clause.
+ *
+ * Capacity note (m6): both `issued` and `removed` are capped at `PARAGRAPH_ID_LEDGER_CAP`
+ * (2000) entries to keep the sidecar bounded; ids evicted beyond that cap are no longer
+ * remembered and could theoretically be reissued without detection.
  */
 export const STABLE_PARA_ID_PREFIX = 'pid_';
 export const PARAGRAPH_ID_LEDGER_CAP = 2000;
@@ -17,21 +23,31 @@ export const PARAGRAPH_ID_LEDGER_CAP = 2000;
 const VALID_STABLE_ID_RE = /^pid_([0-9a-fA-F]{8})$/;
 const HEX_1_TO_8_RE = /^[0-9a-fA-F]{1,8}$/;
 const BARE_HEX_8_RE = /^[0-9a-fA-F]{8}$/;
+const SHORT_HASH_RE = /^[0-9a-f]{12}$/;
 
 export interface RemovedParagraphIdEntry {
   kind: 'removed' | 'merged';
   /** Present when `kind === 'merged'`: `stableId` of the surviving next paragraph that absorbed this one. */
   into?: string;
-  /** Document revision at which this `stableId` vanished. */
+  /** Document revision at which this `stableId` vanished or was invalidated. */
   rev: number;
 }
 
 export interface ParagraphIdLedger {
-  /** Monotonically incremented when the working copy is reloaded from an external change (R-WC1) or reset. */
+  /** Monotonically incremented on external reload (R-WC1), reset, or missing/stale ledger recovery. */
   epoch: number;
-  /** Stable ids seen in this epoch (capped to `PARAGRAPH_ID_LEDGER_CAP`). */
-  issued: string[];
-  /** Stable ids that vanished in this epoch (capped to `PARAGRAPH_ID_LEDGER_CAP`). */
+  /** Document revision of the last commit that updated this ledger (detects stale/downgraded sidecars). */
+  rev?: number;
+  /**
+   * Stable ids issued in this session mapped to a 12-hex SHA-256 hash of their normalized text.
+   * Carried forward across epoch bumps so missing or text-changed ids are moved into `removed`.
+   * Capped at `PARAGRAPH_ID_LEDGER_CAP` entries (evicted ids beyond the cap can be reissued).
+   */
+  issued: Record<string, string>;
+  /**
+   * Stable ids that vanished or were invalidated by an external change/reset.
+   * Capped at `PARAGRAPH_ID_LEDGER_CAP` entries (evicted ids beyond the cap can be reissued).
+   */
   removed: Record<string, RemovedParagraphIdEntry>;
 }
 
@@ -50,8 +66,20 @@ export type StableParaIdInputParse =
   | { kind: 'valid'; stableId: string; hex: string }
   | { kind: 'malformed'; raw: string; missingPrefix: boolean };
 
-/** Formats a raw `w14:paraId` hex value (1–8 hex digits) as `pid_<8 uppercase hex>`. */
+/**
+ * Formats a raw `w14:paraId` hex value (1–8 hex digits) as `pid_<8 uppercase hex>`.
+ * Per OOXML Word 2010 (`ST_LongHexNumber`) and Folio's binding contract (m4), values `0x00000000`
+ * and `>= 0x80000000` are invalid / cannot be bound by Folio and return `undefined` so `stableId` is omitted.
+ */
 export function formatStableParaId(rawHex: string | undefined): string | undefined {
+  if (!rawHex || !HEX_1_TO_8_RE.test(rawHex)) return undefined;
+  const value = Number.parseInt(rawHex, 16);
+  if (!Number.isFinite(value) || value <= 0 || value >= 0x80000000) return undefined;
+  return `${STABLE_PARA_ID_PREFIX}${rawHex.toUpperCase().padStart(8, '0')}`;
+}
+
+/** Formats any 1–8 hex `w14:paraId` (including >= 0x80000000) for story-part refusal matching. */
+export function normalizeStoryParaIdHex(rawHex: string | undefined): string | undefined {
   if (!rawHex || !HEX_1_TO_8_RE.test(rawHex)) return undefined;
   return `${STABLE_PARA_ID_PREFIX}${rawHex.toUpperCase().padStart(8, '0')}`;
 }
@@ -76,6 +104,15 @@ export function parseStableParaIdInput(raw: string): StableParaIdInputParse {
     return { kind: 'malformed', raw, missingPrefix: false };
   }
   return { kind: 'positional' };
+}
+
+function normalizeWs(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** Compact 12-hex SHA-256 fingerprint of normalized visible paragraph text (no contract text stored). */
+export function hashParagraphText(text: string): string {
+  return crypto.createHash('sha256').update(normalizeWs(text), 'utf8').digest('hex').slice(0, 12);
 }
 
 /** Collects ordered body and table-cell paragraphs that carry a `stableId`. */
@@ -111,18 +148,20 @@ export function extractParagraphEntries(blocks: readonly DocumentBlock[]): Parag
   return entries;
 }
 
-function capIssued(issued: readonly string[], cap = PARAGRAPH_ID_LEDGER_CAP): string[] {
-  if (issued.length <= cap) return [...issued];
-  return issued.slice(issued.length - cap);
+/** Caps `issued` to the `cap` most recently added/updated entries (evicted ids beyond cap can be reissued). */
+function capIssued(issued: Record<string, string>, cap = PARAGRAPH_ID_LEDGER_CAP): Record<string, string> {
+  const entries = Object.entries(issued);
+  if (entries.length <= cap) return { ...issued };
+  return Object.fromEntries(entries.slice(entries.length - cap));
 }
 
+/** Caps `removed` to `cap` entries, evicting lowest revision numbers first (evicted ids beyond cap can be reissued). */
 function capRemoved(
   removed: Record<string, RemovedParagraphIdEntry>,
   cap = PARAGRAPH_ID_LEDGER_CAP,
 ): Record<string, RemovedParagraphIdEntry> {
   const entries = Object.entries(removed);
   if (entries.length <= cap) return { ...removed };
-  // Evict oldest revisions first while preserving insertion order for ties.
   const ranked = entries.map(([pid, entry], idx) => ({ pid, entry, idx }));
   ranked.sort((a, b) => a.entry.rev - b.entry.rev || a.idx - b.idx);
   const dropCount = ranked.length - cap;
@@ -134,59 +173,53 @@ function capRemoved(
   return kept;
 }
 
-/** Creates a fresh ledger for a newly opened, reset, or externally reloaded document epoch. */
+/** Creates a fresh ledger for a newly opened document with no prior history. */
 export function createInitialLedger(
   currentEntries: readonly ParagraphLedgerEntry[],
   epoch = 1,
+  rev = 1,
   cap = PARAGRAPH_ID_LEDGER_CAP,
 ): ParagraphIdLedger {
-  const seen = new Set<string>();
-  const issued: string[] = [];
+  const issued: Record<string, string> = {};
   for (const entry of currentEntries) {
-    if (!seen.has(entry.stableId)) {
-      seen.add(entry.stableId);
-      issued.push(entry.stableId);
+    if (!(entry.stableId in issued)) {
+      issued[entry.stableId] = hashParagraphText(entry.text);
     }
   }
   return {
     epoch: Math.max(1, Math.floor(epoch)),
+    rev: Math.max(0, Math.floor(rev)),
     issued: capIssued(issued, cap),
     removed: {},
   };
 }
 
-/**
- * Restores a persisted ledger from `X.asystent.session.json`, tolerating missing or partially
- * malformed fields (backward compatible with older sidecars). Never drops existing `removed`
- * entries even if a removed id appears in `currentEntries` (that overlap is how reissues are caught).
- */
-export function sanitizeParagraphIdLedger(
+/** Parses raw persisted `paragraphIds` without mutating or dropping prior history; returns undefined when absent/invalid. */
+export function parsePersistedLedger(
   raw: unknown,
-  currentEntries: readonly ParagraphLedgerEntry[],
   cap = PARAGRAPH_ID_LEDGER_CAP,
-): ParagraphIdLedger {
-  if (!raw || typeof raw !== 'object') {
-    return createInitialLedger(currentEntries, 1, cap);
-  }
+): ParagraphIdLedger | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
   const epoch = typeof obj.epoch === 'number' && Number.isInteger(obj.epoch) && obj.epoch >= 1 ? obj.epoch : 1;
+  const rev = typeof obj.rev === 'number' && Number.isInteger(obj.rev) && obj.rev >= 0 ? obj.rev : undefined;
 
-  const issuedSet = new Set<string>();
-  const issued: string[] = [];
+  const issued: Record<string, string> = {};
   if (Array.isArray(obj.issued)) {
+    // Backward compatibility with array-form `issued` (unknown text hash until refreshed).
     for (const item of obj.issued) {
       if (typeof item !== 'string') continue;
       const parsed = parseStableParaIdInput(item);
-      if (parsed.kind === 'valid' && !issuedSet.has(parsed.stableId)) {
-        issuedSet.add(parsed.stableId);
-        issued.push(parsed.stableId);
+      if (parsed.kind === 'valid' && !(parsed.stableId in issued)) {
+        issued[parsed.stableId] = '';
       }
     }
-  }
-  for (const entry of currentEntries) {
-    if (!issuedSet.has(entry.stableId)) {
-      issuedSet.add(entry.stableId);
-      issued.push(entry.stableId);
+  } else if (obj.issued && typeof obj.issued === 'object') {
+    for (const [key, val] of Object.entries(obj.issued as Record<string, unknown>)) {
+      const parsed = parseStableParaIdInput(key);
+      if (parsed.kind !== 'valid') continue;
+      const hash = typeof val === 'string' && (val === '' || SHORT_HASH_RE.test(val)) ? val : '';
+      issued[parsed.stableId] = hash;
     }
   }
 
@@ -198,25 +231,152 @@ export function sanitizeParagraphIdLedger(
       const entry = val as Record<string, unknown>;
       const kind = entry.kind === 'merged' ? 'merged' : entry.kind === 'removed' ? 'removed' : null;
       if (!kind) continue;
-      const rev = typeof entry.rev === 'number' && Number.isInteger(entry.rev) && entry.rev >= 0 ? entry.rev : 0;
+      const entryRev = typeof entry.rev === 'number' && Number.isInteger(entry.rev) && entry.rev >= 0 ? entry.rev : 0;
       let into: string | undefined;
       if (kind === 'merged' && typeof entry.into === 'string') {
         const parsedInto = parseStableParaIdInput(entry.into);
         if (parsedInto.kind === 'valid') into = parsedInto.stableId;
       }
-      removed[parsedKey.stableId] = into ? { kind, into, rev } : { kind, rev };
+      removed[parsedKey.stableId] = into ? { kind, into, rev: entryRev } : { kind, rev: entryRev };
     }
   }
 
   return {
     epoch,
+    ...(rev !== undefined ? { rev } : {}),
     issued: capIssued(issued, cap),
     removed: capRemoved(removed, cap),
   };
 }
 
-function normalizeWs(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+/** Merges two ledgers (e.g. persisted sidecar + in-memory session) so no issued or removed history is lost. */
+export function mergeParagraphIdLedgers(
+  base: ParagraphIdLedger | undefined,
+  overlay: ParagraphIdLedger | undefined,
+  cap = PARAGRAPH_ID_LEDGER_CAP,
+): ParagraphIdLedger | undefined {
+  if (!base) return overlay;
+  if (!overlay) return base;
+  const issued: Record<string, string> = { ...base.issued };
+  for (const [pid, hash] of Object.entries(overlay.issued)) {
+    if (hash || !(pid in issued)) {
+      delete issued[pid];
+      issued[pid] = hash;
+    }
+  }
+  const removed: Record<string, RemovedParagraphIdEntry> = { ...base.removed, ...overlay.removed };
+  const rev =
+    base.rev !== undefined && overlay.rev !== undefined
+      ? Math.max(base.rev, overlay.rev)
+      : (overlay.rev ?? base.rev);
+  return {
+    epoch: Math.max(base.epoch, overlay.epoch),
+    ...(rev !== undefined ? { rev } : {}),
+    issued: capIssued(issued, cap),
+    removed: capRemoved(removed, cap),
+  };
+}
+
+/**
+ * Restores a persisted ledger from `X.asystent.session.json` on a normal (non-external) reopen.
+ * Never drops existing `removed` entries even if a removed id appears in `currentEntries`.
+ */
+export function sanitizeParagraphIdLedger(
+  raw: unknown,
+  currentEntries: readonly ParagraphLedgerEntry[],
+  currentRevision = 1,
+  cap = PARAGRAPH_ID_LEDGER_CAP,
+): ParagraphIdLedger {
+  const parsed = parsePersistedLedger(raw, cap);
+  if (!parsed) {
+    return createInitialLedger(currentEntries, 1, currentRevision, cap);
+  }
+  const issued: Record<string, string> = { ...parsed.issued };
+  for (const entry of currentEntries) {
+    const hash = hashParagraphText(entry.text);
+    // Refresh unknown hash or append newly seen current entry without touching `removed`.
+    if (!(entry.stableId in issued) || issued[entry.stableId] === '') {
+      delete issued[entry.stableId];
+      issued[entry.stableId] = hash;
+    }
+  }
+  return {
+    epoch: parsed.epoch,
+    rev: parsed.rev ?? currentRevision,
+    issued: capIssued(issued, cap),
+    removed: parsed.removed,
+  };
+}
+
+/**
+ * M1 / m3: carries the ledger forward across an epoch bump (reset, external reload, externally edited
+ * working copy, or reopen with a missing/stale ledger) instead of clearing `removed` and `issued`:
+ *  (a) every id in `previousLedger.issued ∪ previousEntries` missing from `nextEntries` is marked `removed`;
+ *  (b) when `markChangedTextRemoved` is true, every id whose normalized text hash changed between
+ *      previous state and `nextEntries` is also marked `removed` (catches Google Docs renumbering and
+ *      external paragraph rewrites/replacements);
+ *  (c) all prior `removed` entries are preserved so any later reissue is refused as ambiguous.
+ */
+export function carryForwardLedgerOnEpochBump(params: {
+  previousLedger?: ParagraphIdLedger;
+  previousEntries?: readonly ParagraphLedgerEntry[];
+  nextEntries: readonly ParagraphLedgerEntry[];
+  nextRevision: number;
+  markChangedTextRemoved: boolean;
+  cap?: number;
+}): ParagraphIdLedger {
+  const cap = params.cap ?? PARAGRAPH_ID_LEDGER_CAP;
+  const nextEpoch = (params.previousLedger?.epoch ?? 0) + 1;
+  const removed: Record<string, RemovedParagraphIdEntry> = { ...(params.previousLedger?.removed ?? {}) };
+
+  const oldKnown = new Map<string, string>();
+  if (params.previousLedger) {
+    for (const [pid, hash] of Object.entries(params.previousLedger.issued)) {
+      oldKnown.set(pid, hash);
+    }
+  }
+  if (params.previousEntries) {
+    for (const entry of params.previousEntries) {
+      oldKnown.set(entry.stableId, hashParagraphText(entry.text));
+    }
+  }
+
+  const nextByPid = new Map<string, string>();
+  for (const entry of params.nextEntries) {
+    if (!nextByPid.has(entry.stableId)) {
+      nextByPid.set(entry.stableId, hashParagraphText(entry.text));
+    }
+  }
+
+  for (const [pid, oldHash] of oldKnown) {
+    const nextHash = nextByPid.get(pid);
+    if (nextHash === undefined) {
+      if (!removed[pid]) {
+        removed[pid] = { kind: 'removed', rev: params.nextRevision };
+      }
+    } else if (params.markChangedTextRemoved && oldHash.length > 0 && nextHash !== oldHash) {
+      if (!removed[pid]) {
+        removed[pid] = { kind: 'removed', rev: params.nextRevision };
+      }
+    }
+  }
+
+  // Carry old issued entries first, then refresh/add active entries at the tail so active paragraphs are last to evict.
+  const issued: Record<string, string> = {};
+  for (const [pid, hash] of oldKnown) {
+    issued[pid] = hash;
+  }
+  for (const [pid, hash] of nextByPid) {
+    delete issued[pid];
+    issued[pid] = hash;
+  }
+
+  return {
+    epoch: nextEpoch,
+    rev: Math.max(0, Math.floor(params.nextRevision)),
+    issued: capIssued(issued, cap),
+    removed: capRemoved(removed, cap),
+  };
 }
 
 /**
@@ -249,8 +409,9 @@ function looksMergedIntoNext(
 }
 
 /**
- * Diffs the committed paragraph list before and after a commit and returns the updated ledger.
- * - Any new `stableId` in `after` is appended to `issued` (never cleared from `removed`, so reissues stay detectable).
+ * Diffs the committed paragraph list before and after an in-session commit and returns the updated ledger.
+ * - Any active `stableId` in `after` has its normalized text hash updated in `issued` (never cleared from
+ *   `removed`, so reissues stay detectable).
  * - Any `stableId` present in `before` and missing in `after` is recorded in `removed` as either
  *   `merged` (into the next surviving sibling in the same container, per the Folio join rule) or `removed`.
  * - Enforces `cap` on both `issued` and `removed`.
@@ -267,12 +428,12 @@ export function advanceParagraphIdLedger(
     if (!afterByPid.has(entry.stableId)) afterByPid.set(entry.stableId, entry);
   }
 
-  const issuedSet = new Set(ledger.issued);
-  const issued = [...ledger.issued];
+  const issued: Record<string, string> = { ...ledger.issued };
   for (const entry of after) {
-    if (!issuedSet.has(entry.stableId)) {
-      issuedSet.add(entry.stableId);
-      issued.push(entry.stableId);
+    const hash = hashParagraphText(entry.text);
+    if (issued[entry.stableId] !== hash) {
+      delete issued[entry.stableId];
+      issued[entry.stableId] = hash;
     }
   }
 
@@ -301,6 +462,7 @@ export function advanceParagraphIdLedger(
 
   return {
     epoch: ledger.epoch,
+    rev: newRevision,
     issued: capIssued(issued, cap),
     removed: capRemoved(removed, cap),
   };
@@ -382,7 +544,7 @@ export function resolveStableId(params: {
       return {
         ok: false,
         code: 'ambiguous',
-        reason: `nie zastosowano: identyfikator ${stableId} jest niejednoznaczny — został wcześniej usunięty w wersji rev.${removedEntry.rev}, a następnie ponownie przydzielony innemu akapitowi (${current.anchorId}) (sprawdzono dziennik usuniętych identyfikatorów sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document) i dla tego akapitu użyj kotwicy pozycyjnej ${current.anchorId} z parametrem expectedDocRevision.`,
+        reason: `nie zastosowano: identyfikator ${stableId} jest niejednoznaczny — został wcześniej usunięty lub zmieniony poza sesją w wersji ${removedEntry.rev}, a obecnie wskazuje na akapit (${current.anchorId}) (sprawdzono dziennik usuniętych identyfikatorów sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document) i dla tego akapitu użyj kotwicy pozycyjnej ${current.anchorId} z parametrem expectedDocRevision.`,
       };
     }
     return { ok: true, anchorId: current.anchorId, stableId };
@@ -405,25 +567,25 @@ export function resolveStableId(params: {
         return {
           ok: false,
           code: 'merged',
-          reason: `nie zastosowano: akapit o identyfikatorze ${stableId} został połączony z następnym akapitem w wersji rev.${removedEntry.rev} — jego treść znajduje się teraz w akapicie ${survivorPid} (${survivorMatch.anchorId}) (sprawdzono dziennik identyfikatorów akapitów w sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document).`,
+          reason: `nie zastosowano: akapit o identyfikatorze ${stableId} został połączony z następnym akapitem w wersji ${removedEntry.rev} — jego treść znajduje się teraz w akapicie ${survivorPid} (${survivorMatch.anchorId}) (sprawdzono dziennik identyfikatorów akapitów w sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document).`,
         };
       }
       return {
         ok: false,
         code: 'merged',
-        reason: `nie zastosowano: akapit o identyfikatorze ${stableId} został połączony z akapitem ${survivorPid} w wersji rev.${removedEntry.rev}, a tamten akapit nie istnieje już w aktualnej wersji dokumentu rev.${docRevision} (sprawdzono dziennik identyfikatorów akapitów w sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document).`,
+        reason: `nie zastosowano: akapit o identyfikatorze ${stableId} został połączony z akapitem ${survivorPid} w wersji ${removedEntry.rev}, a tamten akapit nie istnieje już w aktualnej wersji ${docRevision} dokumentu (sprawdzono dziennik identyfikatorów akapitów w sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document).`,
       };
     }
     return {
       ok: false,
       code: 'removed',
-      reason: `nie zastosowano: akapit o identyfikatorze ${stableId} został usunięty w wersji rev.${removedEntry.rev} i nie istnieje w aktualnej wersji dokumentu rev.${docRevision} (sprawdzono aktualne akapity dokumentu oraz dziennik usuniętych identyfikatorów); odczytaj dokument ponownie (inspect_document).`,
+      reason: `nie zastosowano: akapit o identyfikatorze ${stableId} został usunięty w wersji ${removedEntry.rev} i nie istnieje w aktualnej wersji ${docRevision} dokumentu (sprawdzono aktualne akapity dokumentu oraz dziennik usuniętych identyfikatorów); odczytaj dokument ponownie (inspect_document).`,
     };
   }
 
   return {
     ok: false,
     code: 'not_found',
-    reason: `nie zastosowano: nie znaleziono akapitu o identyfikatorze ${stableId} w aktualnej wersji dokumentu rev.${docRevision} (sprawdzono wszystkie akapity treści głównej, tabel, nagłówków, stopek i przypisów oraz dziennik identyfikatorów sesji); odczytaj dokument ponownie (inspect_document).`,
+    reason: `nie zastosowano: nie znaleziono akapitu o identyfikatorze ${stableId} w aktualnej wersji ${docRevision} dokumentu (sprawdzono akapity treści głównej, komórek tabel, nagłówków, stopek i przypisów oraz dziennik identyfikatorów sesji); odczytaj dokument ponownie (inspect_document).`,
   };
 }

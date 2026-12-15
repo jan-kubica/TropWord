@@ -3,7 +3,7 @@ import { xmlPartNames } from './xml-parts';
 import { decodeXmlBytes, decodeTextContent } from './xml-text';
 import { flattenScoped, isWordElement, scopedAttribute, scopeXml, wordNamespaces, type ScopedElement } from './xml-scope';
 import { w14ParaIdOf, w14Prefixes } from './para-ids';
-import { formatStableParaId } from './stable-para-ids';
+import { normalizeStoryParaIdHex } from './stable-para-ids';
 
 /**
  * R4h C: the paragraphs of headers, footers, footnotes and endnotes as anchors. `inspect_document` lists them (additive field
@@ -98,7 +98,7 @@ export async function findStoryAnchorByParaId(
         for (let index = 0; index < paragraphs.length; index += 1) {
           const paragraph = paragraphs[index]!;
           const rawId = w14ParaIdOf(xml.slice(paragraph.span.start, paragraph.span.openEnd), prefixes);
-          if (formatStableParaId(rawId) === wantedStableId) {
+          if (normalizeStoryParaIdHex(rawId) === wantedStableId) {
             return {
               anchorId: `${stem}_n${id}_p_${pad(index + 1)}`,
               partName,
@@ -116,7 +116,7 @@ export async function findStoryAnchorByParaId(
     for (let index = 0; index < paragraphs.length; index += 1) {
       const paragraph = paragraphs[index]!;
       const rawId = w14ParaIdOf(xml.slice(paragraph.span.start, paragraph.span.openEnd), prefixes);
-      if (formatStableParaId(rawId) === wantedStableId) {
+      if (normalizeStoryParaIdHex(rawId) === wantedStableId) {
         return {
           anchorId: `${stem}_p_${pad(index + 1)}`,
           partName,
