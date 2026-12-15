@@ -652,3 +652,22 @@ test('[folio] replying to a foreign comment anchored inside a foreign w:ins is s
   );
   assert.deepEqual(await workingParts(hub, docId), before);
 });
+
+test('[folio] Google Docs: rejecting the insertion that holds the end and reference of a foreign comment keeps the comment over the remaining text (folio:keptCut is bookkeeping, not a foreign change)', async (t) => {
+  const sdt = (tag: number, content: string) => `<w:sdt><w:sdtPr><w:tag w:val="goog_rdk_${tag}"/></w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const paragraph = `<w:p w14:paraId="00000020">${sdt(0, '<w:commentRangeStart w:id="16"/>')}${run('Umowa została wykonana i rozliczona')}`
+    + `${sdt(4, del(2, '.'))}${sdt(5, ins(2, `<w:commentRangeEnd w:id="16"/>${reference(16)}${run(' a Strony nie mają zobowiązań,')}`))}<w:r></w:r></w:p>`;
+  const { hub, docId, snapshot } = await open(t, 'folio', paragraph, bobParagraph);
+  const change = snapshot.trackedChanges.find((c) => c.author === anna && c.newText?.includes('nie mają zobowiązań'));
+  assert.ok(change, 'the insertion is listed');
+  const out = await hub.resolveChange(docId, change.changeId, 'reject');
+  assert.equal(out.result.status, 'applied', out.result.reason ?? out.decisionMessage);
+  const parts = await workingParts(hub, docId);
+  assertCommentIntact(parts, 'Google Docs');
+  assert.equal(commentRangeText(parts.document, '16'), 'Umowa została wykonana i rozliczona.');
+  assert.ok(!parts.document.includes('nie mają zobowiązań'), 'the inserted text is gone');
+  assertBartoszUntouched(parts, 'Google Docs');
+  const after = await inspect(hub, docId);
+  assert.equal(after.comments.find((c) => c.author === anna)?.body, 'Czy to wystarczy?');
+  assert.ok(after.trackedChanges.some((c) => c.author === anna && c.oldText === '.'), 'the deletion of the full stop is still open');
+});

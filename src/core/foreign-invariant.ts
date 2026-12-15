@@ -5,6 +5,7 @@ import { isAuthorlessProtectedElement, readRevisionAuthorship } from './revision
 import { decodeXmlBytes, unescapeXml, xmlAttribute } from './xml-text';
 import { canonicalizeElement, parseXml, type XmlElement } from './canon-xml';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
+import { folioNamespacePrefix } from './folio-markup';
 
 const foreignPart = /^word\/.+\.xml$/i;
 const commentMarker = /^w:comment(?:RangeStart|RangeEnd|Reference)$/;
@@ -478,6 +479,48 @@ function withoutMarkStyle(element: XmlElement, insideComment = false): void {
 }
 
 /**
+ * Folio's own bookkeeping on a foreign element (attributes in a `urn:stella:folio` namespace, such as `folio:keptCut` on a
+ * comment marker folio kept when it removed the insertion around it) is no part of the other author's work: it is
+ * stripped from every file that leaves the hub (folio-markup.ts), so it is not part of the element's identity either.
+ */
+function withoutFolioBookkeeping(element: XmlElement): void {
+  element.attrs = element.attrs.filter(([name]) => !name.toLowerCase().startsWith(`{${folioNamespacePrefix}`));
+  for (const child of element.children) withoutFolioBookkeeping(child);
+}
+
+/** Run and paragraph properties of type ST_OnOff (ECMA-376 §17.3.1, §17.3.2): `<w:i/>`, `<w:i w:val="1"/>` and `<w:i w:val="true"/>` are the same. */
+const ON_OFF_PROPERTIES = new Set([
+  'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'noProof',
+  'snapToGrid', 'vanish', 'webHidden', 'rtl', 'cs', 'specVanish', 'oMath',
+  'keepNext', 'keepLines', 'pageBreakBefore', 'widowControl', 'suppressLineNumbers', 'suppressAutoHyphens', 'kinsoku',
+  'wordWrap', 'overflowPunct', 'topLinePunct', 'autoSpaceDE', 'autoSpaceDN', 'bidi', 'adjustRightInd', 'contextualSpacing',
+  'mirrorIndents', 'suppressOverlap',
+].map((name) => wordTag(name)));
+const PROPERTY_CONTAINERS = new Set(['rPr', 'pPr'].map((name) => wordTag(name)));
+
+/**
+ * The spelling of an on/off property is not its meaning: folio writes `<w:i/>` where Google Docs wrote
+ * `<w:i w:val="1"/>` when it re-serialises a paragraph, and the other author's change must not count as changed for it.
+ * "true"/"on"/"1" become the absent value, "false"/"off"/"0" become "0"; anything else stays as written.
+ */
+function withOnOffSpelledOneWay(element: XmlElement): void {
+  if (PROPERTY_CONTAINERS.has(element.tag)) {
+    for (const child of element.children) {
+      if (!ON_OFF_PROPERTIES.has(child.tag)) continue;
+      const valName = wordTag('val');
+      child.attrs = child.attrs.flatMap(([name, value]): Array<[string, string]> => {
+        if (name !== valName) return [[name, value]];
+        const v = value.trim().toLowerCase();
+        if (v === '1' || v === 'true' || v === 'on') return [];
+        if (v === '0' || v === 'false' || v === 'off') return [[name, '0']];
+        return [[name, value]];
+      });
+    }
+  }
+  for (const child of element.children) withOnOffSpelledOneWay(child);
+}
+
+/**
  * Canonical identity of a foreign element (owner decision 1, R2): the same element names, attributes (with w:id,
  * w:author, w:date; without w:rsid*, w14:paraId, w14:textId), text of every element and run properties as a set. Falls
  * back to the exact bytes when the fragment cannot be read with the bindings it was given (an undeclared prefix).
@@ -492,6 +535,8 @@ export function canonicalForeignXmlIn(outerXml: string, inScope = ''): string {
     // content in document order (text and elements, mixed content included).
     const wrapper = parseXml(`<lexdocx-fragment ${fragmentNamespaces(inScope)}>${outerXml}</lexdocx-fragment>`);
     const element = wrapper.children[0];
+    withoutFolioBookkeeping(element);
+    withOnOffSpelledOneWay(element);
     withoutMarkStyle(element);
     return canonicalizeElement(element, [], true, wrapper.attrs.some(([name, value]) => name === '{http://www.w3.org/XML/1998/namespace}space' && value === 'preserve'));
   } catch {
