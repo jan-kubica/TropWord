@@ -18,10 +18,10 @@ test('R2 a case file written by folio is read again after a reopen with the flag
 
   const sessionPath = c.workingPath.replace(/\.asystent\.docx$/, '.asystent.session.json');
   const sidecar = JSON.parse(fs.readFileSync(sessionPath, 'utf8')) as Record<string, unknown>;
-  // R-WC2 adds two additive fields (`workingSha256`, `changeFingerprints`) to the Trop case file without altering existing keys.
+  // R-WC2 adds `workingSha256`, `changeFingerprints` and D17 adds `paragraphIds` to the Trop case file without altering existing keys.
   assert.deepEqual(
     Object.keys(sidecar).sort(),
-    ['changeFingerprints', 'changeReasons', 'commentMeta', 'decisions', 'docId', 'docRevision', 'fileName', 'log', 'mode', 'originalSha256', 'savedAt', 'workingSha256'].sort(),
+    ['changeFingerprints', 'changeReasons', 'commentMeta', 'decisions', 'docId', 'docRevision', 'fileName', 'log', 'mode', 'originalSha256', 'paragraphIds', 'savedAt', 'workingSha256'].sort(),
   );
   const changeKeys = Object.keys(sidecar.changeReasons as object);
   const commentKeys = Object.keys(sidecar.commentMeta as object);

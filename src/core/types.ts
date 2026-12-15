@@ -182,6 +182,8 @@ export interface TextSegment extends RunText {
 export interface ParagraphBlock {
   kind: 'paragraph';
   anchorId: string;
+  /** D17 (additive): permanent paragraph identifier (`pid_<8 uppercase hex>`) derived from `w14:paraId`. Omitted when the paragraph has no `w14:paraId`. */
+  stableId?: string;
   style: ParagraphStyle;
   segments: TextSegment[];
   numberingLevelText?: string;
@@ -362,6 +364,8 @@ export interface DocumentModel {
 
 export interface SnapshotAnchor {
   anchorId: string;
+  /** D17 (additive): permanent paragraph identifier (`pid_<8 uppercase hex>`) derived from `w14:paraId`. Omitted when the paragraph has no `w14:paraId`. */
+  stableId?: string;
   kind: 'paragraph' | 'table_cell';
   style: ParagraphStyle;
   locationLabel: string;
@@ -534,6 +538,8 @@ export interface ApplyResult {
   relatedChangeIds?: string[];
   commentId?: string;
   anchorId?: string;
+  /** D17 (additive): permanent paragraph identifier (`pid_<8 uppercase hex>`) of `anchorId`, when present. */
+  stableId?: string;
   docRevision?: number;
   needsVerification?: boolean;
   detectedCitations?: string[];

@@ -23,6 +23,8 @@ import {
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
 import { rejectBlockSdtInsertedMarkXml } from './block-sdt-mark';
 import { readZipPackage } from './zip-cache';
+import { w14ParaIdOf, w14Prefixes } from './para-ids';
+import { formatStableParaId } from './stable-para-ids';
 import type {
   ApplyResult,
   CommentThread,
@@ -1558,9 +1560,14 @@ export async function parseDocxBuffer(
   const documentRelsXml = await pkg.text('word/_rels/document.xml.rels');
   const relsTargets = parseDocumentRelsTargets(documentRelsXml);
   const documentBookmarks = collectDocumentBookmarks(documentXml);
+  const docW14Prefixes = w14Prefixes(documentXml);
   const fieldState = { depth: 0 };
   const parseParagraph = ({ rawXml, anchorId }: ParagraphSpan) => {
     const paragraph = parseParagraphXml(rawXml, anchorId, commentAnchorMap, fieldState, styleNumbering);
+    const stableId = paragraph.rawParagraphOpenXml
+      ? formatStableParaId(w14ParaIdOf(paragraph.rawParagraphOpenXml, docW14Prefixes))
+      : undefined;
+    if (stableId) paragraph.stableId = stableId;
     if (paragraph.numId) {
       const level = numbering.get(`${paragraph.numId}:${paragraph.ilvl ?? 0}`);
       paragraph.numberingLevelText = level?.text;

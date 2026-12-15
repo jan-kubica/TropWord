@@ -1,0 +1,728 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import JSZip from 'jszip';
+import { LexDocxHubService } from './hub-service';
+import type { PersistedSessionSidecar } from './hub-types';
+import { withPackageSkeleton } from '../../tests/helpers/valid-package';
+import { PARAGRAPH_ID_LEDGER_CAP } from '../core/stable-para-ids';
+
+const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
+
+interface InspectResult {
+  docId: string;
+  docRevision: number;
+  anchors: Array<{
+    anchorId: string;
+    stableId?: string;
+    kind: 'paragraph' | 'table_cell';
+    visibleText: string;
+  }>;
+  trackedChanges: Array<{ changeId: string; anchorId: string; kind: string; oldText: string; newText: string }>;
+  comments: Array<{ id: string; anchorId: string; quote: string; body: string; replies: Array<{ id: string; body: string }> }>;
+}
+
+interface ProposalResult {
+  status: 'applied' | 'rejected';
+  reason?: string;
+  anchorId?: string;
+  stableId?: string;
+  changeId?: string;
+  commentId?: string;
+  docRevision?: number;
+}
+
+async function makeDocx(
+  bodyXml: string,
+  extraParts: Record<string, string> = {},
+  docAttrs = `${W} ${W14}`,
+): Promise<Buffer> {
+  const zip = new JSZip();
+  zip.file(
+    'word/document.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${docAttrs}><w:body>${bodyXml}</w:body></w:document>`,
+  );
+  for (const [name, xml] of Object.entries(extraParts)) {
+    zip.file(name, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>${xml}`);
+  }
+  await withPackageSkeleton(zip);
+  return Buffer.from(await zip.generateAsync({ type: 'uint8array' }));
+}
+
+async function withWorkspace(
+  fn: (dir: string) => Promise<void>,
+): Promise<void> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trop-d17-'));
+  try {
+    await fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('D17: pid_ and p_ resolve identically for body and table cells, case-insensitive hex, responses include stableId', async () => {
+  await withWorkspace(async (dir) => {
+    const body =
+      '<w:p w14:paraId="1A000001"><w:r><w:t>§ 1. Wynagrodzenie wynosi 1000 PLN.</w:t></w:r></w:p>' +
+      '<w:tbl><w:tr><w:tc><w:p w14:paraId="1A000002"><w:r><w:t>Termin: 14 dni.</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    fs.writeFileSync(path.join(dir, 'umowa.docx'), await makeDocx(body));
+
+    const hub = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub.openDocument('umowa.docx', 'review');
+      const inspected = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
+      assert.equal(inspected.anchors.length, 2);
+      assert.equal(inspected.anchors[0]!.anchorId, 'p_001');
+      assert.equal(inspected.anchors[0]!.stableId, 'pid_1A000001');
+      assert.equal(inspected.anchors[1]!.anchorId, 'tbl_0.r_0.c_0.p_0');
+      assert.equal(inspected.anchors[1]!.stableId, 'pid_1A000002');
+
+      // sectionFilter matches stableId
+      const byFilter = (await hub.executeMcpTool('inspect_document', {
+        docId: opened.docId,
+        sectionFilter: 'pid_1a000002',
+      })) as InspectResult;
+      assert.equal(byFilter.anchors.length, 1);
+      assert.equal(byFilter.anchors[0]!.anchorId, 'tbl_0.r_0.c_0.p_0');
+
+      // propose_edit by lowercase hex pid_ on body paragraph
+      const editBody = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_1a000001',
+        oldText: '1000 PLN',
+        newText: '2000 PLN',
+        reason: 'Zmiana kwoty',
+      })) as ProposalResult;
+      assert.equal(editBody.status, 'applied');
+      assert.equal(editBody.anchorId, 'p_001');
+      assert.equal(editBody.stableId, 'pid_1A000001');
+
+      // propose_edit by pid_ on table cell
+      const editCell = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_1A000002',
+        oldText: '14 dni',
+        newText: '30 dni',
+        reason: 'Wydłużenie terminu',
+      })) as ProposalResult;
+      assert.equal(editCell.status, 'applied');
+      assert.equal(editCell.anchorId, 'tbl_0.r_0.c_0.p_0');
+      assert.equal(editCell.stableId, 'pid_1A000002');
+
+      // propose_comment by pid_ on table cell + reply
+      const cmt = (await hub.executeMcpTool('propose_comment', {
+        docId: opened.docId,
+        anchorId: 'pid_1A000002',
+        quote: 'Termin:',
+        body: 'Sprawdzić termin płatności.',
+      })) as ProposalResult;
+      assert.equal(cmt.status, 'applied');
+      assert.equal(cmt.anchorId, 'tbl_0.r_0.c_0.p_0');
+      assert.equal(cmt.stableId, 'pid_1A000002');
+      assert.ok(cmt.commentId);
+
+      const reply = (await hub.executeMcpTool('propose_comment', {
+        docId: opened.docId,
+        anchorId: 'pid_1A000002',
+        quote: '',
+        body: 'Potwierdzono.',
+        replyToCommentId: cmt.commentId,
+      })) as ProposalResult;
+      assert.equal(reply.status, 'applied');
+      assert.equal(reply.anchorId, 'tbl_0.r_0.c_0.p_0');
+      assert.equal(reply.stableId, 'pid_1A000002');
+
+      // Positional p_001 still works identically and returns stableId too
+      const editPos = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'p_001',
+        oldText: 'Wynagrodzenie',
+        newText: 'Honorarium',
+        reason: 'Ujednolicenie terminu',
+      })) as ProposalResult;
+      assert.equal(editPos.status, 'applied');
+      assert.equal(editPos.anchorId, 'p_001');
+      assert.equal(editPos.stableId, 'pid_1A000001');
+    } finally {
+      await hub.close();
+    }
+  });
+});
+
+test('D17 break-it scenario: insert above two identical clauses, then edit/comment/insert by pid_ hits the right clause', async () => {
+  await withWorkspace(async (dir) => {
+    const body =
+      '<w:p w14:paraId="20000001"><w:r><w:t>Preambuła umowy.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="20000002"><w:r><w:t>Strona zapłaci karę w terminie 7 dni.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="20000003"><w:r><w:t>Strona zapłaci karę w terminie 7 dni.</w:t></w:r></w:p>';
+    fs.writeFileSync(path.join(dir, 'duplikat.docx'), await makeDocx(body));
+
+    const hub = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub.openDocument('duplikat.docx', 'review');
+      const before = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
+      const preamblePid = before.anchors[0]!.stableId!;
+      const firstClausePid = before.anchors[1]!.stableId!;
+      const secondClausePid = before.anchors[2]!.stableId!;
+      assert.equal(firstClausePid, 'pid_20000002');
+      assert.equal(secondClausePid, 'pid_20000003');
+
+      // Insert a new paragraph ABOVE the two identical clauses -> shifts p_002->p_003 and p_003->p_004!
+      const inserted = (await hub.executeMcpTool('propose_insert_paragraph', {
+        docId: opened.docId,
+        afterAnchorId: preamblePid,
+        text: 'Nowy wstępny akapit.',
+        reason: 'Dodanie wstępu',
+      })) as ProposalResult;
+      assert.equal(inserted.status, 'applied');
+      assert.equal(inserted.anchorId, 'p_002');
+      assert.match(inserted.stableId ?? '', /^pid_[0-9A-F]{8}$/);
+
+      // Without expectedDocRevision, target the SECOND identical clause by its permanent pid_20000003:
+      const editSecond = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: secondClausePid,
+        oldText: '7 dni',
+        newText: '14 dni',
+        reason: 'Wydłużenie tylko w drugiej klauzuli',
+      })) as ProposalResult;
+      assert.equal(editSecond.status, 'applied');
+      assert.equal(editSecond.anchorId, 'p_004', 'resolved to shifted positional anchor p_004, NOT p_003');
+      assert.equal(editSecond.stableId, secondClausePid);
+
+      const commentSecond = (await hub.executeMcpTool('propose_comment', {
+        docId: opened.docId,
+        anchorId: secondClausePid,
+        quote: 'karę',
+        body: 'Uwaga do drugiej klauzuli.',
+      })) as ProposalResult;
+      assert.equal(commentSecond.status, 'applied');
+      assert.equal(commentSecond.anchorId, 'p_004');
+      assert.equal(commentSecond.stableId, secondClausePid);
+
+      const insertAfterSecond = (await hub.executeMcpTool('propose_insert_paragraph', {
+        docId: opened.docId,
+        afterAnchorId: secondClausePid,
+        text: 'Klauzula po drugiej karze.',
+        reason: 'Doprecyzowanie',
+      })) as ProposalResult;
+      assert.equal(insertAfterSecond.status, 'applied');
+      assert.equal(insertAfterSecond.anchorId, 'p_005');
+      assert.match(insertAfterSecond.stableId ?? '', /^pid_[0-9A-F]{8}$/);
+
+      const after = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
+      const firstAfter = after.anchors.find((a) => a.stableId === firstClausePid)!;
+      const secondAfter = after.anchors.find((a) => a.stableId === secondClausePid)!;
+      assert.equal(firstAfter.anchorId, 'p_003');
+      assert.equal(firstAfter.visibleText, 'Strona zapłaci karę w terminie 7 dni.', 'first duplicate clause stayed untouched');
+      assert.equal(secondAfter.anchorId, 'p_004');
+      assert.equal(secondAfter.visibleText, 'Strona zapłaci karę w terminie 14 dni.');
+      assert.equal(after.anchors[4]!.visibleText, 'Klauzula po drugiej karze.');
+    } finally {
+      await hub.close();
+    }
+  });
+});
+
+test('D17: ids remain stable across insert above, edit, accept, reject, save + reopen', async () => {
+  await withWorkspace(async (dir) => {
+    const body =
+      '<w:p w14:paraId="30000001"><w:r><w:t>Nagłówek umowy.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="30000002"><w:r><w:t>Kwota bazowa to 500 PLN.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="30000003"><w:r><w:t>Postanowienia końcowe.</w:t></w:r></w:p>';
+    fs.writeFileSync(path.join(dir, 'stabilne.docx'), await makeDocx(body));
+
+    const hub1 = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    let docId = '';
+    try {
+      const opened = await hub1.openDocument('stabilne.docx', 'review');
+      docId = opened.docId;
+
+      // Insert above p_002
+      const ins = (await hub1.executeMcpTool('propose_insert_paragraph', {
+        docId,
+        afterAnchorId: 'pid_30000001',
+        text: 'Tymczasowy akapit.',
+        reason: 'Test wstawienia',
+      })) as ProposalResult;
+      assert.equal(ins.status, 'applied');
+
+      // Edit p_002 (now p_003) via pid_30000002
+      const edit = (await hub1.executeMcpTool('propose_edit', {
+        docId,
+        anchorId: 'pid_30000002',
+        oldText: '500 PLN',
+        newText: '750 PLN',
+        reason: 'Aktualizacja kwoty',
+      })) as ProposalResult;
+      assert.equal(edit.status, 'applied');
+      assert.equal(edit.stableId, 'pid_30000002');
+
+      // Accept edit, reject inserted paragraph
+      await hub1.resolveChange(docId, edit.changeId!, 'accept');
+      await hub1.resolveChange(docId, ins.changeId!, 'reject');
+
+      // Verify sidecar persisted ledger
+      const sidecar = JSON.parse(
+        fs.readFileSync(path.join(dir, 'stabilne.asystent.session.json'), 'utf8'),
+      ) as PersistedSessionSidecar;
+      assert.ok(sidecar.paragraphIds, 'sidecar stores paragraphIds ledger');
+      assert.equal(sidecar.paragraphIds!.epoch, 1);
+      assert.ok(sidecar.paragraphIds!.removed[ins.stableId!], 'rejected inserted paragraph recorded as removed');
+      assert.equal(sidecar.paragraphIds!.removed[ins.stableId!]!.kind, 'removed');
+    } finally {
+      await hub1.close();
+    }
+
+    // Reopen in a fresh hub instance: original stableIds identical, rejected pid_ still refused as removed
+    const hub2 = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const reopened = await hub2.openDocument('stabilne.docx', 'review');
+      const inspected = (await hub2.executeMcpTool('inspect_document', { docId: reopened.docId })) as InspectResult;
+      assert.deepEqual(
+        inspected.anchors.map((a) => [a.anchorId, a.stableId]),
+        [
+          ['p_001', 'pid_30000001'],
+          ['p_002', 'pid_30000002'],
+          ['p_003', 'pid_30000003'],
+        ],
+      );
+      assert.equal(inspected.anchors[1]!.visibleText, 'Kwota bazowa to 750 PLN.');
+    } finally {
+      await hub2.close();
+    }
+  });
+});
+
+test('D17: split keeps old id on first half; oldText guard refuses if text moved to second half', async () => {
+  await withWorkspace(async (dir) => {
+    const body = '<w:p w14:paraId="40000001"><w:r><w:t>Pierwsza połowa. Druga połowa.</w:t></w:r></w:p>';
+    fs.writeFileSync(path.join(dir, 'podzial.docx'), await makeDocx(body));
+
+    const hub = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub.openDocument('podzial.docx', 'draft');
+      // Simulate window splitting p_001 into two paragraphs (first half keeps w14:paraId="40000001", second half gets fresh id)
+      const splitBytes = await makeDocx(
+        '<w:p w14:paraId="40000001"><w:r><w:t>Pierwsza połowa.</w:t></w:r></w:p>' +
+        '<w:p w14:paraId="40000099"><w:r><w:t>Druga połowa.</w:t></w:r></w:p>',
+      );
+      const saved = await hub.editorSave(opened.docId, opened.docRevision, splitBytes);
+      assert.equal(saved.status, 'applied');
+
+      // Editing text that moved to the second half via pid_40000001 is refused by oldText guard
+      const movedRefusal = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_40000001',
+        oldText: 'Druga połowa.',
+        newText: 'Zmieniona druga.',
+        reason: 'Próba edycji przeniesionego tekstu',
+      })) as ProposalResult;
+      assert.equal(movedRefusal.status, 'rejected');
+      assert.match(movedRefusal.reason ?? '', /oldText nie występuje/);
+
+      // Editing text that remained in the first half via pid_40000001 succeeds
+      const firstHalfEdit = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_40000001',
+        oldText: 'Pierwsza połowa.',
+        newText: 'Zmieniona pierwsza.',
+        reason: 'Edycja pierwszej połowy',
+      })) as ProposalResult;
+      assert.equal(firstHalfEdit.status, 'applied');
+      assert.equal(firstHalfEdit.anchorId, 'p_001');
+      assert.equal(firstHalfEdit.stableId, 'pid_40000001');
+    } finally {
+      await hub.close();
+    }
+  });
+});
+
+test('D17: paragraph merge records merged into survivor and refuses old pid_ naming survivor pid_ and p_NNN', async () => {
+  await withWorkspace(async (dir) => {
+    const body =
+      '<w:p w14:paraId="50000001"><w:pPr><w:rPr><w:del w:id="99" w:author="Klient" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr><w:r><w:t>Pierwsza część. </w:t></w:r></w:p>' +
+      '<w:p w14:paraId="50000002"><w:r><w:t>Druga część.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="50000003"><w:r><w:t>Ostatni akapit.</w:t></w:r></w:p>';
+    fs.writeFileSync(path.join(dir, 'laczenie.docx'), await makeDocx(body));
+
+    const hub = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub.openDocument('laczenie.docx', 'review');
+      const delChange = opened.snapshot.trackedChanges[0]!;
+      assert.ok(delChange);
+
+      await hub.resolveChange(opened.docId, delChange.changeId, 'accept');
+
+      // Verify survivor pid_50000002 is now p_001 with combined text
+      const inspected = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
+      assert.equal(inspected.anchors.length, 2);
+      assert.equal(inspected.anchors[0]!.anchorId, 'p_001');
+      assert.equal(inspected.anchors[0]!.stableId, 'pid_50000002');
+      assert.equal(inspected.anchors[0]!.visibleText, 'Pierwsza część. Druga część.');
+
+      const revBefore = inspected.docRevision;
+      const refused = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_50000001',
+        oldText: 'Pierwsza',
+        newText: 'Nowa',
+        reason: 'Próba na połączonym akapicie',
+      })) as ProposalResult;
+      assert.equal(refused.status, 'rejected');
+      assert.match(refused.reason ?? '', /^nie zastosowano:.*połączony/i);
+      assert.match(refused.reason ?? '', /pid_50000002/);
+      assert.match(refused.reason ?? '', /p_001/);
+      assert.match(refused.reason ?? '', /\(sprawdzono .*\); odczytaj dokument ponownie \(inspect_document\)\./);
+
+      // Nothing changed on refusal
+      const after = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
+      assert.equal(after.docRevision, revBefore);
+
+      // Sidecar recorded kind: 'merged' with into: 'pid_50000002'
+      const sidecar = JSON.parse(
+        fs.readFileSync(path.join(dir, 'laczenie.asystent.session.json'), 'utf8'),
+      ) as PersistedSessionSidecar;
+      assert.equal(sidecar.paragraphIds?.removed['pid_50000001']?.kind, 'merged');
+      assert.equal(sidecar.paragraphIds?.removed['pid_50000001']?.into, 'pid_50000002');
+    } finally {
+      await hub.close();
+    }
+  });
+});
+
+test('D17: reject + reopen + insert reissues Folio low id (00000001) and hub refuses it as ambiguous', async () => {
+  await withWorkspace(async (dir) => {
+    const body =
+      '<w:p w14:paraId="60000001"><w:r><w:t>Akapit pierwszy.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="60000002"><w:r><w:t>Akapit drugi.</w:t></w:r></w:p>';
+    fs.writeFileSync(path.join(dir, 'reissue.docx'), await makeDocx(body));
+
+    let firstInsertedPid = '';
+    const hub1 = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub1.openDocument('reissue.docx', 'review');
+      const ins1 = (await hub1.executeMcpTool('propose_insert_paragraph', {
+        docId: opened.docId,
+        afterAnchorId: 'pid_60000001',
+        text: 'Pierwszy wstawiony akapit.',
+        reason: 'Wstawienie 1',
+      })) as ProposalResult;
+      assert.equal(ins1.status, 'applied');
+      firstInsertedPid = ins1.stableId!;
+      assert.equal(firstInsertedPid, 'pid_00000001', 'folio mints low id 00000001 for inserted paragraph');
+
+      // Lawyer rejects the inserted paragraph -> pid_00000001 goes into removed ledger in sidecar
+      await hub1.resolveChange(opened.docId, ins1.changeId!, 'reject');
+    } finally {
+      await hub1.close();
+    }
+
+    // Reopen from working copy + sidecar, then insert a DIFFERENT paragraph -> folio reissues 00000001!
+    const hub2 = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const reopened = await hub2.openDocument('reissue.docx', 'review');
+      const ins2 = (await hub2.executeMcpTool('propose_insert_paragraph', {
+        docId: reopened.docId,
+        afterAnchorId: 'pid_60000002',
+        text: 'Zupełnie inny akapit na końcu.',
+        reason: 'Wstawienie 2',
+      })) as ProposalResult;
+      assert.equal(ins2.status, 'applied');
+      assert.equal(ins2.anchorId, 'p_003');
+      assert.equal(ins2.stableId, firstInsertedPid, 'folio reissued 00000001 after reopen');
+
+      const revBefore = ins2.docRevision!;
+      // Targeting pid_00000001 MUST be refused as ambiguous/reissued
+      const refused = (await hub2.executeMcpTool('propose_comment', {
+        docId: reopened.docId,
+        anchorId: firstInsertedPid,
+        quote: 'inny akapit',
+        body: 'Komentarz na ponownie przydzielonym id.',
+      })) as ProposalResult;
+      assert.equal(refused.status, 'rejected');
+      assert.match(refused.reason ?? '', /^nie zastosowano:.*niejednoznaczny.*ponownie przydzielony/i);
+      assert.match(refused.reason ?? '', /pid_00000001/);
+      assert.match(refused.reason ?? '', /p_003/);
+      assert.match(refused.reason ?? '', /\(sprawdzono .*\); odczytaj dokument ponownie \(inspect_document\)/);
+
+      // Nothing changed on refusal
+      const snap = (await hub2.executeMcpTool('inspect_document', { docId: reopened.docId })) as InspectResult;
+      assert.equal(snap.docRevision, revBefore);
+
+      // Positional anchor p_003 with expectedDocRevision still works cleanly
+      const okByPositional = (await hub2.executeMcpTool('propose_comment', {
+        docId: reopened.docId,
+        anchorId: 'p_003',
+        quote: 'inny akapit',
+        body: 'Komentarz przez kotwicę pozycyjną.',
+        expectedDocRevision: revBefore,
+      })) as ProposalResult;
+      assert.equal(okByPositional.status, 'applied');
+      assert.equal(okByPositional.anchorId, 'p_003');
+    } finally {
+      await hub2.close();
+    }
+  });
+});
+
+test('D17: duplicate paraIds in input file are renumbered cleanly (first keeps id, second gets fresh deterministic id)', async () => {
+  await withWorkspace(async (dir) => {
+    const body =
+      '<w:p w14:paraId="77777777"><w:r><w:t>Pierwszy z duplikatem.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="77777777"><w:r><w:t>Drugi z duplikatem.</w:t></w:r></w:p>';
+    fs.writeFileSync(path.join(dir, 'duppid.docx'), await makeDocx(body));
+
+    const hub = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub.openDocument('duppid.docx', 'review');
+      const inspected = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
+      assert.equal(inspected.anchors[0]!.stableId, 'pid_77777777');
+      assert.notEqual(inspected.anchors[1]!.stableId, 'pid_77777777');
+      assert.match(inspected.anchors[1]!.stableId ?? '', /^pid_[0-9A-F]{8}$/);
+
+      const e1 = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: inspected.anchors[0]!.stableId!,
+        oldText: 'Pierwszy',
+        newText: 'Zmieniony pierwszy',
+        reason: 'Test 1',
+      })) as ProposalResult;
+      assert.equal(e1.status, 'applied');
+      assert.equal(e1.anchorId, 'p_001');
+
+      const e2 = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: inspected.anchors[1]!.stableId!,
+        oldText: 'Drugi',
+        newText: 'Zmieniony drugi',
+        reason: 'Test 2',
+      })) as ProposalResult;
+      assert.equal(e2.status, 'applied');
+      assert.equal(e2.anchorId, 'p_002');
+    } finally {
+      await hub.close();
+    }
+  });
+});
+
+test('D17: header, footer, footnote, endnote pid_ and malformed pid_ are refused without changing document', async () => {
+  await withWorkspace(async (dir) => {
+    const body = '<w:p w14:paraId="78000001"><w:r><w:t>Treść główna.</w:t></w:r></w:p>';
+    const extra = {
+      'word/header1.xml': `<w:hdr ${W} ${W14}><w:p w14:paraId="7AAA1111"><w:r><w:t>Nagłówek strony</w:t></w:r></w:p></w:hdr>`,
+      'word/footer1.xml': `<w:ftr ${W} ${W14}><w:p w14:paraId="7BBB2222"><w:r><w:t>Stopka strony</w:t></w:r></w:p></w:ftr>`,
+      'word/footnotes.xml': `<w:footnotes ${W} ${W14}><w:footnote w:id="1"><w:p w14:paraId="7CCC3333"><w:r><w:t>Przypis 1</w:t></w:r></w:p></w:footnote></w:footnotes>`,
+    };
+    fs.writeFileSync(path.join(dir, 'historie.docx'), await makeDocx(body, extra));
+
+    const hub = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub.openDocument('historie.docx', 'review');
+      const rev0 = opened.docRevision;
+
+      // Header pid on propose_edit
+      const hdrEdit = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_7AAA1111',
+        oldText: 'Nagłówek',
+        newText: 'Inny',
+        reason: 'Test nagłówka',
+      })) as ProposalResult;
+      assert.equal(hdrEdit.status, 'rejected');
+      assert.match(hdrEdit.reason ?? '', /^nie zastosowano:.*pid_7AAA1111.*word\/header1\.xml/i);
+      assert.match(hdrEdit.reason ?? '', /odczytaj dokument ponownie \(inspect_document\)/);
+
+      // Footer pid on propose_comment
+      const ftrComment = (await hub.executeMcpTool('propose_comment', {
+        docId: opened.docId,
+        anchorId: 'pid_7BBB2222',
+        quote: 'Stopka',
+        body: 'Uwaga do stopki',
+      })) as ProposalResult;
+      assert.equal(ftrComment.status, 'rejected');
+      assert.match(ftrComment.reason ?? '', /word\/footer1\.xml/);
+      assert.match(ftrComment.reason ?? '', /Word nie przyjmuje komentarzy w nagłówkach i stopkach/);
+
+      // Footnote pid on propose_insert_paragraph
+      const fnInsert = (await hub.executeMcpTool('propose_insert_paragraph', {
+        docId: opened.docId,
+        afterAnchorId: 'pid_7CCC3333',
+        text: 'Nowy przypis',
+        reason: 'Test przypisu',
+      })) as ProposalResult;
+      assert.equal(fnInsert.status, 'rejected');
+      assert.match(fnInsert.reason ?? '', /word\/footnotes\.xml/);
+
+      // Malformed pids: missing prefix (bare 8 hex), wrong length, non-hex, uppercase prefix
+      for (const bad of ['78000001', 'pid_123', 'pid_7800000G', 'PID_78000001', 'pid_', 'pid-78000001']) {
+        const res = (await hub.executeMcpTool('propose_edit', {
+          docId: opened.docId,
+          anchorId: bad,
+          oldText: 'Treść',
+          newText: 'Inna',
+          reason: 'Zły format',
+        })) as ProposalResult;
+        assert.equal(res.status, 'rejected', `expected rejection for ${bad}`);
+        assert.match(res.reason ?? '', /^nie zastosowano:.*\(sprawdzono składnię identyfikatora\); odczytaj dokument ponownie \(inspect_document\)\.$/);
+      }
+
+      // Unknown / fabricated pid
+      const unknown = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_DEADBEEF',
+        oldText: 'Treść',
+        newText: 'Inna',
+        reason: 'Nieznany pid',
+      })) as ProposalResult;
+      assert.equal(unknown.status, 'rejected');
+      assert.match(unknown.reason ?? '', /^nie zastosowano:.*nie znaleziono.*pid_DEADBEEF.*\(sprawdzono .*\); odczytaj dokument ponownie \(inspect_document\)\.$/);
+
+      // Nothing changed at all
+      const after = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
+      assert.equal(after.docRevision, rev0);
+    } finally {
+      await hub.close();
+    }
+  });
+});
+
+test('D17: file without paraIds (LibreOffice-like) gets deterministic stableIds across opens', async () => {
+  await withWorkspace(async (dir) => {
+    const body =
+      '<w:p><w:r><w:t>Pierwszy akapit bez paraId.</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>Drugi akapit bez paraId.</w:t></w:r></w:p>';
+    fs.writeFileSync(path.join(dir, 'libre.docx'), await makeDocx(body, {}, W));
+
+    const openAndRead = async () => {
+      const hub = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+      try {
+        const opened = await hub.openDocument('libre.docx', 'review');
+        const inspected = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
+        return inspected.anchors.map((a) => a.stableId);
+      } finally {
+        await hub.close();
+      }
+    };
+
+    const run1 = await openAndRead();
+    const run2 = await openAndRead();
+    assert.deepEqual(run1, run2);
+    assert.equal(run1.length, 2);
+    assert.match(run1[0] ?? '', /^pid_[0-9A-F]{8}$/);
+    assert.match(run1[1] ?? '', /^pid_[0-9A-F]{8}$/);
+    assert.notEqual(run1[0], run1[1]);
+  });
+});
+
+test('D17: old sidecars without paragraphIds load cleanly, and R-WC1 external reload bumps epoch and clears ledger', async () => {
+  await withWorkspace(async (dir) => {
+    const body =
+      '<w:p w14:paraId="79000001"><w:r><w:t>Akapit pierwszy.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="79000002"><w:r><w:t>Akapit drugi.</w:t></w:r></w:p>';
+    const originalBytes = await makeDocx(body);
+    fs.writeFileSync(path.join(dir, 'stary.docx'), originalBytes);
+
+    // Step 1: Create a checkpoint, then strip paragraphIds from the sidecar to simulate an older sidecar.
+    const hub1 = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub1.openDocument('stary.docx', 'review');
+      const ins = (await hub1.executeMcpTool('propose_insert_paragraph', {
+        docId: opened.docId,
+        afterAnchorId: 'pid_79000001',
+        text: 'Do odrzucenia.',
+        reason: 'Test',
+      })) as ProposalResult;
+      await hub1.resolveChange(opened.docId, ins.changeId!, 'reject');
+    } finally {
+      await hub1.close();
+    }
+
+    const sidecarPath = path.join(dir, 'stary.asystent.session.json');
+    const oldSidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as PersistedSessionSidecar;
+    assert.ok(oldSidecar.paragraphIds);
+    delete oldSidecar.paragraphIds;
+    fs.writeFileSync(sidecarPath, JSON.stringify(oldSidecar, null, 2));
+
+    // Step 2: Reopen with legacy sidecar (no paragraphIds) -> loads cleanly and persists fresh ledger on next commit.
+    const hub2 = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub2.openDocument('stary.docx', 'review');
+      const ins = (await hub2.executeMcpTool('propose_insert_paragraph', {
+        docId: opened.docId,
+        afterAnchorId: 'pid_79000001',
+        text: 'Nowy akapit w sesji 2.',
+        reason: 'Test 2',
+      })) as ProposalResult;
+      assert.equal(ins.status, 'applied');
+      await hub2.resolveChange(opened.docId, ins.changeId!, 'reject');
+
+      const sidecarAfterReject = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as PersistedSessionSidecar;
+      assert.equal(sidecarAfterReject.paragraphIds?.epoch, 1);
+      assert.ok(sidecarAfterReject.paragraphIds?.removed[ins.stableId!]);
+
+      // Step 3: Externally modify stary.asystent.docx on disk (R-WC1) and reloadDocument!
+      const externalBytes = await makeDocx(
+        '<w:p w14:paraId="79000001"><w:r><w:t>Akapit pierwszy zmieniony w Wordzie.</w:t></w:r></w:p>' +
+        '<w:p w14:paraId="79000002"><w:r><w:t>Akapit drugi.</w:t></w:r></w:p>',
+      );
+      fs.writeFileSync(path.join(dir, 'stary.asystent.docx'), externalBytes);
+
+      await hub2.reloadDocument(opened.docId, { confirm: true });
+      // Save working copy so the bumped epoch + cleared ledger is persisted to sidecar.
+      await hub2.saveWorkingCopy(opened.docId);
+
+      const sidecarAfterReload = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as PersistedSessionSidecar;
+      assert.equal(sidecarAfterReload.paragraphIds?.epoch, 2, 'external reload bumped epoch');
+      assert.deepEqual(sidecarAfterReload.paragraphIds?.removed, {}, 'external reload cleared removed ledger');
+      assert.ok(sidecarAfterReload.paragraphIds!.issued.length <= PARAGRAPH_ID_LEDGER_CAP);
+    } finally {
+      await hub2.close();
+    }
+  });
+});
+
+test('D17: caret guard still blocks pid_-addressed proposal when lawyer caret is in that paragraph', async () => {
+  await withWorkspace(async (dir) => {
+    const body =
+      '<w:p w14:paraId="7A000001"><w:r><w:t>Akapit z kursorem prawnika.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="7A000002"><w:r><w:t>Wolny akapit.</w:t></w:r></w:p>';
+    fs.writeFileSync(path.join(dir, 'kursor.docx'), await makeDocx(body));
+
+    const hub = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    hub.setEditorFlushGate(async () => ({
+      pendingParaIds: [],
+      caretParaIds: ['7A000001'],
+      flushId: 'fl_1',
+    }));
+    try {
+      const opened = await hub.openDocument('kursor.docx', 'review');
+
+      const blocked = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_7A000001',
+        oldText: 'prawnika',
+        newText: 'mecenasa',
+        reason: 'Edycja podczas pisania',
+      })) as ProposalResult;
+      assert.equal(blocked.status, 'rejected');
+      assert.match(blocked.reason ?? '', /prawnik ma kursor/);
+
+      const allowed = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_7A000002',
+        oldText: 'Wolny',
+        newText: 'Dostępny',
+        reason: 'Edycja innego akapitu',
+      })) as ProposalResult;
+      assert.equal(allowed.status, 'applied');
+      assert.equal(allowed.anchorId, 'p_002');
+      assert.equal(allowed.stableId, 'pid_7A000002');
+    } finally {
+      await hub.close();
+    }
+  });
+});

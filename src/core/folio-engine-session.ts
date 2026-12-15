@@ -1417,11 +1417,13 @@ export class FolioEngineSession implements EngineSession {
       verifications: command.verifications,
     });
     this.projection.docRevision += 1;
+    const stableId = findParagraphByAnchor(this.projection.blocks, command.anchorId)?.paragraph.stableId;
     return {
       status: 'applied',
       changeId: added[0],
       relatedChangeIds: added.slice(1),
       anchorId: command.anchorId,
+      ...(stableId ? { stableId } : {}),
       docRevision: this.projection.docRevision,
       needsVerification: command.needsVerification,
       detectedCitations: command.detectedCitations,
@@ -1627,11 +1629,13 @@ export class FolioEngineSession implements EngineSession {
     };
     const added = this.recordChangeMeta(before, meta);
     this.projection.docRevision += 1;
+    const stableId = anchorId ? findParagraphByAnchor(this.projection.blocks, anchorId)?.paragraph.stableId : undefined;
     return {
       status: 'applied',
       changeId: added[0],
       relatedChangeIds: added.slice(1),
       anchorId,
+      ...(stableId ? { stableId } : {}),
       docRevision: this.projection.docRevision,
       needsVerification: command.needsVerification,
       detectedCitations: command.detectedCitations,
@@ -1873,10 +1877,12 @@ export class FolioEngineSession implements EngineSession {
       }
       this.applyMetadata();
       this.projection.docRevision += 1;
+      const replyStableId = findParagraphByAnchor(this.projection.blocks, command.anchorId)?.paragraph.stableId;
       return {
         status: 'applied',
         commentId: replyId !== undefined ? `c_${replyId}` : undefined,
         anchorId: command.anchorId,
+        ...(replyStableId ? { stableId: replyStableId } : {}),
         docRevision: this.projection.docRevision,
         needsVerification: command.needsVerification,
         detectedCitations: command.detectedCitations,
@@ -1914,10 +1920,12 @@ export class FolioEngineSession implements EngineSession {
     if (commentId) this.commentMeta.set(commentId, commentMeta);
     this.applyMetadata();
     this.projection.docRevision += 1;
+    const stableId = findParagraphByAnchor(this.projection.blocks, command.anchorId)?.paragraph.stableId;
     return {
       status: 'applied',
       commentId,
       anchorId: command.anchorId,
+      ...(stableId ? { stableId } : {}),
       docRevision: this.projection.docRevision,
       needsVerification: command.needsVerification,
       detectedCitations: command.detectedCitations,

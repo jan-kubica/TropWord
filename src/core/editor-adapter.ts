@@ -120,6 +120,7 @@ export async function getStructuredSnapshot(model: DocumentModel, lawyerAuthor?:
       const label = deriveLocationLabel(block, block.anchorId);
       anchors.push({
         anchorId: block.anchorId,
+        ...(block.stableId ? { stableId: block.stableId } : {}),
         kind: 'paragraph',
         style: block.style,
         locationLabel: label,
@@ -137,6 +138,7 @@ export async function getStructuredSnapshot(model: DocumentModel, lawyerAuthor?:
             const label = `Tabela ${block.tableId.replace('tbl_', '')}, w.${row.rowIndex + 1} kol.${cell.colIndex + 1}`;
             anchors.push({
               anchorId: para.anchorId,
+              ...(para.stableId ? { stableId: para.stableId } : {}),
               kind: 'table_cell',
               style: para.style,
               locationLabel: label,

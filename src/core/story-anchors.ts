@@ -2,6 +2,8 @@ import JSZip from 'jszip';
 import { xmlPartNames } from './xml-parts';
 import { decodeXmlBytes, decodeTextContent } from './xml-text';
 import { flattenScoped, isWordElement, scopedAttribute, scopeXml, wordNamespaces, type ScopedElement } from './xml-scope';
+import { w14ParaIdOf, w14Prefixes } from './para-ids';
+import { formatStableParaId } from './stable-para-ids';
 
 /**
  * R4h C: the paragraphs of headers, footers, footnotes and endnotes as anchors. `inspect_document` lists them (additive field
@@ -68,6 +70,64 @@ export async function listStoryAnchors(bytes: Uint8Array | ArrayBuffer | Buffer)
     });
   }
   return anchors;
+}
+
+/**
+ * D17: looks up a `pid_<8 hex>` stable id among paragraphs of headers, footers, footnotes and endnotes.
+ * Returns the matching StoryAnchor when the package has a paragraph carrying that `w14:paraId` in a story part,
+ * or null otherwise. Reads `w14:paraId` strictly by namespace URI (R2g).
+ */
+export async function findStoryAnchorByParaId(
+  bytes: Uint8Array | ArrayBuffer | Buffer,
+  wantedStableId: string,
+): Promise<StoryAnchor | null> {
+  const zip = await JSZip.loadAsync(bytes);
+  for (const partName of (await xmlPartNames(zip)).filter((name) => storyPart.test(name)).sort()) {
+    const xml = decodeXmlBytes(await zip.file(partName)!.async('uint8array'), false);
+    const prefixes = w14Prefixes(xml);
+    if (prefixes.size === 0) continue;
+    const stem = partName.replace(/^word\//, '').replace(/\.xml$/i, '').toLowerCase();
+    const number = stem.match(/\d+$/)?.[0];
+    const roots = scopeXml(xml);
+    if (/^(footnotes|endnotes)$/.test(stem)) {
+      const kind = stem === 'footnotes' ? 'footnote' : 'endnote';
+      for (const note of flattenScoped(roots).filter((element) => isWordElement(element, kind))) {
+        if (scopedAttribute(note, wordNamespaces, 'type')) continue;
+        const id = scopedAttribute(note, wordNamespaces, 'id') ?? '';
+        const paragraphs = flattenScoped(note.children).filter((element) => isWordElement(element, 'p'));
+        for (let index = 0; index < paragraphs.length; index += 1) {
+          const paragraph = paragraphs[index]!;
+          const rawId = w14ParaIdOf(xml.slice(paragraph.span.start, paragraph.span.openEnd), prefixes);
+          if (formatStableParaId(rawId) === wantedStableId) {
+            return {
+              anchorId: `${stem}_n${id}_p_${pad(index + 1)}`,
+              partName,
+              kind,
+              locationLabel: `${kind === 'footnote' ? 'Przypis' : 'Przypis końcowy'} ${id}`,
+              visibleText: paragraphText(xml, paragraph),
+            };
+          }
+        }
+      }
+      continue;
+    }
+    const kind = stem.startsWith('header') ? 'header' : 'footer';
+    const paragraphs = flattenScoped(roots).filter((element) => isWordElement(element, 'p'));
+    for (let index = 0; index < paragraphs.length; index += 1) {
+      const paragraph = paragraphs[index]!;
+      const rawId = w14ParaIdOf(xml.slice(paragraph.span.start, paragraph.span.openEnd), prefixes);
+      if (formatStableParaId(rawId) === wantedStableId) {
+        return {
+          anchorId: `${stem}_p_${pad(index + 1)}`,
+          partName,
+          kind,
+          locationLabel: `${kind === 'header' ? 'Nagłówek' : 'Stopka'} ${number ?? partName}`,
+          visibleText: paragraphText(xml, paragraph),
+        };
+      }
+    }
+  }
+  return null;
 }
 
 /**

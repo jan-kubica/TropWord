@@ -62,7 +62,18 @@ import type { EngineOpenMeta, EngineSession, ForeignChangeKey, SessionMetadata, 
 import { exportBytesForClient, roundDateToMinuteIso } from '../core/export-layer';
 import { listFormattingRevisions } from '../core/format-revisions';
 import { commentIdentityRefusal, protectedCommentsRefusal } from './editor-comment-identity';
-import { listStoryAnchors, storyAnchorRefusal } from '../core/story-anchors';
+import { findStoryAnchorByParaId, listStoryAnchors, storyAnchorRefusal } from '../core/story-anchors';
+import {
+  advanceParagraphIdLedger,
+  createInitialLedger,
+  extractParagraphEntries,
+  malformedStableIdMessage,
+  parseStableParaIdInput,
+  resolveStableId,
+  sanitizeParagraphIdLedger,
+  type ParagraphIdLedger,
+  type ParagraphLedgerEntry,
+} from '../core/stable-para-ids';
 import { findHiddenText, hiddenTextFingerprint, hiddenTextMessage, hiddenTextPlaces, hiddenTextPreviews, hiddenTextStaleMessage, removeHiddenText } from '../core/hidden-text';
 import { detectMissingPdfFonts } from '../core/pdf-fonts';
 import { countAssistantComments, excludeAssistantComments, listAssistantThreads, listCommentRecords } from '../core/assistant-comments';
@@ -334,6 +345,10 @@ export class LexDocxHubService {
    * the change with that id still has that content: a change split by typing, or an id reused for other content, drops it.
    */
   private approvedChanges = new Map<string, Map<string, string>>();
+  /** D17: per-document permanent paragraph stableId ledger persisted in X.asystent.session.json. */
+  private paragraphIdLedgers = new Map<string, ParagraphIdLedger>();
+  /** D17: ordered paragraph snapshot (anchorId, stableId, container, text) of the last committed/loaded state per document. */
+  private lastCommittedParagraphs = new Map<string, ParagraphLedgerEntry[]>();
   private docQueues = new Map<string, Promise<unknown>>();
   private activeDocId: string | null = null;
   private listeners = new Set<(event: HubEvent) => void>();
@@ -1118,13 +1133,28 @@ export class LexDocxHubService {
     sourceBuffer: Buffer;
     raw: PersistedSessionSidecar | undefined;
     reset?: boolean;
+    /** D17 / R-WC1: true when invoked during an explicit reload after an external disk change. */
+    externalReload?: boolean;
   }): void {
-    const { docId, session, workingPath, sessionPath, restoredFromCheckpoint, sourceBuffer, raw, reset } = params;
+    const { docId, session, workingPath, sessionPath, restoredFromCheckpoint, sourceBuffer, raw, reset, externalReload } = params;
+    const currentEntries = extractParagraphEntries(session.projection.blocks);
+    const prevKnownEpoch = Math.max(
+      this.paragraphIdLedgers.get(docId)?.epoch ?? 0,
+      typeof raw?.paragraphIds?.epoch === 'number' && Number.isInteger(raw.paragraphIds.epoch) && raw.paragraphIds.epoch >= 1
+        ? raw.paragraphIds.epoch
+        : 0,
+    );
     this.externalWorkingCopyWarnings.delete(docId);
     if (reset || !raw) {
       this.workingSidecarSha256.delete(docId);
       this.confirmedAuthorAliases.delete(docId);
       this.approvedChanges.delete(docId);
+      if (reset) {
+        this.paragraphIdLedgers.set(docId, createInitialLedger(currentEntries, prevKnownEpoch + 1));
+      } else {
+        this.paragraphIdLedgers.set(docId, createInitialLedger(currentEntries, 1));
+      }
+      this.lastCommittedParagraphs.set(docId, currentEntries);
       if (!raw) return;
     }
 
@@ -1207,6 +1237,14 @@ export class LexDocxHubService {
       if (bound.length > 0) this.approvedChanges.set(docId, new Map(bound.map((id) => [id, prints[id]])));
       else this.approvedChanges.delete(docId);
 
+      // D17: restore paragraphId ledger on normal checkpoint reopen, or bump epoch & clear on fresh/reset/external reload.
+      if (reset || !restoredFromCheckpoint || externallyEditedWorkingCopy || externalReload) {
+        this.paragraphIdLedgers.set(docId, createInitialLedger(currentEntries, prevKnownEpoch > 0 ? prevKnownEpoch + 1 : 1));
+      } else {
+        this.paragraphIdLedgers.set(docId, sanitizeParagraphIdLedger(raw.paragraphIds, currentEntries));
+      }
+      this.lastCommittedParagraphs.set(docId, currentEntries);
+
       if (warning) {
         this.externalWorkingCopyWarnings.set(docId, warning);
         this.appendLog(docId, {
@@ -1248,6 +1286,7 @@ export class LexDocxHubService {
       ...((this.approvedChanges.get(model.docId)?.size ?? 0) > 0
         ? { approvedChangeIds: [...this.approvedChanges.get(model.docId)!.keys()], approvedFingerprints: Object.fromEntries(this.approvedChanges.get(model.docId)!) }
         : {}),
+      ...(this.paragraphIdLedgers.get(model.docId) ? { paragraphIds: this.paragraphIdLedgers.get(model.docId) } : {}),
     };
 
     if (model.sessionPath) {
@@ -1543,6 +1582,11 @@ export class LexDocxHubService {
 
     const savedAt = new Date().toISOString();
     session.markSaved(verified, savedAt);
+    const afterEntries = extractParagraphEntries(session.projection.blocks);
+    const beforeEntries = this.lastCommittedParagraphs.get(docId) ?? afterEntries;
+    const prevLedger = this.paragraphIdLedgers.get(docId) ?? createInitialLedger(beforeEntries);
+    this.paragraphIdLedgers.set(docId, advanceParagraphIdLedger(prevLedger, beforeEntries, afterEntries, model.docRevision));
+    this.lastCommittedParagraphs.set(docId, afterEntries);
     this.persistSession(session);
     this.emit({ type: 'doc:revision', docId, payload: { docRevision: model.docRevision, savedAt } });
 
@@ -1742,6 +1786,7 @@ export class LexDocxHubService {
       });
       const model = nextSession.projection;
 
+      const externalDiskChange = workChange === 'changed' || workChange === 'created' || origChange === 'changed';
       if (loadFromWorking && raw) {
         this.restoreSidecarForLoadedSession({
           docId,
@@ -1751,12 +1796,22 @@ export class LexDocxHubService {
           restoredFromCheckpoint: true,
           sourceBuffer,
           raw,
+          externalReload: externalDiskChange,
         });
       } else {
+        const prevEpoch = Math.max(
+          this.paragraphIdLedgers.get(docId)?.epoch ?? 0,
+          typeof raw?.paragraphIds?.epoch === 'number' && Number.isInteger(raw.paragraphIds.epoch) && raw.paragraphIds.epoch >= 1
+            ? raw.paragraphIds.epoch
+            : 0,
+        );
+        const reloadedEntries = extractParagraphEntries(nextSession.projection.blocks);
         this.externalWorkingCopyWarnings.delete(docId);
         this.workingSidecarSha256.delete(docId);
         this.confirmedAuthorAliases.delete(docId);
         this.approvedChanges.delete(docId);
+        this.paragraphIdLedgers.set(docId, createInitialLedger(reloadedEntries, prevEpoch + 1));
+        this.lastCommittedParagraphs.set(docId, reloadedEntries);
         this.decisions.delete(docId);
         this.internalComments.delete(docId);
         this.identities.delete(docId);
@@ -4083,7 +4138,8 @@ export class LexDocxHubService {
           return (
             a.visibleText.toLowerCase().includes(sectionFilter) ||
             a.locationLabel.toLowerCase().includes(sectionFilter) ||
-            a.anchorId.toLowerCase().includes(sectionFilter)
+            a.anchorId.toLowerCase().includes(sectionFilter) ||
+            (a.stableId?.toLowerCase().includes(sectionFilter) ?? false)
           );
         }
         return true;
@@ -4147,12 +4203,37 @@ export class LexDocxHubService {
         return { status: 'rejected', reason };
       }
 
+      // D17: resolve permanent paragraph id (`pid_<8 hex>`) once at the hub door, before story, caret, or validator checks.
+      let resolvedArgs = args;
+      if (proposal) {
+        const resolved = await this.resolveProposalAnchorArgs(
+          docId,
+          session,
+          toolName as 'propose_edit' | 'propose_insert_paragraph' | 'propose_comment',
+          args,
+        );
+        if (!resolved.ok) {
+          this.appendLog(docId, {
+            tool: toolName,
+            status: 'rejected',
+            anchorId: resolved.rawAnchor,
+            summary: `Odrzucono ${toolName} dla ${resolved.rawAnchor || '(brak identyfikatora)'}`,
+            reason: resolved.reason,
+          });
+          return { status: 'rejected', reason: resolved.reason };
+        }
+        resolvedArgs = resolved.args;
+      }
+
       // R4h C: an anchor in a header, a footer or a note is read through inspect_document; a proposal on it is refused with the part named.
       if (proposal) {
         const stories = await this.storyAnchorsOf(session);
-        const refusal = stories.length > 0 ? storyAnchorRefusal(stories, String(args.anchorId || ''), toolName as 'propose_edit', 'folio') : null;
+        const storyTarget = toolName === 'propose_insert_paragraph'
+          ? String(resolvedArgs.afterAnchorId || resolvedArgs.anchorId || '')
+          : String(resolvedArgs.anchorId || '');
+        const refusal = stories.length > 0 ? storyAnchorRefusal(stories, storyTarget, toolName as 'propose_edit', 'folio') : null;
         if (refusal) {
-          this.appendLog(docId, { tool: toolName, status: 'rejected', anchorId: String(args.anchorId), summary: `Odrzucono ${toolName} w ${String(args.anchorId)}: kotwica w nagłówku, stopce lub przypisie.`, reason: refusal });
+          this.appendLog(docId, { tool: toolName, status: 'rejected', anchorId: storyTarget, summary: `Odrzucono ${toolName} w ${storyTarget}: kotwica w nagłówku, stopce lub przypisie.`, reason: refusal });
           return { status: 'rejected', reason: refusal };
         }
       }
@@ -4160,25 +4241,25 @@ export class LexDocxHubService {
       // R3p B3a: the caret and unsaved-paragraph check is made here, when the operation is applied (the queue ran the
       // operations before it), against the paragraphs the arguments resolve to in the current bytes.
       if (guard.ack) {
-        const editing = await this.editingRefusal(docId, toolName, args, guard.ack);
+        const editing = await this.editingRefusal(docId, toolName, resolvedArgs, guard.ack);
         if (editing) return editing;
       }
 
       if (toolName === 'propose_edit') {
         const input: ProposeEditInput = {
           docId,
-          anchorId: String(args.anchorId || ''),
-          oldText: typeof args.oldText === 'string' ? args.oldText : '',
-          newText: typeof args.newText === 'string' ? args.newText : '',
-          occurrence: typeof args.occurrence === 'number' ? args.occurrence : undefined,
-          prefix: typeof args.prefix === 'string' ? args.prefix : undefined,
-          suffix: typeof args.suffix === 'string' ? args.suffix : undefined,
-          reason: String(args.reason || ''),
-          legalBasis: Array.isArray(args.legalBasis)
-            ? args.legalBasis.map(String)
+          anchorId: String(resolvedArgs.anchorId || ''),
+          oldText: typeof resolvedArgs.oldText === 'string' ? resolvedArgs.oldText : '',
+          newText: typeof resolvedArgs.newText === 'string' ? resolvedArgs.newText : '',
+          occurrence: typeof resolvedArgs.occurrence === 'number' ? resolvedArgs.occurrence : undefined,
+          prefix: typeof resolvedArgs.prefix === 'string' ? resolvedArgs.prefix : undefined,
+          suffix: typeof resolvedArgs.suffix === 'string' ? resolvedArgs.suffix : undefined,
+          reason: String(resolvedArgs.reason || ''),
+          legalBasis: Array.isArray(resolvedArgs.legalBasis)
+            ? resolvedArgs.legalBasis.map(String)
             : undefined,
-          verifications: Array.isArray(args.verifications)
-            ? (args.verifications as CitationVerification[])
+          verifications: Array.isArray(resolvedArgs.verifications)
+            ? (resolvedArgs.verifications as CitationVerification[])
             : undefined,
           author,
         };
@@ -4228,18 +4309,18 @@ export class LexDocxHubService {
       if (toolName === 'propose_insert_paragraph') {
         const input: ProposeInsertParagraphInput = {
           docId,
-          afterAnchorId: String(args.afterAnchorId || ''),
-          text: typeof args.text === 'string' ? args.text : '',
-          style: args.style as ProposeInsertParagraphInput['style'],
-          reason: String(args.reason || ''),
-          legalBasis: Array.isArray(args.legalBasis)
-            ? args.legalBasis.map(String)
+          afterAnchorId: String(resolvedArgs.afterAnchorId || ''),
+          text: typeof resolvedArgs.text === 'string' ? resolvedArgs.text : '',
+          style: resolvedArgs.style as ProposeInsertParagraphInput['style'],
+          reason: String(resolvedArgs.reason || ''),
+          legalBasis: Array.isArray(resolvedArgs.legalBasis)
+            ? resolvedArgs.legalBasis.map(String)
             : undefined,
-          verifications: Array.isArray(args.verifications)
-            ? (args.verifications as CitationVerification[])
+          verifications: Array.isArray(resolvedArgs.verifications)
+            ? (resolvedArgs.verifications as CitationVerification[])
             : undefined,
           author,
-          ...(typeof args.afterText === 'string' ? { afterText: args.afterText } : {}),
+          ...(typeof resolvedArgs.afterText === 'string' ? { afterText: resolvedArgs.afterText } : {}),
         };
 
         const validation = validateInsertParagraph(model, input);
@@ -4285,17 +4366,17 @@ export class LexDocxHubService {
       if (toolName === 'propose_comment') {
         const input: ProposeCommentInput = {
           docId,
-          anchorId: String(args.anchorId || ''),
-          quote: typeof args.quote === 'string' ? args.quote : '',
-          body: typeof args.body === 'string' ? args.body : '',
+          anchorId: String(resolvedArgs.anchorId || ''),
+          quote: typeof resolvedArgs.quote === 'string' ? resolvedArgs.quote : '',
+          body: typeof resolvedArgs.body === 'string' ? resolvedArgs.body : '',
           replyToCommentId:
-            typeof args.replyToCommentId === 'string' ? args.replyToCommentId : undefined,
-          category: args.category as ProposeCommentInput['category'],
-          legalBasis: Array.isArray(args.legalBasis)
-            ? args.legalBasis.map(String)
+            typeof resolvedArgs.replyToCommentId === 'string' ? resolvedArgs.replyToCommentId : undefined,
+          category: resolvedArgs.category as ProposeCommentInput['category'],
+          legalBasis: Array.isArray(resolvedArgs.legalBasis)
+            ? resolvedArgs.legalBasis.map(String)
             : undefined,
-          verifications: Array.isArray(args.verifications)
-            ? (args.verifications as CitationVerification[])
+          verifications: Array.isArray(resolvedArgs.verifications)
+            ? (resolvedArgs.verifications as CitationVerification[])
             : undefined,
           author,
         };
@@ -4425,6 +4506,45 @@ export class LexDocxHubService {
         reason: `nie zastosowano: nieznane narzędzie MCP "${toolName}"`,
       };
     });
+  }
+
+  /**
+   * D17: resolves a permanent paragraph id (`pid_<8 hex>`) once at the hub door into the paragraph's current
+   * positional anchor (`p_NNN` or `tbl_N.r_R.c_C.p_P`) so every downstream guard, validator and log entry keeps
+   * seeing positional anchors. Positional inputs pass through unchanged; malformed, vanished, merged, reissued
+   * or story-part ids are refused before any mutation happens.
+   */
+  private async resolveProposalAnchorArgs(
+    docId: string,
+    session: EngineSession,
+    toolName: 'propose_edit' | 'propose_insert_paragraph' | 'propose_comment',
+    args: Record<string, unknown>,
+  ): Promise<{ ok: true; args: Record<string, unknown> } | { ok: false; reason: string; rawAnchor: string }> {
+    const field = toolName === 'propose_insert_paragraph' ? 'afterAnchorId' : 'anchorId';
+    const raw = typeof args[field] === 'string' ? args[field] : '';
+    const parsed = parseStableParaIdInput(raw);
+    if (parsed.kind === 'positional') {
+      return { ok: true, args };
+    }
+    if (parsed.kind === 'malformed') {
+      return { ok: false, reason: malformedStableIdMessage(raw, parsed.missingPrefix), rawAnchor: raw };
+    }
+    const entries = extractParagraphEntries(session.projection.blocks);
+    const ledger = this.paragraphIdLedgers.get(docId) ?? createInitialLedger(entries);
+    const inBody = entries.some((entry) => entry.stableId === parsed.stableId);
+    const storyMatch = inBody ? null : await findStoryAnchorByParaId(session.lastGoodBytes, parsed.stableId);
+    const resolution = resolveStableId({
+      stableId: parsed.stableId,
+      entries,
+      ledger,
+      docRevision: session.projection.docRevision,
+      tool: toolName,
+      storyMatch,
+    });
+    if (!resolution.ok) {
+      return { ok: false, reason: resolution.reason, rawAnchor: raw };
+    }
+    return { ok: true, args: { ...args, [field]: resolution.anchorId } };
   }
 
   // ---------------------------------------------------------------------------------------------------------------

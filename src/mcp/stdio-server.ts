@@ -60,10 +60,10 @@ async function main() {
 
   server.tool(
     'inspect_document',
-    'Zwraca ustrukturyzowany snapshot dokumentu z deterministycznymi kotwicami akapitów (p_001) i komórek tabel (tbl_0.r_1.c_2.p_0).',
+    'Zwraca ustrukturyzowany snapshot dokumentu z kotwicami pozycyjnymi akapitów (anchorId: p_001, tbl_0.r_1.c_2.p_0) oraz stałymi identyfikatorami akapitów (stableId: pid_<8 znaków hex>, np. pid_1A000001). Preferuj stableId w narzędziach propose_* — nie przesuwa się przy wstawianiu ani usuwaniu akapitów; kotwice pozycyjne p_NNN nadal działają, ale przesuwają się przy każdej zmianie liczby akapitów.',
     {
       docId: z.string().optional().describe('ID dokumentu zwrócone przez open_document'),
-      sectionFilter: z.string().optional().describe('Opcjonalny filtr sekcji lub frazy'),
+      sectionFilter: z.string().optional().describe('Opcjonalny filtr sekcji, frazy, kotwicy lub stableId'),
       includeTables: z.boolean().optional().describe('Czy uwzględnić komórki tabel (domyślnie true)'),
     },
     MCP_TOOL_ANNOTATIONS.inspect_document,
@@ -105,10 +105,10 @@ async function main() {
 
   server.tool(
     'propose_edit',
-    'Proponuje zmianę zakotwiczoną w trybie Track Changes autora Asystent (newText="" oznacza usunięcie; zakaz podziału akapitu znakiem nowej linii). Nie wstawiaj emoji; przy recenzji cudzej umowy zachowuj styl oryginału.',
+    'Proponuje zmianę zakotwiczoną w trybie Track Changes autora Asystent (newText="" oznacza usunięcie; zakaz podziału akapitu znakiem nowej linii). Preferuj stały identyfikator stableId (pid_<8 znaków hex>) z inspect_document zamiast kotwicy pozycyjnej p_NNN — p_NNN nadal działa, ale przesuwa się przy wstawianiu lub usuwaniu akapitów. Nie wstawiaj emoji; przy recenzji cudzej umowy zachowuj styl oryginału.',
     {
       docId: z.string(),
-      anchorId: z.string(),
+      anchorId: z.string().describe('Preferowane: stały identyfikator akapitu stableId z inspect_document (format pid_<8 znaków hex>, np. pid_1A000001). Akceptuje też kotwicę pozycyjną (p_001, tbl_0.r_1.c_2.p_0), ale kotwice pozycyjne przesuwają się przy zmianach układu akapitów.'),
       oldText: z.string(),
       newText: z.string(),
       occurrence: z.number().int().min(1).optional(),
@@ -126,10 +126,10 @@ async function main() {
 
   server.tool(
     'propose_insert_paragraph',
-    'Wstawia nowy akapit / klauzulę po wskazanej kotwicy afterAnchorId w trybie Track Changes autora Asystent. Style szablonu TropWord Legal Design: Heading1 = tytuł dokumentu (z dolną linią), Heading2 = tytuł paragrafu „§ X. Nazwa” (z dolną linią), ListParagraph = ustępy/punkty numerowane, Normal = treść zwykła. Nie wstawiaj emoji. Uwaga: kotwice p_NNN wynikają z kolejności akapitów, więc po każdym wstawionym akapicie kotwice poniżej przesuwają się o jeden — przy kilku wstawieniach podawaj afterText albo wywołuj inspect_document przed każdym kolejnym.',
+    'Wstawia nowy akapit / klauzulę po wskazanej kotwicy afterAnchorId w trybie Track Changes autora Asystent i zwraca kotwicę (anchorId) oraz stały identyfikator (stableId) nowego akapitu. Style szablonu TropWord Legal Design: Heading1 = tytuł dokumentu (z dolną linią), Heading2 = tytuł paragrafu „§ X. Nazwa” (z dolną linią), ListParagraph = ustępy/punkty numerowane, Normal = treść zwykła. Nie wstawiaj emoji. Preferuj stały identyfikator stableId (pid_<8 znaków hex>) z inspect_document — nie przesuwa się przy kolejnych wstawieniach; kotwice pozycyjne p_NNN (i tbl_N) nadal działają, ale p_NNN przesuwają się po każdym wstawionym akapicie (przy użyciu p_NNN podawaj afterText albo wywołuj inspect_document przed każdym kolejnym).',
     {
       docId: z.string(),
-      afterAnchorId: z.string(),
+      afterAnchorId: z.string().describe('Preferowane: stały identyfikator akapitu stableId z inspect_document (format pid_<8 znaków hex>, np. pid_1A000001). Akceptuje też kotwicę pozycyjną akapitu głównego lub tabeli (p_001, tbl_0), ale kotwice p_NNN przesuwają się po wstawieniu lub usunięciu akapitu.'),
       afterText: z.string().optional().describe('Opcjonalnie (zalecane): fragment tekstu akapitu afterAnchorId; gdy akapit go nie zawiera (kotwica się przesunęła), wstawienie jest odrzucane'),
       text: z.string(),
       style: z.enum(['Normal', 'Heading1', 'Heading2', 'ListParagraph']).optional(),
@@ -145,10 +145,10 @@ async function main() {
 
   server.tool(
     'propose_comment',
-    'Dodaje komentarz zakotwiczony na cytacie lub odpowiedź w istniejącym wątku (replyToCommentId) bez modyfikacji treści dokumentu.',
+    'Dodaje komentarz zakotwiczony na cytacie lub odpowiedź w istniejącym wątku (replyToCommentId) bez modyfikacji treści dokumentu. Preferuj stały identyfikator stableId (pid_<8 znaków hex>) z inspect_document zamiast kotwicy pozycyjnej p_NNN — p_NNN nadal działa, ale przesuwa się przy wstawianiu lub usuwaniu akapitów.',
     {
       docId: z.string(),
-      anchorId: z.string(),
+      anchorId: z.string().describe('Preferowane: stały identyfikator akapitu stableId z inspect_document (format pid_<8 znaków hex>, np. pid_1A000001). Akceptuje też kotwicę pozycyjną (p_001, tbl_0.r_1.c_2.p_0), ale kotwice pozycyjne przesuwają się przy zmianach układu akapitów.'),
       quote: z.string(),
       body: z.string(),
       replyToCommentId: z.string().optional(),

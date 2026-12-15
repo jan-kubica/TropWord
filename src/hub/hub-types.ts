@@ -2,6 +2,9 @@ import type { DocumentSnapshot, LawyerDecisionRecord, PdfMissingFont, SessionLog
 import type { SessionMetadata } from '../core/engine-session';
 import type { EditorFlushAck } from './editor-sync';
 import type { ChangeContentFingerprint } from './sidecar-repair';
+import type { ParagraphIdLedger, RemovedParagraphIdEntry } from '../core/stable-para-ids';
+
+export type { ParagraphIdLedger, RemovedParagraphIdEntry };
 
 export interface PreparedExport {
   targetAuthor: string;
@@ -63,6 +66,8 @@ export interface PersistedSessionSidecar {
   approvedChangeIds?: string[];
   /** QA R4 (additive): the content fingerprint each approval is bound to (see approvedChangeIds). */
   approvedFingerprints?: Record<string, string>;
+  /** D17 (additive): permanent paragraph stableId ledger (epoch, issued, removed/merged) for this session. Absent in older sidecars. */
+  paragraphIds?: ParagraphIdLedger;
 }
 
 /**
