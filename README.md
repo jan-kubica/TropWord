@@ -59,7 +59,7 @@ Serwer działa uruchomiony z **dowolnego katalogu**, sam odnajduje działający 
 
 Polecenie: `node /sciezka/do/TropWord/bin/lex-docx-mcp.mjs …` (po `npm link` w katalogu projektu dostępne są polecenia `tropword …` oraz zgodny wstecznie alias `lex-docx-mcp …`).
 
-Udostępniane narzędzia MCP (9): `open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch`, `run_legal_audit`, `apply_typography`, `save_working_copy`.
+Udostępniane narzędzia MCP (9, w stałej kolejności): `open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch`, `run_legal_audit`, `apply_typography`, `save_working_copy`. Serwer korzysta z MCP TypeScript SDK 2.x (`serveStdio`): obsługuje jednocześnie klientów w rewizji **2026-07-28** (`server/discover`, bezstanowa koperta `_meta`) oraz starszych klientów **2025-xx** (`initialize`, np. Claude Desktop, Claude Code, Codex, T3 Code, Cursor); obok niezmienionej odpowiedzi tekstowej JSON udostępnia addytywne `outputSchema` i `structuredContent`.
 
 ## Konfiguracja klientów AI
 
@@ -128,7 +128,7 @@ npm ci
 npm run build
 npm start -- --workspace "/path/to/cases" --author "Lawyer Name"
 ```
-Run the MCP `stdio` server from any directory (multiple clients such as Claude Desktop, Codex, Claude Code, and T3 Code share one Hub via `~/.lex-docx-mcp/hub-<port>.json`, mode `0600`):
+Run the MCP `stdio` server from any directory (multiple clients such as Claude Desktop, Codex, Claude Code, T3 Code, and Cursor share one Hub via `~/.lex-docx-mcp/hub-<port>.json`, mode `0600`; built on MCP TypeScript SDK 2.x `serveStdio`, serving both `2026-07-28` and `2025-xx` clients with deterministic tool order and additive `outputSchema`/`structuredContent`):
 ```bash
 node /path/to/TropWord/bin/lex-docx-mcp.mjs --workspace "/path/to/cases" --port 43123 --no-open --author "Lawyer Name"
 ```

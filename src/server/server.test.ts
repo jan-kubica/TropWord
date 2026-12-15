@@ -8,8 +8,8 @@ import test, { type TestContext } from 'node:test';
 import { createServer } from '../../server';
 import { writeHubDescriptor } from '../hub/discovery';
 import { fileURLToPath } from 'node:url';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 async function startHub(t: TestContext) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'lexdocx-server-'));

@@ -6,9 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { generateSampleDocxBytes } from '../core/sample-contracts';
+import { MCP_TOOL_ORDER } from '../mcp/hub-call';
 import { spawnHubProcess } from './hub-process';
 
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -75,11 +76,17 @@ async function stopHubs(stateDir: string) {
   }
 }
 
-async function connect(t: TestContext, s: Setup, args: string[], entry: string[] = ['--import', import.meta.resolve('tsx'), stdioEntry]) {
+async function connect(
+  t: TestContext,
+  s: Setup,
+  args: string[],
+  entry: string[] = ['--import', import.meta.resolve('tsx'), stdioEntry],
+  clientOptions?: ConstructorParameters<typeof Client>[1],
+) {
   const transport = new StdioClientTransport({
     command: process.execPath, args: [...entry, ...args], cwd: s.home, env: s.env, stderr: 'pipe',
   });
-  const client = new Client({ name: 'lexdocx-rh3', version: '1' });
+  const client = new Client({ name: 'lexdocx-rh3', version: '1' }, clientOptions);
   await client.connect(transport);
   t.after(() => client.close());
   return client;
@@ -264,4 +271,105 @@ test('P1-8 --print-url without --no-open only prints a valid, unused one-time UR
   });
   assert.equal((await exchange()).status, 200);
   assert.equal((await exchange()).status, 401);
+});
+
+test('D19b MCP SDK v2: serves both 2026-07-28 and 2025-era clients with deterministic tools/list order and additive outputSchema + structuredContent', async (t: TestContext) => {
+  const s = await setup(t);
+  const args = ['--workspace', s.workspace, '--port', String(s.port), '--author', 'r.pr. Ewa Testowa', '--no-open'];
+
+  // 1. Modern 2026-07-28 client (auto negotiation resolves to modern era via server/discover)
+  const modern = await connect(t, s, args, undefined, { versionNegotiation: { mode: 'auto' } });
+  assert.equal(modern.getProtocolEra(), 'modern');
+  const modernList = await modern.listTools();
+  assert.deepEqual(modernList.tools.map((tool) => tool.name), [...MCP_TOOL_ORDER]);
+  for (const tool of modernList.tools) {
+    assert.ok(tool.outputSchema, `narzędzie ${tool.name} musi deklarować outputSchema`);
+    assert.equal(tool.outputSchema.type, 'object', `outputSchema dla ${tool.name} musi mieć typ object`);
+  }
+
+  const openRes = await modern.callTool({ name: 'open_document', arguments: { filePath: 'Umowa_testowa.docx' } });
+  assert.notEqual(openRes.isError, true);
+  const [openText] = openRes.content as Array<{ type: string; text: string }>;
+  const opened = JSON.parse(openText.text) as { docId: string; docRevision: number; fileName: string };
+  assert.deepEqual(openRes.structuredContent, opened);
+  assert.equal(openText.text, JSON.stringify(opened, null, 2));
+
+  const inspectRes = await modern.callTool({ name: 'inspect_document', arguments: { docId: opened.docId } });
+  assert.notEqual(inspectRes.isError, true);
+  const [inspectText] = inspectRes.content as Array<{ type: string; text: string }>;
+  const snap = JSON.parse(inspectText.text) as {
+    docId: string;
+    docRevision: number;
+    anchors: Array<{ anchorId: string; stableId?: string; kind: string; hasTrackedChanges: boolean; visibleText: string }>;
+  };
+  assert.deepEqual(inspectRes.structuredContent, snap);
+
+  const cleanParas = snap.anchors.filter(
+    (a) => a.kind === 'paragraph' && !a.hasTrackedChanges && a.stableId && /\p{L}{6,}/u.test(a.visibleText),
+  );
+  assert.ok(cleanParas.length >= 2);
+  const p1 = cleanParas[0]!;
+  const p2 = cleanParas[1]!;
+  const w1 = /\p{L}{6,}/u.exec(p1.visibleText)![0];
+  const w2 = /\p{L}{6,}/u.exec(p2.visibleText)![0];
+
+  const editRes = await modern.callTool({
+    name: 'propose_edit',
+    arguments: {
+      docId: opened.docId,
+      anchorId: p1.stableId!,
+      oldText: w1,
+      occurrence: 1,
+      newText: 'ZMIANA_V2',
+      reason: 'Test SDK v2 (2026-07-28).',
+    },
+  });
+  assert.notEqual(editRes.isError, true);
+  assert.deepEqual(editRes.structuredContent, JSON.parse((editRes.content as Array<{ text: string }>)[0]!.text));
+
+  const batchRes = await modern.callTool({
+    name: 'propose_batch',
+    arguments: {
+      docId: opened.docId,
+      steps: [
+        {
+          stepId: 's1',
+          tool: 'propose_comment',
+          args: { anchorId: p2.stableId!, quote: w2, body: 'Uwaga testowa v2.', category: 'drafting' },
+        },
+      ],
+    },
+  });
+  assert.notEqual(batchRes.isError, true);
+  assert.deepEqual(batchRes.structuredContent, JSON.parse((batchRes.content as Array<{ text: string }>)[0]!.text));
+
+  // Rejected call sets isError: true and preserves exact JSON text without failing outputSchema validation.
+  const rejectedRes = await modern.callTool({
+    name: 'propose_edit',
+    arguments: {
+      docId: opened.docId,
+      anchorId: p1.stableId!,
+      oldText: 'NIEISTNIEJACY_FRAGMENT_XYZ',
+      newText: 'X',
+      reason: 'Odmowa testowa.',
+    },
+  });
+  assert.equal(rejectedRes.isError, true);
+  const rejectedPayload = JSON.parse((rejectedRes.content as Array<{ text: string }>)[0]!.text) as { status: string; reason: string };
+  assert.equal(rejectedPayload.status, 'rejected');
+
+  // 2. Pinned 2026-07-28 client (strict modern, no fallback)
+  const pinnedModern = await connect(t, s, args, undefined, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+  assert.equal(pinnedModern.getProtocolEra(), 'modern');
+  assert.deepEqual((await pinnedModern.listTools()).tools.map((tool) => tool.name), [...MCP_TOOL_ORDER]);
+
+  // 3. Legacy 2025-era client (initialize handshake)
+  const legacy = await connect(t, s, args, undefined, { versionNegotiation: { mode: 'legacy' } });
+  assert.equal(legacy.getProtocolEra(), 'legacy');
+  const legacyList = await legacy.listTools();
+  assert.deepEqual(legacyList.tools.map((tool) => tool.name), [...MCP_TOOL_ORDER]);
+  const legacyInspect = await legacy.callTool({ name: 'inspect_document', arguments: { docId: opened.docId } });
+  assert.notEqual(legacyInspect.isError, true);
+  const legacyParsed = JSON.parse((legacyInspect.content as Array<{ text: string }>)[0]!.text);
+  assert.deepEqual(legacyInspect.structuredContent, legacyParsed);
 });

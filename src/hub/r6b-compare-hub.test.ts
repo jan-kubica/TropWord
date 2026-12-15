@@ -347,7 +347,7 @@ test('R6b-05 name collision refuses without overwrite and succeeds with overwrit
 
 test('R6b-06 Trop contract D14/D18: stdio MCP server registers the 9 MCP tools (8 original + additive propose_batch; no compare MCP tool)', async () => {
   const stdioSource = await fs.readFile(path.resolve(process.cwd(), 'src/mcp/stdio-server.ts'), 'utf8');
-  const toolMatches = [...stdioSource.matchAll(/server\.tool\(\s*'([^']+)'/g)].map((m) => m[1]);
+  const toolMatches = [...stdioSource.matchAll(/server\.registerTool\(\s*'([^']+)'/g)].map((m) => m[1]);
   assert.deepEqual(toolMatches, [
     'open_document',
     'inspect_document',

@@ -135,7 +135,7 @@ Wersje, licencje i noty praw autorskich odczytane z `node_modules/<pakiet>/packa
 | react-dom | 19.3.1 | MIT | Copyright (c) Meta Platforms, Inc. and affiliates. |
 | express | 4.22.3 | MIT | Copyright (c) 2009-2014 TJ Holowaychuk; (c) 2013-2014 Roman Shtylman; (c) 2014-2015 Douglas Christopher Wilson |
 | ws | 8.23.1 | MIT | Copyright (c) 2011 Einar Otto Stangvik; (c) 2013 Arnout Kazemier and contributors; (c) 2016 Luigi Pinca and contributors |
-| @modelcontextprotocol/sdk | 1.32.2 | MIT | Copyright (c) 2024 Anthropic, PBC |
+| @modelcontextprotocol/server | 2.5.0 | Apache-2.0 (z przejściową częścią MIT) | Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC (plik `LICENSE` zawiera pełną treść Apache-2.0 dla nowych i przelicencjonowanych wkładów oraz MIT dla wcześniejszych wkładów) |
 | zod | 4.6.7 | MIT | Copyright (c) 2025 Colin McDonnell |
 | saxes | 6.0.0 | ISC | brak pliku `LICENSE` w paczce; `package.json` deklaruje licencję `ISC` i autora Louis-Dominique Dubeau; linii praw autorskich nie ma w plikach lokalnych (nie dopisano jej) |
 | lucide-react | 0.546.0 | ISC | Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2025. Fragmenty z Feather: MIT, Copyright (c) 2013-2023 Cole Bemis |

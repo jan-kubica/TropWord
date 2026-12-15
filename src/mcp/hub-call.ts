@@ -1,4 +1,4 @@
-import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import type { ToolAnnotations } from '@modelcontextprotocol/server';
 import type { HubDescriptor } from '../hub/discovery';
 import { hubBaseUrl, redactSecrets } from './hub-connection';
 
@@ -12,6 +12,18 @@ export type McpToolName =
   | 'run_legal_audit'
   | 'apply_typography'
   | 'save_working_copy';
+
+export const MCP_TOOL_ORDER: readonly McpToolName[] = [
+  'open_document',
+  'inspect_document',
+  'propose_edit',
+  'propose_insert_paragraph',
+  'propose_comment',
+  'propose_batch',
+  'run_legal_audit',
+  'apply_typography',
+  'save_working_copy',
+] as const;
 
 /**
  * Additive MCP ToolAnnotations for the 9 LexDocx tools (8 Trop contract tools + additive D18 propose_batch).
@@ -195,9 +207,15 @@ export function isRejectedResult(result: unknown): boolean {
 }
 
 export function formatMcpToolResult(result: unknown) {
+  const isError = isRejectedResult(result);
+  const structuredContent =
+    !isError && result !== null && typeof result === 'object' && !Array.isArray(result)
+      ? (result as Record<string, unknown>)
+      : undefined;
   return {
     content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
-    ...(isRejectedResult(result) ? { isError: true } : {}),
+    ...(structuredContent !== undefined ? { structuredContent } : {}),
+    ...(isError ? { isError: true } : {}),
   };
 }
 

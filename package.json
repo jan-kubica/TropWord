@@ -38,7 +38,7 @@
   "dependencies": {
     "@base-ui/react": "1.9.0",
     "@fontsource/source-serif-4": "^5.3.1",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server": "^2.5.0",
     "@stll/folio-core": "0.89.0",
     "@stll/folio-react": "0.42.8",
     "docxodus": "17.1.0",
@@ -67,6 +67,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.5.0",
     "@playwright/test": "1.55.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/express": "^4.17.21",

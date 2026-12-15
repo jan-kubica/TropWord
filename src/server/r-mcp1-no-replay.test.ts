@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { removeHubDescriptor, writeHubDescriptor, type HubDescriptor } from '../hub/discovery';
 import { createHubToolCaller, isUnreachedConnectionError } from '../mcp/hub-call';
 
@@ -315,6 +315,10 @@ test('R-MCP1 (b2): mutating tool retries once on HTTP 401 after hub token rotati
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (call.tool === 'inspect_document') {
+      res.end(JSON.stringify({ result: { docId: 'doc_1', docRevision: 1, anchors: [] } }));
+      return;
+    }
     res.end(JSON.stringify({ result: { status: 'applied', changeId: 'chg_401', docRevision: 2 } }));
   });
 
