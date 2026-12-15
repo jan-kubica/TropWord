@@ -12,6 +12,9 @@ import { unescapeXml } from './xml-text';
 export const folioNamespacePrefix = 'urn:stella:folio';
 const folioNamespace = /^urn:stella:folio(?::|$)/i;
 
+/** Whether a namespace URI is folio's own (the same rule the export stripper uses). */
+export const isFolioNamespace = (uri: string): boolean => folioNamespace.test(uri);
+
 export interface StrippedFolioMarkup {
   xml: string;
   /** Attributes, namespace declarations, Ignorable tokens and elements that were taken out. */

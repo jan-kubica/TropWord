@@ -32,4 +32,5 @@ test('folio bookkeeping attributes are not part of the identity; other attribute
   assert.ok(same(marker, '<w:commentRangeEnd w:id="0" folio:keptCut="{&quot;version&quot;:2}"/>'));
   assert.ok(!same(marker, '<w:commentRangeEnd w:id="1"/>'));
   assert.ok(!same(marker, `<w:commentRangeEnd w:id="0" xmlns:x="urn:other" x:note="1"/>`));
+  assert.ok(!same(marker, `<w:commentRangeEnd w:id="0" xmlns:x="urn:stella:folioX" x:note="1"/>`), 'only folio\'s own namespace, as the export stripper reads it');
 });

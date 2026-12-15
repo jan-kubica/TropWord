@@ -5,7 +5,7 @@ import { isAuthorlessProtectedElement, readRevisionAuthorship } from './revision
 import { decodeXmlBytes, unescapeXml, xmlAttribute } from './xml-text';
 import { canonicalizeElement, parseXml, type XmlElement } from './canon-xml';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
-import { folioNamespacePrefix } from './folio-markup';
+import { isFolioNamespace } from './folio-markup';
 
 const foreignPart = /^word\/.+\.xml$/i;
 const commentMarker = /^w:comment(?:RangeStart|RangeEnd|Reference)$/;
@@ -484,7 +484,7 @@ function withoutMarkStyle(element: XmlElement, insideComment = false): void {
  * stripped from every file that leaves the hub (folio-markup.ts), so it is not part of the element's identity either.
  */
 function withoutFolioBookkeeping(element: XmlElement): void {
-  element.attrs = element.attrs.filter(([name]) => !name.toLowerCase().startsWith(`{${folioNamespacePrefix}`));
+  element.attrs = element.attrs.filter(([name]) => !(name.startsWith('{') && isFolioNamespace(name.slice(1, name.indexOf('}')))));
   for (const child of element.children) withoutFolioBookkeeping(child);
 }
 
