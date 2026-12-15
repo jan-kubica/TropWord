@@ -1,10 +1,12 @@
 import type {
   ApplyResult,
+  BatchStepResult,
   CitationVerification,
   DocumentModel,
   DocumentSnapshot,
   TrackedChangeSummary,
   TypographyScope,
+  ValidatedBatchStep,
   ValidatedCommentCommand,
   ValidatedEditCommand,
   ValidatedInsertParagraphCommand,
@@ -12,6 +14,7 @@ import type {
 } from './types';
 import type { TypographyApplyResult } from './legal-audit';
 import type { ForeignChangeKey } from './ooxml-structure';
+import type { OperationEdit } from './foreign-invariant';
 
 /**
  * The seam between the hub and the .docx engine.
@@ -104,6 +107,21 @@ export interface ResolveByAuthorOutcome {
   flaggedChangeIds: string[];
 }
 
+export type BatchSessionOutcome =
+  | {
+      status: 'applied';
+      docRevision: number;
+      steps: Array<BatchStepResult & { status: 'applied'; anchorId: string; afterAnchorId?: string }>;
+      /** Draft-mode OperationEdits for the foreign-invariant guard. */
+      draftEdits?: OperationEdit[];
+    }
+  | {
+      status: 'rejected';
+      reason: string;
+      /** Culprit step(s) when known from pre-check, folio skipped list, or in-memory bisection. */
+      stepErrors?: Array<{ index: number; stepId: string; reason: string }>;
+    };
+
 export interface EngineSession {
   /** The read projection of the document (what validators, audit, inspector and MCP answers read). */
   readonly projection: DocumentModel;
@@ -123,6 +141,7 @@ export interface EngineSession {
   proposeEdit(command: ValidatedEditCommand): Promise<ApplyResult>;
   proposeInsertParagraph(command: ValidatedInsertParagraphCommand): Promise<ApplyResult>;
   proposeComment(command: ValidatedCommentCommand): Promise<ApplyResult>;
+  proposeBatch(steps: readonly ValidatedBatchStep[]): Promise<BatchSessionOutcome>;
   acceptChange(changeId: string, lawyerAuthor: string): Promise<ApplyResult>;
   rejectChange(changeId: string, lawyerAuthor: string): Promise<ApplyResult>;
   resolveChangesByAuthor(

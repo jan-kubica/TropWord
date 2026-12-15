@@ -8,6 +8,7 @@ import { isChangeActionAvailable, isCleanExportBlockedByChange } from '../core/t
 import type {
   ApplyResult,
   AuditCheckType,
+  BatchStepResult,
   CitationVerification,
   CommentThread,
   CompareWorkspaceOptions,
@@ -27,6 +28,8 @@ import type {
   OpenChangesPerSide,
   OpenChangesPolicy,
   PdfMissingFont,
+  ProposeBatchResult,
+  ProposeBatchStepTool,
   ProposeCommentInput,
   ProposeEditInput,
   ProposeInsertParagraphInput,
@@ -35,6 +38,7 @@ import type {
   SaveCopyResult,
   SessionLogEntry,
   TypographyScope,
+  ValidatedBatchStep,
   WorkMode,
   WorkspaceFileSummary,
   ZipLeakAudit,
@@ -50,6 +54,7 @@ import {
   TYPOGRAPHY_SUBSTITUTIONS,
 } from '../core/foreign-invariant';
 import {
+  findParagraphByAnchor,
   findXmlIllegalCharacter,
   validateInsertParagraph,
   validateLawyerAuthorName,
@@ -123,6 +128,7 @@ import {
   EDITOR_SAVE_PREFIX,
   agentTargetAnchors,
   agentTargetParagraphs,
+  agentTargetParagraphsByStep,
   anchorsForParaIds,
   paraIdsByAnchor,
   anchorsOverlap,
@@ -4093,11 +4099,11 @@ export class LexDocxHubService {
   }
 
   /**
-   * Executes any of the 8 PRD §4.2 MCP tools through the serialized FIFO queue.
+   * Executes any of the 9 MCP tools (8 PRD §4.2 tools + additive D18 propose_batch) through the serialized FIFO queue.
    */
   async executeMcpTool(toolName: string, args: Record<string, unknown>): Promise<unknown> {
     if (
-      ['propose_edit', 'propose_insert_paragraph', 'propose_comment'].includes(toolName) &&
+      ['propose_edit', 'propose_insert_paragraph', 'propose_comment', 'propose_batch'].includes(toolName) &&
       Object.prototype.hasOwnProperty.call(args, 'author')
     ) {
       return { status: 'rejected', reason: 'nie zastosowano: narzędzie MCP otrzymało pole author.' };
@@ -4118,6 +4124,19 @@ export class LexDocxHubService {
       const result = await this.executeTool(toolName, args, 'Asystent', flush);
       if (result && typeof result === 'object' && 'verifications' in result && Array.isArray(result.verifications)) {
         return { ...result, verificationDisplay: result.verifications.map(formatVerificationDisplay) };
+      }
+      if (
+        result &&
+        typeof result === 'object' &&
+        'steps' in result &&
+        Array.isArray((result as { steps?: unknown }).steps)
+      ) {
+        const steps = (result as { steps: Array<Record<string, unknown>> }).steps.map((step) =>
+          Array.isArray(step.verifications)
+            ? { ...step, verificationDisplay: (step.verifications as CitationVerification[]).map(formatVerificationDisplay) }
+            : step,
+        );
+        return { ...result, steps };
       }
       return result;
     } finally {
@@ -4275,6 +4294,10 @@ export class LexDocxHubService {
         };
       }
       const model = session.projection;
+
+      if (toolName === 'propose_batch') {
+        return this.executeProposeBatch(docId, session, args, author, guard);
+      }
 
       // PROP-08 / A16: an optional expectedDocRevision pins the version the proposal was written against.
       const proposal = ['propose_edit', 'propose_insert_paragraph', 'propose_comment'].includes(toolName);
@@ -4600,6 +4623,619 @@ export class LexDocxHubService {
   }
 
   /**
+   * D18: additive 9th MCP tool `propose_batch` — validates all steps upfront (all-or-nothing), enforces v1
+   * conflict rules and window caret/unsaved guards over the union of targets, applies in a single folio batch
+   * commit (with one `writeVerifiedCopy`, one `snapshotOf`/`auditFor`/`emitState`, `docRevision + 1`),
+   * and logs one activity entry per step.
+   */
+  private async executeProposeBatch(
+    docId: string,
+    session: EngineSession,
+    args: Record<string, unknown>,
+    author: string,
+    guard: EditorFlushGuard,
+  ): Promise<ProposeBatchResult> {
+    const MAX_BATCH_STEPS = 50;
+    const VALID_STEP_TOOLS = new Set<ProposeBatchStepTool>([
+      'propose_edit',
+      'propose_comment',
+      'propose_insert_paragraph',
+    ]);
+    const model = session.projection;
+
+    const stripPrefix = (text: string) => text.replace(/^nie zastosowano:\s*/i, '');
+    const formatStepIds = (ids: readonly string[]) => {
+      const quoted = ids.map((id) => `„${id}”`);
+      if (quoted.length <= 1) return quoted[0] ?? '';
+      if (quoted.length === 2) return `${quoted[0]} i ${quoted[1]}`;
+      return `${quoted.slice(0, -1).join(', ')} i ${quoted[quoted.length - 1]}`;
+    };
+    const insertedSameBatchReason = (stepId: string) =>
+      `nie zastosowano: krok „${stepId}” odwołuje się do akapitu dodanego w tej samej partii (sprawdzono kotwice względem dokumentu przed partią); wyślij to w osobnym wywołaniu, używając zwróconego stableId.`;
+
+    if (!Array.isArray(args.steps) || args.steps.length === 0) {
+      const reason =
+        'nie zastosowano: partia musi zawierać co najmniej jeden krok w polu steps (sprawdzono pole steps); podaj od 1 do 50 kroków. Dokument się nie zmienił.';
+      this.appendLog(docId, {
+        tool: 'propose_batch',
+        status: 'rejected',
+        summary: 'Odrzucono partię propozycji: pusta lista kroków.',
+        reason,
+      });
+      return { status: 'rejected', docRevision: model.docRevision, reason, steps: [] };
+    }
+
+    const rawSteps = args.steps as unknown[];
+    const stepMeta = rawSteps.map((raw, index) => {
+      const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+      const stepId = obj && typeof obj.stepId === 'string' && obj.stepId.trim() ? obj.stepId.trim() : `#${index + 1}`;
+      const tool = obj && typeof obj.tool === 'string' ? obj.tool : '';
+      const stepArgs = obj && obj.args && typeof obj.args === 'object' && !Array.isArray(obj.args)
+        ? (obj.args as Record<string, unknown>)
+        : null;
+      const rawAnchor = stepArgs
+        ? (tool === 'propose_insert_paragraph'
+          ? (typeof stepArgs.afterAnchorId === 'string' ? stepArgs.afterAnchorId : '')
+          : (typeof stepArgs.anchorId === 'string' ? stepArgs.anchorId : ''))
+        : '';
+      return { raw: obj, stepId, hasValidStepId: Boolean(obj && typeof obj.stepId === 'string' && obj.stepId.trim()), index, tool, stepArgs, rawAnchor, resolvedAnchor: rawAnchor };
+    });
+
+    const buildNotAppliedSteps = (errorsByIndex: ReadonlyMap<number, string> = new Map()): BatchStepResult[] =>
+      stepMeta.map((m) => {
+        const err = errorsByIndex.get(m.index);
+        const anchor = m.resolvedAnchor || m.rawAnchor;
+        return {
+          stepId: m.stepId,
+          index: m.index,
+          tool: m.tool,
+          status: err ? 'rejected' : 'not_applied',
+          ...(anchor ? { anchorId: anchor } : {}),
+          ...(err ? { reason: err } : {}),
+        };
+      });
+
+    if (rawSteps.length > MAX_BATCH_STEPS) {
+      const reason = `nie zastosowano: partia ma ${polishCount(rawSteps.length, 'krok', 'kroki', 'kroków')}, a limit wynosi ${MAX_BATCH_STEPS} (sprawdzono liczbę elementów steps); podziel ją na kilka wywołań. Dokument się nie zmienił.`;
+      this.appendLog(docId, {
+        tool: 'propose_batch',
+        status: 'rejected',
+        summary: `Odrzucono partię propozycji (${rawSteps.length} kroków > limit ${MAX_BATCH_STEPS}).`,
+        reason,
+      });
+      return { status: 'rejected', docRevision: model.docRevision, reason, steps: buildNotAppliedSteps() };
+    }
+
+    if (args.expectedDocRevision !== undefined && typeof args.expectedDocRevision !== 'number') {
+      const kind = args.expectedDocRevision === null ? 'null' : typeof args.expectedDocRevision;
+      const reason = `nie zastosowano: expectedDocRevision musi być liczbą, a otrzymano wartość typu ${kind} (sprawdzono typ wartości); odczytaj dokument ponownie (inspect_document).`;
+      this.appendLog(docId, {
+        tool: 'propose_batch',
+        status: 'rejected',
+        summary: 'Odrzucono propose_batch: expectedDocRevision nie jest liczbą.',
+        reason,
+      });
+      return { status: 'rejected', docRevision: model.docRevision, reason, steps: buildNotAppliedSteps() };
+    }
+
+    if (typeof args.expectedDocRevision === 'number' && args.expectedDocRevision !== model.docRevision) {
+      const reason = `nie zastosowano: propozycja dotyczy wersji ${args.expectedDocRevision} dokumentu, a dokument ma wersję ${model.docRevision} (sprawdzono wyłącznie numer wersji docRevision); odczytaj dokument ponownie (inspect_document).`;
+      this.appendLog(docId, {
+        tool: 'propose_batch',
+        status: 'rejected',
+        summary: 'Odrzucono propose_batch: nieaktualna wersja dokumentu.',
+        reason,
+      });
+      return { status: 'rejected', docRevision: model.docRevision, reason, steps: buildNotAppliedSteps() };
+    }
+
+    const stories = await this.storyAnchorsOf(session);
+    let maxBodyParaNum = 0;
+    for (const block of model.blocks) {
+      if (block.kind === 'paragraph') {
+        const m = /^p_(\d+)$/.exec(block.anchorId);
+        if (m) maxBodyParaNum = Math.max(maxBodyParaNum, Number(m[1]));
+      }
+    }
+
+    const stepErrors = new Map<number, string>();
+    const setStepError = (index: number, reason: string) => {
+      if (!stepErrors.has(index)) stepErrors.set(index, reason);
+    };
+
+    const seenStepIds = new Map<string, number>();
+    const priorInserts: Array<{ stepId: string; index: number; afterBodyNum: number | null; text: string }> = [];
+    const resolvedStepArgs = new Map<number, { index: number; tool: ProposeBatchStepTool; args: Record<string, unknown> }>();
+    const validatedSteps: ValidatedBatchStep[] = [];
+    type TargetKey = { key: string; kind: 'paragraph' | 'table_slot' | 'comment_thread'; label: string };
+    const targetsByStep = new Map<number, { stepId: string; targets: TargetKey[] }>();
+
+    const paraLabel = (anchorId: string) =>
+      findParagraphByAnchor(model.blocks, anchorId)?.paragraph.stableId ?? anchorId;
+
+    const referencesPriorInsertId = (rawAnchor: string): boolean => {
+      if (!rawAnchor || priorInserts.length === 0) return false;
+      for (const ins of priorInserts) {
+        if (
+          rawAnchor === ins.stepId ||
+          rawAnchor === `$${ins.stepId}` ||
+          rawAnchor === `\${${ins.stepId}}` ||
+          rawAnchor === `step:${ins.stepId}`
+        ) {
+          return true;
+        }
+      }
+      const m = /^p_(\d+)$/.exec(rawAnchor);
+      if (m) {
+        const num = Number(m[1]);
+        if (num > maxBodyParaNum && num <= maxBodyParaNum + priorInserts.length) return true;
+      }
+      return false;
+    };
+
+    for (const m of stepMeta) {
+      if (!m.raw) {
+        setStepError(m.index, 'nie zastosowano: element kroku w steps musi być obiektem.');
+        continue;
+      }
+      if (!m.hasValidStepId) {
+        setStepError(m.index, 'nie zastosowano: brak wymaganego identyfikatora kroku (stepId).');
+        continue;
+      }
+      if (seenStepIds.has(m.stepId)) {
+        setStepError(
+          m.index,
+          `nie zastosowano: powtórzony identyfikator kroku „${m.stepId}” (sprawdzono unikalność stepId w partii); każdy krok musi mieć unikalny stepId.`,
+        );
+        continue;
+      }
+      seenStepIds.set(m.stepId, m.index);
+
+      if (!VALID_STEP_TOOLS.has(m.tool as ProposeBatchStepTool)) {
+        setStepError(
+          m.index,
+          `nie zastosowano: nieobsługiwane narzędzie kroku „${m.tool || '(brak)'}” (dozwolone: propose_edit, propose_comment, propose_insert_paragraph).`,
+        );
+        continue;
+      }
+      const stepTool = m.tool as ProposeBatchStepTool;
+      if (!m.stepArgs) {
+        setStepError(m.index, 'nie zastosowano: brak obiektu argumentów (args) dla kroku.');
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(m.stepArgs, 'author')) {
+        setStepError(m.index, 'nie zastosowano: narzędzie MCP otrzymało pole author.');
+        continue;
+      }
+
+      const isReply = stepTool === 'propose_comment' && typeof m.stepArgs.replyToCommentId === 'string' && m.stepArgs.replyToCommentId.trim().length > 0;
+      if (!isReply && referencesPriorInsertId(m.rawAnchor)) {
+        setStepError(m.index, insertedSameBatchReason(m.stepId));
+        continue;
+      }
+
+      const argsWithRevision: Record<string, unknown> = {
+        ...m.stepArgs,
+        ...(args.expectedDocRevision !== undefined ? { expectedDocRevision: args.expectedDocRevision } : {}),
+      };
+      const resolved = await this.resolveProposalAnchorArgs(docId, session, stepTool, argsWithRevision);
+      if (!resolved.ok) {
+        setStepError(m.index, resolved.reason);
+        continue;
+      }
+      const resolvedArgs = resolved.args;
+      resolvedStepArgs.set(m.index, { index: m.index, tool: stepTool, args: resolvedArgs });
+      const storyTarget = stepTool === 'propose_insert_paragraph'
+        ? String(resolvedArgs.afterAnchorId || resolvedArgs.anchorId || '')
+        : String(resolvedArgs.anchorId || '');
+      m.resolvedAnchor = storyTarget;
+
+      if (stories.length > 0) {
+        const storyRef = storyAnchorRefusal(stories, storyTarget, stepTool, 'folio');
+        if (storyRef) {
+          setStepError(m.index, storyRef);
+          continue;
+        }
+      }
+
+      const matchesShiftedInsertText = (candidateText: string): boolean => {
+        if (!candidateText || priorInserts.length === 0) return false;
+        const pm = /^p_(\d+)$/.exec(storyTarget);
+        if (!pm) return false;
+        const num = Number(pm[1]);
+        return priorInserts.some(
+          (ins) =>
+            ins.afterBodyNum !== null &&
+            num > ins.afterBodyNum &&
+            num <= ins.afterBodyNum + priorInserts.length &&
+            ins.text.includes(candidateText),
+        );
+      };
+
+      if (stepTool === 'propose_edit') {
+        const input: ProposeEditInput = {
+          docId,
+          anchorId: String(resolvedArgs.anchorId || ''),
+          oldText: typeof resolvedArgs.oldText === 'string' ? resolvedArgs.oldText : '',
+          newText: typeof resolvedArgs.newText === 'string' ? resolvedArgs.newText : '',
+          occurrence: typeof resolvedArgs.occurrence === 'number' ? resolvedArgs.occurrence : undefined,
+          prefix: typeof resolvedArgs.prefix === 'string' ? resolvedArgs.prefix : undefined,
+          suffix: typeof resolvedArgs.suffix === 'string' ? resolvedArgs.suffix : undefined,
+          reason: String(resolvedArgs.reason || ''),
+          legalBasis: Array.isArray(resolvedArgs.legalBasis) ? resolvedArgs.legalBasis.map(String) : undefined,
+          verifications: Array.isArray(resolvedArgs.verifications) ? (resolvedArgs.verifications as CitationVerification[]) : undefined,
+          author,
+        };
+        const validation = validateProposeEdit(model, input);
+        if (!validation.ok) {
+          if (validation.reason.includes('nie występuje') && matchesShiftedInsertText(input.oldText)) {
+            setStepError(m.index, insertedSameBatchReason(m.stepId));
+          } else {
+            setStepError(m.index, validation.reason);
+          }
+          continue;
+        }
+        m.resolvedAnchor = validation.command.anchorId;
+        validatedSteps.push({ stepId: m.stepId, index: m.index, tool: 'propose_edit', command: validation.command });
+        targetsByStep.set(m.index, {
+          stepId: m.stepId,
+          targets: [{ key: `para:${validation.command.anchorId}`, kind: 'paragraph', label: paraLabel(validation.command.anchorId) }],
+        });
+      } else if (stepTool === 'propose_insert_paragraph') {
+        const input: ProposeInsertParagraphInput = {
+          docId,
+          afterAnchorId: String(resolvedArgs.afterAnchorId || ''),
+          text: typeof resolvedArgs.text === 'string' ? resolvedArgs.text : '',
+          style: resolvedArgs.style as ProposeInsertParagraphInput['style'],
+          reason: String(resolvedArgs.reason || ''),
+          legalBasis: Array.isArray(resolvedArgs.legalBasis) ? resolvedArgs.legalBasis.map(String) : undefined,
+          verifications: Array.isArray(resolvedArgs.verifications) ? (resolvedArgs.verifications as CitationVerification[]) : undefined,
+          author,
+          ...(typeof resolvedArgs.afterText === 'string' ? { afterText: resolvedArgs.afterText } : {}),
+        };
+        const validation = validateInsertParagraph(model, input);
+        if (!validation.ok) {
+          if (
+            validation.reason.includes('nie zawiera tekstu afterText') &&
+            typeof input.afterText === 'string' &&
+            matchesShiftedInsertText(input.afterText.trim())
+          ) {
+            setStepError(m.index, insertedSameBatchReason(m.stepId));
+          } else {
+            setStepError(m.index, validation.reason);
+          }
+          continue;
+        }
+        m.resolvedAnchor = validation.command.afterAnchorId;
+        validatedSteps.push({ stepId: m.stepId, index: m.index, tool: 'propose_insert_paragraph', command: validation.command });
+        const afterBodyMatch = /^p_(\d+)$/.exec(validation.command.afterAnchorId);
+        priorInserts.push({
+          stepId: m.stepId,
+          index: m.index,
+          afterBodyNum: afterBodyMatch ? Number(afterBodyMatch[1]) : null,
+          text: validation.command.text,
+        });
+        const keys: TargetKey[] = [];
+        if (/^tbl_\d+$/.test(validation.command.afterAnchorId)) {
+          keys.push({ key: `slot:${validation.command.afterAnchorId}`, kind: 'table_slot', label: validation.command.afterAnchorId });
+          const tblIdx = model.blocks.findIndex(
+            (b) => b.kind === 'table' && b.tableId === validation.command.afterAnchorId,
+          );
+          const nextBlock = tblIdx >= 0 ? model.blocks[tblIdx + 1] : undefined;
+          if (nextBlock?.kind === 'paragraph') {
+            keys.push({ key: `para:${nextBlock.anchorId}`, kind: 'paragraph', label: paraLabel(nextBlock.anchorId) });
+          }
+        } else {
+          keys.push({ key: `para:${validation.command.afterAnchorId}`, kind: 'paragraph', label: paraLabel(validation.command.afterAnchorId) });
+        }
+        targetsByStep.set(m.index, { stepId: m.stepId, targets: keys });
+      } else {
+        const input: ProposeCommentInput = {
+          docId,
+          anchorId: String(resolvedArgs.anchorId || ''),
+          quote: typeof resolvedArgs.quote === 'string' ? resolvedArgs.quote : '',
+          body: typeof resolvedArgs.body === 'string' ? resolvedArgs.body : '',
+          replyToCommentId: typeof resolvedArgs.replyToCommentId === 'string' ? resolvedArgs.replyToCommentId : undefined,
+          category: resolvedArgs.category as ProposeCommentInput['category'],
+          legalBasis: Array.isArray(resolvedArgs.legalBasis) ? resolvedArgs.legalBasis.map(String) : undefined,
+          verifications: Array.isArray(resolvedArgs.verifications) ? (resolvedArgs.verifications as CitationVerification[]) : undefined,
+          author,
+        };
+        const validation = validateProposeComment(model, input);
+        if (!validation.ok) {
+          if (validation.reason.includes('nie występuje') && matchesShiftedInsertText(input.quote)) {
+            setStepError(m.index, insertedSameBatchReason(m.stepId));
+          } else {
+            setStepError(m.index, validation.reason);
+          }
+          continue;
+        }
+        m.resolvedAnchor = validation.command.anchorId;
+        validatedSteps.push({ stepId: m.stepId, index: m.index, tool: 'propose_comment', command: validation.command });
+        const keys: TargetKey[] = [];
+        if (validation.command.replyToCommentId) {
+          keys.push({
+            key: `thread:${validation.command.replyToCommentId}`,
+            kind: 'comment_thread',
+            label: validation.command.replyToCommentId,
+          });
+        }
+        if (validation.command.anchorId) {
+          keys.push({
+            key: `para:${validation.command.anchorId}`,
+            kind: 'paragraph',
+            label: paraLabel(validation.command.anchorId),
+          });
+        }
+        targetsByStep.set(m.index, { stepId: m.stepId, targets: keys });
+      }
+    }
+
+    // Conflict rules v1: group by target key (comment threads & table slots first, then paragraphs).
+    const keyGroups = new Map<string, { kind: TargetKey['kind']; label: string; members: Array<{ index: number; stepId: string }> }>();
+    for (const [index, entry] of targetsByStep) {
+      for (const target of entry.targets) {
+        const existing = keyGroups.get(target.key);
+        if (existing) existing.members.push({ index, stepId: entry.stepId });
+        else keyGroups.set(target.key, { kind: target.kind, label: target.label, members: [{ index, stepId: entry.stepId }] });
+      }
+    }
+
+    const conflictReasons: string[] = [];
+    const orderedGroups = [...keyGroups.values()].sort((a, b) => {
+      const rank = (k: TargetKey['kind']) => (k === 'comment_thread' ? 0 : k === 'table_slot' ? 1 : 2);
+      return rank(a.kind) - rank(b.kind);
+    });
+    const primaryConflictedSteps = new Set<number>();
+    for (const group of orderedGroups) {
+      if (group.members.length < 2) continue;
+      if (group.kind === 'paragraph' && group.members.every((m) => primaryConflictedSteps.has(m.index))) {
+        continue;
+      }
+      const ids = group.members.map((m) => m.stepId);
+      let msg: string;
+      if (group.kind === 'comment_thread') {
+        msg = `nie zastosowano: kroki ${formatStepIds(ids)} dotyczą tego samego wątku komentarza ${group.label} (sprawdzono wątki i akapity docelowe wszystkich kroków); w jednej partii dozwolona jest jedna operacja na wątek lub akapit — połącz kroki albo rozdziel je na dwa wywołania. Dokument się nie zmienił.`;
+        for (const member of group.members) primaryConflictedSteps.add(member.index);
+      } else if (group.kind === 'table_slot') {
+        msg = `nie zastosowano: kroki ${formatStepIds(ids)} wstawiają akapit w to samo miejsce po ${group.label} (sprawdzono miejsca wstawienia wszystkich kroków); w jednej partii dozwolone jest jedno wstawienie w to samo miejsce — rozdziel je na dwa wywołania. Dokument się nie zmienił.`;
+        for (const member of group.members) primaryConflictedSteps.add(member.index);
+      } else {
+        msg = `nie zastosowano: kroki ${formatStepIds(ids)} dotyczą tego samego akapitu ${group.label} (sprawdzono akapity docelowe wszystkich kroków); w jednej partii dozwolona jest jedna operacja na akapit — połącz kroki albo rozdziel je na dwa wywołania. Dokument się nie zmienił.`;
+      }
+      conflictReasons.push(msg);
+      for (const member of group.members) setStepError(member.index, msg);
+    }
+
+    // Window caret / unsaved refusal checked ONCE over the union of resolved target paragraphs.
+    let windowRefusalReason: string | null = null;
+    const preWindowErrorCount = stepErrors.size;
+    if (guard.ack && resolvedStepArgs.size > 0) {
+      const ack = guard.ack;
+      const caret = ack.caretParaIds ?? [];
+      const bytes = await withParaIds(session.lastGoodBytes);
+      const stepTargets = await agentTargetParagraphsByStep(bytes, [...resolvedStepArgs.values()], model.comments);
+      const caretAnchors = caret.length ? await anchorsForParaIds(bytes, caret) : [];
+      const pendingAnchors = ack.pendingParaIds.length ? await anchorsForParaIds(bytes, ack.pendingParaIds) : [];
+      const allCaretHits = new Set<string>();
+      const allPendingHits = new Set<string>();
+      for (const [index, targets] of stepTargets) {
+        const atCaret = caretAnchors.length ? anchorsOverlap(caretAnchors, targets) : [];
+        if (atCaret.length > 0) {
+          for (const a of atCaret) allCaretHits.add(a);
+          setStepError(index, caretParagraphMessage(atCaret));
+          continue;
+        }
+        const atPending = pendingAnchors.length ? anchorsOverlap(pendingAnchors, targets) : [];
+        if (atPending.length > 0) {
+          for (const a of atPending) allPendingHits.add(a);
+          setStepError(index, editingFragmentMessage(atPending));
+        }
+      }
+      if (allCaretHits.size > 0) {
+        windowRefusalReason = caretParagraphMessage([...allCaretHits]);
+      } else if (allPendingHits.size > 0) {
+        windowRefusalReason = editingFragmentMessage([...allPendingHits]);
+      }
+    }
+
+    if (stepErrors.size > 0) {
+      const stepsOut = buildNotAppliedSteps(stepErrors);
+      const rejected = stepsOut.filter((s) => s.status === 'rejected');
+      let topReason: string;
+      if (preWindowErrorCount === 0 && windowRefusalReason) {
+        topReason = windowRefusalReason;
+      } else if (
+        conflictReasons.length === 1 &&
+        rejected.every((r) => r.reason === conflictReasons[0])
+      ) {
+        topReason = conflictReasons[0]!;
+      } else if (rejected.length === 1) {
+        const only = rejected[0]!;
+        if (only.reason?.includes('odwołuje się do akapitu dodanego w tej samej partii')) {
+          topReason = only.reason;
+        } else {
+          topReason = `nie zastosowano: krok „${only.stepId}” — ${stripPrefix(only.reason ?? '')} (sprawdzono kroki 1–${rawSteps.length} przed zapisem); popraw wskazane kroki i wyślij partię ponownie. Dokument się nie zmienił.`;
+        }
+      } else {
+        const ids = rejected.map((r) => `„${r.stepId}”`).join(', ');
+        topReason = `nie zastosowano: ${polishCount(rejected.length, 'krok nie przeszedł', 'kroki nie przeszły', 'kroków nie przeszło')} walidacji (${ids}; sprawdzono kroki 1–${rawSteps.length} przed zapisem); popraw wskazane kroki i wyślij partię ponownie. Dokument się nie zmienił.`;
+      }
+      this.appendLog(docId, {
+        tool: 'propose_batch',
+        status: 'rejected',
+        summary: `Odrzucono partię propozycji (${rejected.length} z ${rawSteps.length} kroków).`,
+        reason: topReason,
+      });
+      return { status: 'rejected', docRevision: model.docRevision, reason: topReason, steps: stepsOut };
+    }
+
+    // Apply all validated steps in one folio batch commit.
+    const batchRes = await this.guarded(session, () => session.proposeBatch(validatedSteps));
+    if (batchRes.status === 'rejected') {
+      const errMap = new Map<number, string>();
+      for (const e of batchRes.stepErrors ?? []) errMap.set(e.index, e.reason);
+      const stepsOut = buildNotAppliedSteps(errMap);
+      let topReason = batchRes.reason;
+      if (batchRes.stepErrors && batchRes.stepErrors.length === 1) {
+        const only = batchRes.stepErrors[0]!;
+        topReason = `nie zastosowano: krok „${only.stepId}” — ${stripPrefix(only.reason)} (sprawdzono kroki 1–${rawSteps.length} przed zapisem); popraw wskazane kroki i wyślij partię ponownie. Dokument się nie zmienił.`;
+      }
+      this.appendLog(docId, {
+        tool: 'propose_batch',
+        status: 'rejected',
+        summary: `Odrzucono partię propozycji na etapie silnika (${rawSteps.length} kroków).`,
+        reason: topReason,
+      });
+      return { status: 'rejected', docRevision: model.docRevision, reason: topReason, steps: stepsOut };
+    }
+
+    // One verified write to disk (foreign invariant, XML checks, fsync, session.json).
+    let draftEdit: OperationEdit | undefined;
+    if (session.projection.mode === 'draft' && batchRes.draftEdits && batchRes.draftEdits.length > 0) {
+      draftEdit = batchRes.draftEdits.length === 1
+        ? batchRes.draftEdits[0]
+        : { anchorId: '', start: 0, end: 0, delta: 0, batch: batchRes.draftEdits };
+    }
+    const blocked = await this.commitSession(session, [], draftEdit);
+    if (blocked) {
+      // saveWorkingCopy already rolled the session back to lastGoodBytes; optionally bisect in memory to name culprit.
+      const culprit = validatedSteps.length === 1
+        ? { index: validatedSteps[0]!.index, stepId: validatedSteps[0]!.stepId, reason: blocked }
+        : await this.bisectBatchForeignViolation(docId, session, validatedSteps);
+      const errMap = new Map<number, string>();
+      if (culprit) errMap.set(culprit.index, culprit.reason);
+      const topReason = culprit
+        ? `nie zastosowano: krok „${culprit.stepId}” — ${stripPrefix(culprit.reason)} (sprawdzono strażników zmian innych autorów przed zapisem); popraw wskazane kroki i wyślij partię ponownie. Dokument się nie zmienił.`
+        : blocked;
+      this.appendLog(docId, {
+        tool: 'propose_batch',
+        status: 'rejected',
+        summary: 'Odrzucono partię propozycji przez strażnika zapisu.',
+        reason: topReason,
+      });
+      return {
+        status: 'rejected',
+        docRevision: model.docRevision,
+        reason: topReason,
+        steps: buildNotAppliedSteps(errMap),
+      };
+    }
+
+    // Log one entry per step identically to N single proposals.
+    for (let i = 0; i < batchRes.steps.length; i += 1) {
+      const stepOut = batchRes.steps[i]!;
+      const validated = validatedSteps[i]!;
+      if (validated.tool === 'propose_edit') {
+        this.appendLog(docId, {
+          tool: 'propose_edit',
+          status: 'applied',
+          anchorId: stepOut.anchorId,
+          summary: `Zaproponowano zmianę w ${stepOut.anchorId}`,
+          reason: validated.command.reason,
+          legalBasis: validated.command.legalBasis,
+          needsVerification: validated.command.needsVerification,
+          detectedCitations: validated.command.detectedCitations,
+          verifications: validated.command.verifications,
+        });
+      } else if (validated.tool === 'propose_insert_paragraph') {
+        this.appendLog(docId, {
+          tool: 'propose_insert_paragraph',
+          status: 'applied',
+          anchorId: stepOut.anchorId,
+          summary: `Wstawiono nową klauzulę (${stepOut.anchorId}) po ${stepOut.afterAnchorId ?? validated.command.afterAnchorId}`,
+          reason: validated.command.reason,
+          legalBasis: validated.command.legalBasis,
+          needsVerification: validated.command.needsVerification,
+          detectedCitations: validated.command.detectedCitations,
+          verifications: validated.command.verifications,
+        });
+      } else {
+        this.appendLog(docId, {
+          tool: 'propose_comment',
+          status: 'applied',
+          anchorId: stepOut.anchorId,
+          summary: validated.command.replyToCommentId
+            ? `Dodano odpowiedź w wątku ${validated.command.replyToCommentId}`
+            : `Dodano komentarz (${validated.command.category}) w ${stepOut.anchorId}`,
+          legalBasis: validated.command.legalBasis,
+          needsVerification: validated.command.needsVerification,
+          detectedCitations: validated.command.detectedCitations,
+          verifications: validated.command.verifications,
+        });
+      }
+    }
+
+    const snapshot = await this.snapshotOf(session);
+    const audit = this.auditFor(docId, model);
+    this.audits.set(docId, audit);
+    this.emitState(docId, model, snapshot, audit);
+
+    return {
+      status: 'applied',
+      docRevision: batchRes.docRevision,
+      steps: batchRes.steps.map(({ afterAnchorId: _ignored, ...rest }) => rest),
+    };
+  }
+
+  /**
+   * Diagnostic in-memory bisection after a foreign-invariant refusal at commit, solely to NAME the culprit step.
+   * Never writes to disk and always rolls the session back to `lastGoodBytes`.
+   */
+  private async bisectBatchForeignViolation(
+    docId: string,
+    session: EngineSession,
+    steps: readonly ValidatedBatchStep[],
+  ): Promise<{ index: number; stepId: string; reason: string } | undefined> {
+    const testSubset = async (subset: readonly ValidatedBatchStep[]): Promise<string | null> => {
+      try {
+        const res = await session.proposeBatch(subset);
+        if (res.status === 'rejected') return res.reason;
+        const bytes = await session.serialize();
+        let draftEdit: OperationEdit | undefined;
+        if (session.projection.mode === 'draft' && res.draftEdits && res.draftEdits.length > 0) {
+          draftEdit = res.draftEdits.length === 1
+            ? res.draftEdits[0]
+            : { anchorId: '', start: 0, end: 0, delta: 0, batch: res.draftEdits };
+        }
+        return await this.foreignViolation(session.lastGoodBytes, bytes, [], false, false, this.ownAuthors(docId), draftEdit);
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      } finally {
+        await session.rollback();
+      }
+    };
+    let current: readonly ValidatedBatchStep[] = steps;
+    let lastReason: string | null = null;
+    try {
+      while (current.length > 1) {
+        const mid = Math.floor(current.length / 2);
+        const left = current.slice(0, mid);
+        const leftErr = await testSubset(left);
+        if (leftErr) {
+          current = left;
+          lastReason = leftErr;
+          continue;
+        }
+        const right = current.slice(mid);
+        const rightErr = await testSubset(right);
+        if (rightErr) {
+          current = right;
+          lastReason = rightErr;
+          continue;
+        }
+        return undefined;
+      }
+      if (current.length === 1 && lastReason) {
+        return { index: current[0]!.index, stepId: current[0]!.stepId, reason: lastReason };
+      }
+      return undefined;
+    } finally {
+      await session.rollback();
+    }
+  }
+
+  /**
    * D17: resolves a permanent paragraph id (`pid_<8 hex>`) once at the hub door into the paragraph's current
    * positional anchor (`p_NNN` or `tbl_N.r_R.c_C.p_P`) so every downstream guard, validator and log entry keeps
    * seeing positional anchors. Positional inputs pass through unchanged; malformed, vanished, merged, reissued
@@ -4731,6 +5367,25 @@ export class LexDocxHubService {
     if (ack.unknown) {
       // R3c item 4: the window cannot name the paragraphs it holds unsaved edits in; no agent operation may land.
       this.appendLog(docId, { tool: toolName, status: 'rejected', summary: `Odrzucono ${toolName}: okno ma niezapisane poprawki w nieustalonych akapitach.`, reason: UNKNOWN_EDITING_MESSAGE });
+      if (toolName === 'propose_batch') {
+        const rawSteps = Array.isArray(args.steps) ? args.steps : [];
+        const steps: BatchStepResult[] = rawSteps.map((raw, index) => {
+          const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+          const stepArgs = obj.args && typeof obj.args === 'object' ? (obj.args as Record<string, unknown>) : {};
+          const tool = typeof obj.tool === 'string' ? obj.tool : '';
+          const anchorId = tool === 'propose_insert_paragraph'
+            ? (typeof stepArgs.afterAnchorId === 'string' ? stepArgs.afterAnchorId : undefined)
+            : (typeof stepArgs.anchorId === 'string' ? stepArgs.anchorId : undefined);
+          return {
+            stepId: typeof obj.stepId === 'string' ? obj.stepId : `#${index + 1}`,
+            index,
+            tool,
+            status: 'not_applied',
+            ...(anchorId ? { anchorId } : {}),
+          };
+        });
+        return { status: 'rejected', docRevision: session.projection.docRevision, reason: UNKNOWN_EDITING_MESSAGE, steps } as unknown as ApplyResult;
+      }
       return { status: 'rejected', reason: UNKNOWN_EDITING_MESSAGE };
     }
     // R3p B3a: which paragraphs the operation touches is known only when it is applied (after the operations queued

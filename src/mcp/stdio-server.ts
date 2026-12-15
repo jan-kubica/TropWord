@@ -162,6 +162,72 @@ async function main() {
     async (args) => formatMcpToolResult(await callHubTool('propose_comment', args))
   );
 
+  const batchEditArgsSchema = z.object({
+    anchorId: z.string().describe('Preferowane: stały identyfikator akapitu stableId (pid_<8 znaków hex>) z inspect_document; akceptuje też kotwicę pozycyjną (p_001, tbl_0.r_1.c_2.p_0).'),
+    oldText: z.string(),
+    newText: z.string(),
+    occurrence: z.number().int().min(1).optional(),
+    prefix: z.string().optional(),
+    suffix: z.string().optional(),
+    reason: z.string(),
+    legalBasis: z.array(z.string()).optional(),
+    author: z.unknown().optional(),
+    verifications: z.array(verificationSchema).optional(),
+  });
+
+  const batchInsertArgsSchema = z.object({
+    afterAnchorId: z.string().describe('Preferowane: stały identyfikator akapitu stableId (pid_<8 znaków hex>) z inspect_document; akceptuje też kotwicę pozycyjną (p_001, tbl_0).'),
+    afterText: z.string().optional().describe('Opcjonalnie (zalecane przy kotwicach pozycyjnych): fragment tekstu akapitu afterAnchorId.'),
+    text: z.string(),
+    style: z.enum(['Normal', 'Heading1', 'Heading2', 'ListParagraph']).optional(),
+    reason: z.string(),
+    legalBasis: z.array(z.string()).optional(),
+    author: z.unknown().optional(),
+    verifications: z.array(verificationSchema).optional(),
+  });
+
+  const batchCommentArgsSchema = z.object({
+    anchorId: z.string().describe('Preferowane: stały identyfikator akapitu stableId (pid_<8 znaków hex>) z inspect_document; akceptuje też kotwicę pozycyjną (p_001, tbl_0.r_1.c_2.p_0).'),
+    quote: z.string(),
+    body: z.string(),
+    replyToCommentId: z.string().optional(),
+    category: z.enum(['risk', 'question', 'drafting']).optional(),
+    legalBasis: z.array(z.string()).optional(),
+    author: z.unknown().optional(),
+    verifications: z.array(verificationSchema).optional(),
+  });
+
+  const batchStepSchema = z.discriminatedUnion('tool', [
+    z.object({
+      stepId: z.string().describe('Unikalny identyfikator kroku w partii (np. "s1").'),
+      tool: z.literal('propose_edit'),
+      args: batchEditArgsSchema,
+    }),
+    z.object({
+      stepId: z.string().describe('Unikalny identyfikator kroku w partii (np. "s2").'),
+      tool: z.literal('propose_insert_paragraph'),
+      args: batchInsertArgsSchema,
+    }),
+    z.object({
+      stepId: z.string().describe('Unikalny identyfikator kroku w partii (np. "s3").'),
+      tool: z.literal('propose_comment'),
+      args: batchCommentArgsSchema,
+    }),
+  ]);
+
+  server.tool(
+    'propose_batch',
+    'Proponuje atomową partię do 50 niezależnych zmian (propose_edit, propose_insert_paragraph, propose_comment) w jednym wywołaniu i jednym zapisie kopii roboczej (wszystko albo nic; docRevision +1). Preferuj propose_batch przy 3 lub więcej niezależnych zmianach zamiast wielokrotnego wywoływania pojedynczych narzędzi. Używaj stałych identyfikatorów akapitów stableId (pid_<8 znaków hex>) z inspect_document (po przeładowaniu lub przywróceniu oryginału podawaj z expectedDocRevision). W jednej partii dozwolona jest najwyżej jedna operacja na akapit lub wątek komentarza; krok nie może odwoływać się do akapitu dodanego w tej samej partii (wyślij go w osobnym wywołaniu, używając zwróconego stableId). Nie wstawiaj emoji; przy recenzji cudzej umowy zachowuj styl oryginału.',
+    {
+      docId: z.string(),
+      expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu cała partia jest odrzucana'),
+      steps: z.array(batchStepSchema).describe('Lista od 1 do 50 niezależnych kroków propozycji (propose_edit, propose_insert_paragraph, propose_comment) z unikalnymi stepId.'),
+      author: z.unknown().optional(),
+    },
+    MCP_TOOL_ANNOTATIONS.propose_batch,
+    async (args) => formatMcpToolResult(await callHubTool('propose_batch', args))
+  );
+
   server.tool(
     'run_legal_audit',
     `Uruchamia deterministyczny lokalny audyt prawniczy (definicje Wielką Literą, odesłania §, cytowania prawne). ${verificationFlagDescription} Obejmuje również kontrole przed wysłaniem (pre_send: puste pola szablonu, pary mylące, polska typografia, hiperłącza i adresy URL).`,

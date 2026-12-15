@@ -7,6 +7,7 @@ import {
 } from '@stll/folio-core/server';
 import type {
   ApplyResult,
+  BatchStepResult,
   CitationVerification,
   CommentThread,
   DocumentModel,
@@ -15,6 +16,7 @@ import type {
   TextSegment,
   TrackedChangeSummary,
   TypographyScope,
+  ValidatedBatchStep,
   ValidatedCommentCommand,
   ValidatedEditCommand,
   ValidatedInsertParagraphCommand,
@@ -43,8 +45,9 @@ import {
 } from './anchor-validator';
 import { describeScopeViolation } from './scope-guard';
 import { rejectBlockSdtInsertedMarkXml } from './block-sdt-mark';
-import { collectForeignElements, ForeignInvariantError, foreignBoundaryAtOwnInsertion, readForeignPackageParts } from './foreign-invariant';
+import { collectForeignElements, ForeignInvariantError, foreignBoundaryAtOwnInsertion, readForeignPackageParts, type OperationEdit } from './foreign-invariant';
 import type {
+  BatchSessionOutcome,
   EngineOpenMeta,
   EngineSession,
   ResolveByAuthorOutcome,
@@ -508,6 +511,8 @@ interface CommitScope {
   decided?: ReadonlySet<number>;
   /** D15: the decision action ('accept' | 'reject'), used to preserve comments whose whole range text was removed. */
   decisionAction?: 'accept' | 'reject';
+  /** D18: notified when stableRevisionBytes renumbers new revision w:ids, so batch attribution maps old -> final w:id. */
+  onRenumber?: (map: Map<number, number>) => void;
 }
 
 /**
@@ -522,7 +527,7 @@ const documentXmlCache = new WeakMap<Uint8Array, Promise<string>>();
  * Calibri). The new paragraph's runs without properties get the run properties of the neighbour's first text run
  * (revision marks left out). Only the paragraph that is new after the operation and holds the inserted text is touched.
  */
-export function inheritRunFormatting(beforeXml: string, afterXml: string, neighbourParaId: string, text: string, defaultStyleId = 'Normal'): string {
+export function inheritRunFormatting(beforeXml: string, afterXml: string, neighbourParaId: string, text: string, defaultStyleId = 'Normal', claimed?: Set<string>): string {
   const paragraphs = [...afterXml.matchAll(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)];
   const idOf = (p: string) => /\sw14:paraId="([0-9A-Fa-f]+)"/.exec(/^<w:p\b[^>]*>/.exec(p)?.[0] ?? '')?.[1]?.toUpperCase();
   const neighbour = paragraphs.find((m) => idOf(m[0]) === neighbourParaId.toUpperCase())?.[0];
@@ -537,11 +542,13 @@ export function inheritRunFormatting(beforeXml: string, afterXml: string, neighb
   const beforeIds = new Set([...beforeXml.matchAll(/<w:p\b[^>]*\sw14:paraId="([0-9A-Fa-f]+)"/g)].map((m) => m[1].toUpperCase()));
   const target = paragraphs.find((m) => {
     const id = idOf(m[0]);
-    if (!id || beforeIds.has(id)) return false;
+    if (!id || beforeIds.has(id) || claimed?.has(id)) return false;
     const plain = [...m[0].matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>/g)].map((t) => t[1]).join('');
     return plain.includes(text.slice(0, 40).replace(/&/g, '&amp;').replace(/</g, '&lt;'));
   });
   if (!target) return afterXml;
+  const targetId = idOf(target[0]);
+  if (targetId) claimed?.add(targetId);
   // The run properties come from a paragraph of the new paragraph's own style: the neighbour when they share it, else the
   // nearest other paragraph of that style (QA R4 round 3: after a heading the clause must not copy the heading's bold).
   const style = styleOf(target[0]);
@@ -1017,7 +1024,8 @@ export class FolioEngineSession implements EngineSession {
         decided: scope.decided,
         sameParagraphs: blocksAfter.length === beforeBlocks.size && blocksAfter.every((id) => beforeBlocks.has(id)),
       },
-      shortened);
+      shortened,
+      scope.onRenumber);
     let bytes = await this.stripSynthesizedTrailingParagraphs(stableBytes, scopeParagraphs, beforeXml || undefined);
     bytes = await this.restoreCommentReferenceRuns(
       bytes,
@@ -1122,6 +1130,7 @@ export class FolioEngineSession implements EngineSession {
     after: RevisionSignature[],
     decision: ShortenedInDecision | undefined,
     shortened: Shortened[],
+    onRenumber?: (map: Map<number, number>) => void,
   ): Promise<Uint8Array> {
     const map = stableRevisionIds(before, after, this.revisionIdsSeen, decision, shortened);
     if (!map) return saved;
@@ -1131,6 +1140,7 @@ export class FolioEngineSession implements EngineSession {
     const xml = decodeXmlBytes(await entry.async('uint8array'), false);
     const listed = new Set(after.map((revision) => revision.id));
     if ([...revisionTagIds(xml)].some((id) => !listed.has(id))) return saved;
+    onRenumber?.(map);
     zip.file('word/document.xml', declaredAsUtf8(renumberRevisions(xml, map)));
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   }
@@ -1322,13 +1332,16 @@ export class FolioEngineSession implements EngineSession {
     } as never;
   }
 
-  private static skipped(result: { applied: unknown[]; skipped: Array<{ reason?: string }> }): string | null {
-    if (result.applied.length > 0) return null;
-    const code = result.skipped[0]?.reason ?? 'unknown';
+  private static skippedReason(code = 'unknown'): string {
     if (code === 'existingRevisionConflict') {
       return 'nie zastosowano: zakres przecina zmianę innego autora albo leży wewnątrz niej (sprawdził silnik folio, opcja refuse-cross-author); dokument się nie zmienił.';
     }
     return `nie zastosowano: silnik folio odmówił operacji (kod: ${code}); dokument się nie zmienił.`;
+  }
+
+  private static skipped(result: { applied: unknown[]; skipped: Array<{ reason?: string }> }): string | null {
+    if (result.applied.length > 0) return null;
+    return FolioEngineSession.skippedReason(result.skipped[0]?.reason);
   }
 
   /** Change ids of the projection and every revision folio lists (also a paragraph mark, which the projection hides). */
@@ -1931,6 +1944,696 @@ export class FolioEngineSession implements EngineSession {
       detectedCitations: command.detectedCitations,
       verifications: command.verifications,
     };
+  }
+
+  private async restoreSnapshot(bytes: Uint8Array, state: SavedState): Promise<void> {
+    this.projection.docRevision = state.docRevision;
+    this.projection.mode = state.mode;
+    this.projection.lastCheckpointAt = state.lastCheckpointAt;
+    this.changeMeta = new Map(state.changeMeta);
+    this.commentMeta = new Map(state.commentMeta);
+    this.resolved = new Map(state.resolved);
+    await this.restore(bytes);
+  }
+
+  /**
+   * D18: applies a validated batch of edits, paragraph inserts, and comments/replies in ONE folio commit
+   * (`applyDocumentOperations` with `atomic: true` + any `replyTo` calls before a single `save()`), falling back
+   * to sequential per-step commits only for the rare `pendingParagraphPropertyChange` styled-tail insert case.
+   * All-or-nothing: any failure leaves the session on exact pre-batch bytes and metadata; bumps `docRevision` by +1.
+   */
+  async proposeBatch(steps: readonly ValidatedBatchStep[]): Promise<BatchSessionOutcome> {
+    return this.proposeBatchInternal(steps, true);
+  }
+
+  private async proposeBatchInternal(
+    steps: readonly ValidatedBatchStep[],
+    allowBisect: boolean,
+  ): Promise<BatchSessionOutcome> {
+    type PreparedEdit = {
+      kind: 'edit';
+      step: Extract<ValidatedBatchStep, { tool: 'propose_edit' }>;
+      opId: string;
+      blockId: string;
+      preStableId?: string;
+      wholeParagraph: boolean;
+      prevLastBlockId?: string;
+      touched: string[];
+      folioOp: Record<string, unknown>;
+    };
+    type PreparedInsert = {
+      kind: 'insert';
+      step: Extract<ValidatedBatchStep, { tool: 'propose_insert_paragraph' }>;
+      opId: string;
+      blockId: string;
+      afterTable: boolean;
+      styleId: string | null | undefined;
+      needsListParagraphStyle: boolean;
+      touched: string[];
+      folioOp: Record<string, unknown>;
+    };
+    type PreparedCommentNew = {
+      kind: 'comment_new';
+      step: Extract<ValidatedBatchStep, { tool: 'propose_comment' }>;
+      opId: string;
+      blockId: string;
+      preStableId?: string;
+      touched: string[];
+      folioOp: Record<string, unknown>;
+    };
+    type PreparedCommentReply = {
+      kind: 'comment_reply';
+      step: Extract<ValidatedBatchStep, { tool: 'propose_comment' }>;
+      parentId: number;
+      parentBlockId?: string;
+      preStableId?: string;
+      touched: string[];
+    };
+    type PreparedStep = PreparedEdit | PreparedInsert | PreparedCommentNew | PreparedCommentReply;
+
+    const prepared: PreparedStep[] = [];
+    const preErrors: Array<{ index: number; stepId: string; reason: string }> = [];
+
+    for (const step of steps) {
+      if (step.tool === 'propose_edit') {
+        const { command } = step;
+        const block = this.block(command.anchorId);
+        const paragraph = findParagraphByAnchor(this.projection.blocks, command.anchorId)?.paragraph;
+        const text = paragraph ? getNormalizedParagraphText(paragraph) : this.anchorText(command.anchorId);
+        const offsets = block
+          ? (paragraph ? mapParagraphOffsets(paragraph, block.text) : (text !== undefined ? mapOffsets(text, block.text) : null))
+          : null;
+        if (!block || !offsets) {
+          preErrors.push({ index: step.index, stepId: step.stepId, reason: unpaired(command.anchorId) });
+          continue;
+        }
+        const start = offsets[command.matchStart];
+        const end = command.matchEnd > command.matchStart ? offsets[command.matchEnd - 1] + 1 : start;
+        const mismatch = rangeMismatch(command.anchorId, 'oldText', command.oldText, block.text, start, end);
+        if (mismatch) {
+          preErrors.push({ index: step.index, stepId: step.stepId, reason: mismatch });
+          continue;
+        }
+        const wholeParagraph = command.newText === '' && start === 0 && end === block.text.length
+          && block.text.trim().length > 0 && /^p_\d+$/.test(command.anchorId) && !this.paragraphCarriesStructure(block.id);
+        const opId = `step_${step.index}`;
+        let folioOp: Record<string, unknown>;
+        if (wholeParagraph) {
+          folioOp = { id: opId, type: 'deleteBlock', blockId: block.id };
+        } else {
+          const range = this.rangeHandle({ blockId: block.id, text: block.text, startOffset: start, endOffset: end });
+          if (!range) {
+            preErrors.push({ index: step.index, stepId: step.stepId, reason: NO_RANGE });
+            continue;
+          }
+          folioOp = { id: opId, type: 'replaceRange', range, replace: command.newText };
+        }
+        const prevLast = wholeParagraph ? this.previousBlockOfLast(block.id) : [];
+        prepared.push({
+          kind: 'edit',
+          step,
+          opId,
+          blockId: block.id,
+          preStableId: paragraph?.stableId,
+          wholeParagraph,
+          prevLastBlockId: prevLast[0],
+          touched: [block.id, ...prevLast],
+          folioOp,
+        });
+      } else if (step.tool === 'propose_insert_paragraph') {
+        const { command } = step;
+        const afterTable = /^tbl_\d+$/.test(command.afterAnchorId);
+        const beforeBlock = afterTable ? this.blockAfterTable(command.afterAnchorId) : undefined;
+        if (afterTable && !beforeBlock) {
+          preErrors.push({
+            index: step.index,
+            stepId: step.stepId,
+            reason: `nie zastosowano: bezpośrednio po tabeli ${command.afterAnchorId} nie stoi zwykły akapit treści głównej (sprawdzono element po tabeli w word/document.xml), a silnik folio wstawia nowy akapit tylko przed albo po akapicie; dokument się nie zmienił.`,
+          });
+          continue;
+        }
+        const block = beforeBlock ?? this.block(command.afterAnchorId);
+        if (!block) {
+          preErrors.push({ index: step.index, stepId: step.stepId, reason: unpaired(command.afterAnchorId) });
+          continue;
+        }
+        const styleId = this.styleIdFor(command.style, block.id, command.styleGiven !== false);
+        const opId = `step_${step.index}`;
+        prepared.push({
+          kind: 'insert',
+          step,
+          opId,
+          blockId: block.id,
+          afterTable,
+          styleId,
+          needsListParagraphStyle: command.style === 'ListParagraph' && styleId === 'ListParagraph',
+          touched: [block.id],
+          folioOp: {
+            id: opId,
+            type: beforeBlock ? 'insertBeforeBlock' : 'insertAfterBlock',
+            blockId: block.id,
+            text: command.text,
+            lineBreakMode: 'inline',
+            inheritFormatting: true,
+            ...(styleId !== undefined ? { styleId } : {}),
+          },
+        });
+      } else {
+        const { command } = step;
+        if (command.replyToCommentId) {
+          const parent = this.folioComment(command.replyToCommentId);
+          if (!parent) {
+            preErrors.push({
+              index: step.index,
+              stepId: step.stepId,
+              reason: `nie zastosowano: w dokumencie nie ma wątku ${command.replyToCommentId} (sprawdzono komentarze silnika folio).`,
+            });
+            continue;
+          }
+          const preStableId = findParagraphByAnchor(this.projection.blocks, command.anchorId)?.paragraph.stableId;
+          prepared.push({
+            kind: 'comment_reply',
+            step,
+            parentId: parent.id,
+            parentBlockId: parent.blockId ?? undefined,
+            preStableId,
+            touched: parent.blockId ? [parent.blockId] : [],
+          });
+        } else {
+          const block = this.block(command.anchorId);
+          const paragraph = findParagraphByAnchor(this.projection.blocks, command.anchorId)?.paragraph;
+          const text = paragraph ? getNormalizedParagraphText(paragraph) : this.anchorText(command.anchorId);
+          const quoteHits = text !== undefined ? findAllOccurrences(text, command.quote) : [];
+          const at = paragraph
+            ? (quoteHits.find((idx) => !rangeOverlapsHiddenSegment(paragraph, idx, idx + command.quote.length)) ?? -1)
+            : (quoteHits[0] ?? -1);
+          const offsets = block && at >= 0
+            ? (paragraph ? mapParagraphOffsets(paragraph, block.text) : (text !== undefined ? mapOffsets(text, block.text) : null))
+            : null;
+          if (!block || !offsets) {
+            preErrors.push({ index: step.index, stepId: step.stepId, reason: unpaired(command.anchorId) });
+            continue;
+          }
+          const start = offsets[at];
+          const end = command.quote.length ? offsets[at + command.quote.length - 1] + 1 : start;
+          const mismatch = rangeMismatch(command.anchorId, 'quote', command.quote, block.text, start, end);
+          if (mismatch) {
+            preErrors.push({ index: step.index, stepId: step.stepId, reason: mismatch });
+            continue;
+          }
+          const range = this.rangeHandle({ blockId: block.id, text: block.text, startOffset: start, endOffset: end });
+          if (!range) {
+            preErrors.push({ index: step.index, stepId: step.stepId, reason: NO_RANGE });
+            continue;
+          }
+          const opId = `step_${step.index}`;
+          prepared.push({
+            kind: 'comment_new',
+            step,
+            opId,
+            blockId: block.id,
+            preStableId: paragraph?.stableId,
+            touched: [block.id],
+            folioOp: { id: opId, type: 'commentOnRange', range, comment: { text: command.body } },
+          });
+        }
+      }
+    }
+
+    if (preErrors.length > 0) {
+      return { status: 'rejected', reason: preErrors[0]!.reason, stepErrors: preErrors };
+    }
+
+    const author = steps[0]?.command.author ?? ASSISTANT;
+    const folioSteps = prepared.filter((p): p is PreparedEdit | PreparedInsert | PreparedCommentNew => p.kind !== 'comment_reply');
+    const replySteps = prepared.filter((p): p is PreparedCommentReply => p.kind === 'comment_reply');
+    const insertSteps = prepared.filter((p): p is PreparedInsert => p.kind === 'insert');
+    const opIdToStep = new Map(folioSteps.map((p) => [p.opId, p.step]));
+    const hasNonComment = prepared.some((p) => p.step.tool !== 'propose_comment');
+    const hasComment = prepared.some((p) => p.step.tool === 'propose_comment');
+    const hasStyledInsert = insertSteps.some((p) => p.styleId !== undefined);
+    const needsListParagraphStyle = insertSteps.some((p) => p.needsListParagraphStyle);
+    const preparedBytes = needsListParagraphStyle ? await this.ensureListParagraphStyleBytes(this.current) : undefined;
+    const parts = [
+      ...(hasStyledInsert ? ['word/styles.xml'] : []),
+      ...(hasComment ? COMMENT_PARTS : []),
+    ];
+    const touchedIds = [...new Set(prepared.flatMap((p) => p.touched))];
+
+    const revisionsBefore = this.revisionSnapshot();
+    const blocksBefore = new Set(this.folioBlocks().map((b) => b.id));
+    const commentIdsBefore = new Set(this.folioComments().flatMap((c) => [c.id, ...c.replies.map((r) => r.id)]));
+
+    const appliedByOpId = new Map<string, { revisionId?: number; revisionIds?: number[]; commentId?: number }>();
+    const skippedStepErrors: Array<{ index: number; stepId: string; reason: string }> = [];
+    const replyIdsByIndex = new Map<number, number>();
+    let renumberMap: Map<number, number> | undefined;
+
+    const defaultStyleId = insertSteps.length > 0 ? this.defaultParagraphStyleId() : 'Normal';
+    const refused = await this.commit(author, (reviewer) => {
+      if (folioSteps.length > 0) {
+        const res = reviewer.applyDocumentOperations(
+          this.batch(
+            folioSteps.map((p) => p.folioOp),
+            hasNonComment ? undefined : 'tracked-changes',
+          ),
+          this.applyOptions(reviewer),
+        ) as {
+          applied: Array<{ id: string; revisionId?: number; revisionIds?: number[]; commentId?: number }>;
+          skipped: Array<{ id?: string; reason?: string }>;
+        };
+        if (res.skipped.length > 0 || res.applied.length !== folioSteps.length) {
+          const culprits = res.skipped.filter((entry) => entry.reason !== 'atomicBatchRejected');
+          const reported = culprits.length > 0 ? culprits : res.skipped;
+          for (const entry of reported) {
+            const matched = entry.id ? opIdToStep.get(entry.id) : undefined;
+            const reason = FolioEngineSession.skippedReason(entry.reason);
+            if (matched) {
+              skippedStepErrors.push({ index: matched.index, stepId: matched.stepId, reason });
+            }
+          }
+          return skippedStepErrors[0]?.reason ?? FolioEngineSession.skipped(res);
+        }
+        for (const item of res.applied) {
+          appliedByOpId.set(item.id, item);
+        }
+      }
+      for (const replyItem of replySteps) {
+        const target = reviewer.getComments().find((c) => c.id === replyItem.parentId);
+        const reply = target && reviewer.replyTo(target, {
+          text: replyItem.step.command.body,
+          author: replyItem.step.command.author,
+          initials: replyItem.step.command.author.slice(0, 1),
+        });
+        if (!reply) {
+          const reason = `nie zastosowano: silnik folio nie dodał odpowiedzi w wątku ${replyItem.step.command.replyToCommentId} (replyTo nie zwrócił odpowiedzi); dokument się nie zmienił.`;
+          skippedStepErrors.push({ index: replyItem.step.index, stepId: replyItem.step.stepId, reason });
+          return reason;
+        }
+        replyIdsByIndex.set(replyItem.step.index, reply.id);
+      }
+      return null;
+    }, {
+      parts,
+      paragraphs: FolioEngineSession.touched(touchedIds),
+      ...(hasNonComment ? this.proposalCheck() : {}),
+      ...(insertSteps.length > 0
+        ? {
+            transform: (beforeXml: string, afterXml: string) => {
+              const claimed = new Set<string>();
+              let xml = afterXml;
+              for (const ins of insertSteps) {
+                xml = inheritRunFormatting(beforeXml, xml, ins.blockId, ins.step.command.text, defaultStyleId, claimed);
+              }
+              return xml;
+            },
+          }
+        : {}),
+      onRenumber: (map) => {
+        renumberMap = map;
+      },
+    }, preparedBytes);
+
+    if (refused) {
+      if (refused.includes('pendingParagraphPropertyChange') && this.projection.mode === 'review' && insertSteps.length > 0) {
+        return this.proposeBatchSequential(steps);
+      }
+      if (skippedStepErrors.length > 0) {
+        return { status: 'rejected', reason: skippedStepErrors[0]!.reason, stepErrors: skippedStepErrors };
+      }
+      if (steps.length === 1) {
+        return {
+          status: 'rejected',
+          reason: refused,
+          stepErrors: [{ index: steps[0]!.index, stepId: steps[0]!.stepId, reason: refused }],
+        };
+      }
+      if (allowBisect) {
+        const culprit = await this.bisectBatchCommitFailure(steps);
+        if (culprit) {
+          return {
+            status: 'rejected',
+            reason: refused,
+            stepErrors: [{ index: culprit.index, stepId: culprit.stepId, reason: culprit.reason }],
+          };
+        }
+      }
+      return { status: 'rejected', reason: refused };
+    }
+
+    // Attribution: map every step's created revisions / comments / paragraphs cleanly.
+    const allChanges = this.folioChanges();
+    const allAddedChangeIds = [...this.changeIds()].filter((id) => !revisionsBefore.has(id));
+    const changeIdToRevIds = new Map(allAddedChangeIds.map((id) => [id, new Set(this.revisionIds(id))]));
+    const blockToAnchor = new Map([...this.anchorBlocks].map(([anchor, blockId]) => [blockId, anchor]));
+    const claimedNewBlockIds = new Set<string>();
+    const draftEdits: OperationEdit[] = [];
+
+    // Collect explicit revision w:ids per step from folio's applied response (mapped through any renumbering).
+    const explicitRevIdsByIndex = new Map<number, Set<number>>();
+    const allExplicitRevIds = new Set<number>();
+    for (const p of prepared) {
+      if (p.kind !== 'edit' && p.kind !== 'insert') continue;
+      const applied = appliedByOpId.get(p.opId);
+      const rawIds = applied?.revisionIds ?? (applied?.revisionId !== undefined ? [applied.revisionId] : []);
+      const mapped = new Set(rawIds.map((id) => renumberMap?.get(id) ?? id));
+      explicitRevIdsByIndex.set(p.step.index, mapped);
+      for (const id of mapped) allExplicitRevIds.add(id);
+    }
+
+    const recordStepChangeMeta = (stepRevIds: ReadonlySet<number>, meta: ChangeMeta): string[] => {
+      const stepAdded = allAddedChangeIds.filter((cid) => {
+        const rids = changeIdToRevIds.get(cid);
+        return rids ? [...rids].some((rid) => stepRevIds.has(rid)) : false;
+      });
+      const addedRevIds = new Set(stepAdded.flatMap((cid) => [...(changeIdToRevIds.get(cid) ?? [])]));
+      const stepFolioOnly = [...stepRevIds]
+        .filter((rid) => !addedRevIds.has(rid))
+        .map((rid) => `chg_${rid}`);
+      const proposalChangeIds = [...stepAdded, ...stepFolioOnly];
+      const allStepRevIds = new Set([...addedRevIds, ...stepRevIds]);
+      const proposalRevisions = allChanges
+        .filter((change) => allStepRevIds.has(change.id))
+        .map((change) => ({ kind: String(change.type), text: change.text }));
+      const recorded: ChangeMeta = { ...meta, proposalChangeIds, proposalRevisions };
+      for (const id of stepAdded) this.changeMeta.set(id, recorded);
+      return stepAdded;
+    };
+
+    const stepResults: Array<BatchStepResult & { status: 'applied'; anchorId: string; afterAnchorId?: string }> = [];
+
+    for (const p of prepared) {
+      if (p.kind === 'edit') {
+        const { command } = p.step;
+        const stepRevIds = new Set(explicitRevIdsByIndex.get(p.step.index) ?? []);
+        for (const c of allChanges) {
+          if (revisionsBefore.has(`chg_${c.id}`)) continue;
+          if (allExplicitRevIds.has(c.id) && !stepRevIds.has(c.id)) continue;
+          if (c.blockId === p.blockId || (p.prevLastBlockId && c.blockId === p.prevLastBlockId && c.type === 'paragraphMarkDeleted')) {
+            stepRevIds.add(c.id);
+          }
+        }
+        const added = recordStepChangeMeta(stepRevIds, {
+          reason: command.reason,
+          legalBasis: command.legalBasis,
+          needsVerification: command.needsVerification,
+          detectedCitations: command.detectedCitations,
+          verifications: command.verifications,
+        });
+        const anchorId = blockToAnchor.get(p.blockId) ?? command.anchorId;
+        const stableId = findParagraphByAnchor(this.projection.blocks, anchorId)?.paragraph.stableId ?? p.preStableId;
+        if (this.projection.mode === 'draft') {
+          const oneCharDelta = (command.newText.match(/[\t\n]/g) ?? []).length;
+          draftEdits.push({
+            anchorId: command.anchorId,
+            start: command.matchStart,
+            end: command.matchEnd,
+            delta: command.newText.length - oneCharDelta - (command.matchEnd - command.matchStart),
+            oneCharDelta,
+          });
+        }
+        stepResults.push({
+          stepId: p.step.stepId,
+          index: p.step.index,
+          tool: 'propose_edit',
+          status: 'applied',
+          changeId: added[0],
+          relatedChangeIds: added.slice(1),
+          anchorId,
+          ...(stableId ? { stableId } : {}),
+          needsVerification: command.needsVerification,
+          detectedCitations: command.detectedCitations,
+          verifications: command.verifications,
+        });
+      } else if (p.kind === 'insert') {
+        const { command } = p.step;
+        const stepRevIds = new Set(explicitRevIdsByIndex.get(p.step.index) ?? []);
+        let createdBlockId = allChanges.find((c) => stepRevIds.has(c.id) && c.blockId !== null && !blocksBefore.has(c.blockId))?.blockId ?? undefined;
+        if (!createdBlockId) {
+          const blocksNow = this.folioBlocks();
+          const candidate =
+            blocksNow.find((b) => !blocksBefore.has(b.id) && !claimedNewBlockIds.has(b.id) && b.text === command.text)
+            ?? blocksNow.find((b) => !blocksBefore.has(b.id) && !claimedNewBlockIds.has(b.id));
+          createdBlockId = candidate?.id;
+        }
+        if (createdBlockId) {
+          claimedNewBlockIds.add(createdBlockId);
+          for (const c of allChanges) {
+            if (revisionsBefore.has(`chg_${c.id}`)) continue;
+            if (allExplicitRevIds.has(c.id) && !stepRevIds.has(c.id)) continue;
+            if (c.blockId === createdBlockId) stepRevIds.add(c.id);
+          }
+        }
+        const added = recordStepChangeMeta(stepRevIds, {
+          reason: command.reason,
+          legalBasis: command.legalBasis,
+          needsVerification: command.needsVerification,
+          detectedCitations: command.detectedCitations,
+          verifications: command.verifications,
+        });
+        const anchorId = (createdBlockId ? blockToAnchor.get(createdBlockId) : undefined) ?? '';
+        const stableId = anchorId ? findParagraphByAnchor(this.projection.blocks, anchorId)?.paragraph.stableId : undefined;
+        const afterAnchorId = p.afterTable ? command.afterAnchorId : (blockToAnchor.get(p.blockId) ?? command.afterAnchorId);
+        if (this.projection.mode === 'draft' && anchorId) {
+          draftEdits.push({ anchorId, start: 0, end: 0, delta: 0, newParagraph: true });
+        }
+        stepResults.push({
+          stepId: p.step.stepId,
+          index: p.step.index,
+          tool: 'propose_insert_paragraph',
+          status: 'applied',
+          changeId: added[0],
+          relatedChangeIds: added.slice(1),
+          anchorId,
+          afterAnchorId,
+          ...(stableId ? { stableId } : {}),
+          needsVerification: command.needsVerification,
+          detectedCitations: command.detectedCitations,
+          verifications: command.verifications,
+        });
+      } else if (p.kind === 'comment_new') {
+        const { command } = p.step;
+        const applied = appliedByOpId.get(p.opId);
+        const commentNum = applied?.commentId
+          ?? this.folioComments().find((c) => !commentIdsBefore.has(c.id) && c.blockId === p.blockId)?.id;
+        const commentId = commentNum !== undefined ? `c_${commentNum}` : undefined;
+        if (commentId) {
+          this.commentMeta.set(commentId, {
+            quote: command.quote,
+            category: command.category,
+            legalBasis: command.legalBasis,
+            needsVerification: command.needsVerification,
+            detectedCitations: command.detectedCitations,
+            verifications: command.verifications,
+          });
+        }
+        const anchorId = blockToAnchor.get(p.blockId) ?? command.anchorId;
+        const stableId = findParagraphByAnchor(this.projection.blocks, anchorId)?.paragraph.stableId ?? p.preStableId;
+        stepResults.push({
+          stepId: p.step.stepId,
+          index: p.step.index,
+          tool: 'propose_comment',
+          status: 'applied',
+          commentId,
+          anchorId,
+          ...(stableId ? { stableId } : {}),
+          needsVerification: command.needsVerification,
+          detectedCitations: command.detectedCitations,
+          verifications: command.verifications,
+        });
+      } else {
+        const { command } = p.step;
+        const replyId = replyIdsByIndex.get(p.step.index);
+        const threadId = this.projection.comments.find((t) => t.ooxmlId === String(p.parentId))?.id ?? `c_${p.parentId}`;
+        const parentMeta = this.commentMeta.get(threadId);
+        const commentMeta = {
+          quote: command.quote,
+          category: command.category,
+          legalBasis: command.legalBasis,
+          needsVerification: command.needsVerification,
+          detectedCitations: command.detectedCitations,
+          verifications: command.verifications,
+        };
+        if (replyId !== undefined) {
+          const replyMeta = {
+            legalBasis: command.legalBasis,
+            needsVerification: command.needsVerification,
+            detectedCitations: command.detectedCitations,
+            verifications: command.verifications,
+          };
+          this.commentMeta.set(`c_${replyId}`, { ...commentMeta, replies: undefined });
+          if (parentMeta) parentMeta.replies = { ...(parentMeta.replies ?? {}), [`c_${replyId}`]: replyMeta };
+        }
+        const anchorId = (p.parentBlockId ? blockToAnchor.get(p.parentBlockId) : undefined) ?? command.anchorId;
+        const stableId = findParagraphByAnchor(this.projection.blocks, anchorId)?.paragraph.stableId ?? p.preStableId;
+        stepResults.push({
+          stepId: p.step.stepId,
+          index: p.step.index,
+          tool: 'propose_comment',
+          status: 'applied',
+          commentId: replyId !== undefined ? `c_${replyId}` : undefined,
+          anchorId,
+          ...(stableId ? { stableId } : {}),
+          needsVerification: command.needsVerification,
+          detectedCitations: command.detectedCitations,
+          verifications: command.verifications,
+        });
+      }
+    }
+
+    this.applyMetadata();
+    this.projection.docRevision += 1;
+    return {
+      status: 'applied',
+      docRevision: this.projection.docRevision,
+      steps: stepResults,
+      ...(draftEdits.length > 0 ? { draftEdits } : {}),
+    };
+  }
+
+  /**
+   * Rare fallback when a batch contains an insert after a styled tail paragraph (`pendingParagraphPropertyChange`):
+   * runs each step sequentially on the session (re-mapping each step's pre-batch blockId to its shifted positional anchor),
+   * bumps `docRevision` only once at the end, and rolls back completely if any step fails.
+   */
+  private async proposeBatchSequential(steps: readonly ValidatedBatchStep[]): Promise<BatchSessionOutcome> {
+    const preBytes = this.current;
+    const preState = this.captureState();
+    const preBlockIdByIndex = new Map<number, string>();
+    for (const step of steps) {
+      if (step.tool === 'propose_edit') {
+        const b = this.anchorBlocks.get(step.command.anchorId);
+        if (b) preBlockIdByIndex.set(step.index, b);
+      } else if (step.tool === 'propose_insert_paragraph' && !/^tbl_\d+$/.test(step.command.afterAnchorId)) {
+        const b = this.anchorBlocks.get(step.command.afterAnchorId);
+        if (b) preBlockIdByIndex.set(step.index, b);
+      } else if (step.tool === 'propose_comment' && !step.command.replyToCommentId) {
+        const b = this.anchorBlocks.get(step.command.anchorId);
+        if (b) preBlockIdByIndex.set(step.index, b);
+      }
+    }
+    const anchorOfBlock = (blockId: string | undefined, fallback: string) =>
+      blockId ? ([...this.anchorBlocks].find(([, id]) => id === blockId)?.[0] ?? fallback) : fallback;
+
+    const results: Array<BatchStepResult & { status: 'applied'; anchorId: string; afterAnchorId?: string }> = [];
+    const draftEdits: OperationEdit[] = [];
+    try {
+      for (const step of steps) {
+        const currentAnchor = anchorOfBlock(preBlockIdByIndex.get(step.index), step.tool === 'propose_insert_paragraph' ? step.command.afterAnchorId : step.command.anchorId);
+        let res: ApplyResult;
+        if (step.tool === 'propose_edit') {
+          res = await this.proposeEdit({ ...step.command, anchorId: currentAnchor });
+          if (res.status === 'applied' && this.projection.mode === 'draft') {
+            const oneCharDelta = (step.command.newText.match(/[\t\n]/g) ?? []).length;
+            draftEdits.push({
+              anchorId: currentAnchor,
+              start: step.command.matchStart,
+              end: step.command.matchEnd,
+              delta: step.command.newText.length - oneCharDelta - (step.command.matchEnd - step.command.matchStart),
+              oneCharDelta,
+            });
+          }
+        } else if (step.tool === 'propose_insert_paragraph') {
+          res = await this.proposeInsertParagraph({ ...step.command, afterAnchorId: currentAnchor });
+          if (res.status === 'applied' && this.projection.mode === 'draft' && res.anchorId) {
+            draftEdits.push({ anchorId: res.anchorId, start: 0, end: 0, delta: 0, newParagraph: true });
+          }
+        } else {
+          res = await this.proposeComment(
+            step.command.replyToCommentId ? step.command : { ...step.command, anchorId: currentAnchor },
+          );
+        }
+        if (res.status !== 'applied') {
+          await this.restoreSnapshot(preBytes, preState);
+          const reason = res.reason ?? 'nie zastosowano: krok partii nie powiódł się; dokument się nie zmienił.';
+          return { status: 'rejected', reason, stepErrors: [{ index: step.index, stepId: step.stepId, reason }] };
+        }
+        if (step.tool === 'propose_insert_paragraph' && res.anchorId) {
+          const createdBlock = this.anchorBlocks.get(res.anchorId);
+          if (createdBlock) preBlockIdByIndex.set(step.index, createdBlock);
+        }
+        results.push({
+          stepId: step.stepId,
+          index: step.index,
+          tool: step.tool,
+          status: 'applied',
+          ...(res.changeId !== undefined ? { changeId: res.changeId } : {}),
+          ...(res.relatedChangeIds !== undefined ? { relatedChangeIds: res.relatedChangeIds } : {}),
+          ...(res.commentId !== undefined ? { commentId: res.commentId } : {}),
+          anchorId: res.anchorId ?? currentAnchor,
+          ...(step.tool === 'propose_insert_paragraph' ? { afterAnchorId: currentAnchor } : {}),
+          ...(res.stableId ? { stableId: res.stableId } : {}),
+          needsVerification: step.command.needsVerification,
+          detectedCitations: step.command.detectedCitations,
+          verifications: step.command.verifications,
+        });
+      }
+      // Refresh returned positional anchorIds in case later inserts shifted earlier steps' anchors.
+      const blockToAnchor = new Map([...this.anchorBlocks].map(([anchor, blockId]) => [blockId, anchor]));
+      for (const item of results) {
+        const b = preBlockIdByIndex.get(item.index);
+        if (b && blockToAnchor.has(b)) item.anchorId = blockToAnchor.get(b)!;
+      }
+      this.projection.docRevision = preState.docRevision + 1;
+      return {
+        status: 'applied',
+        docRevision: this.projection.docRevision,
+        steps: results,
+        ...(draftEdits.length > 0 ? { draftEdits } : {}),
+      };
+    } catch (error) {
+      await this.restoreSnapshot(preBytes, preState);
+      throw error;
+    }
+  }
+
+  /**
+   * Diagnostic bisection after a post-save guard refusal in `proposeBatch` to NAME the culprit step without
+   * ever leaving a partial mutation behind.
+   */
+  private async bisectBatchCommitFailure(
+    steps: readonly ValidatedBatchStep[],
+  ): Promise<{ index: number; stepId: string; reason: string } | undefined> {
+    const preBytes = this.current;
+    const preState = this.captureState();
+    const testSubset = async (subset: readonly ValidatedBatchStep[]): Promise<string | null> => {
+      try {
+        const outcome = await this.proposeBatchInternal(subset, false);
+        return outcome.status === 'rejected' ? outcome.reason : null;
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      } finally {
+        await this.restoreSnapshot(preBytes, preState);
+      }
+    };
+    let current: readonly ValidatedBatchStep[] = steps;
+    let lastReason: string | null = null;
+    try {
+      while (current.length > 1) {
+        const mid = Math.floor(current.length / 2);
+        const left = current.slice(0, mid);
+        const leftErr = await testSubset(left);
+        if (leftErr) {
+          current = left;
+          lastReason = leftErr;
+          continue;
+        }
+        const right = current.slice(mid);
+        const rightErr = await testSubset(right);
+        if (rightErr) {
+          current = right;
+          lastReason = rightErr;
+          continue;
+        }
+        return undefined;
+      }
+      if (current.length === 1 && lastReason) {
+        return { index: current[0]!.index, stepId: current[0]!.stepId, reason: lastReason };
+      }
+      return undefined;
+    } finally {
+      await this.restoreSnapshot(preBytes, preState);
+    }
   }
 
   /** w:ids behind one change of the projection (a replacement is a deletion and an insertion). */

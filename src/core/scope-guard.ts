@@ -333,9 +333,10 @@ function firstParagraphOutsideScope(before: Paragraph[], after: Paragraph[], sco
     } else if (removable(a) && (!b || same(before[i + 1], b))) {
       i += 1;
     } else if (a && b && a.place === b.place && ((inScope(b) && (inScope(a) || !a.paraId)) || (inScope(a) && !b.paraId)) &&
-      // R2h: a paragraph that keeps another paragraph's paraId (two paragraphs joined by a decided paragraph mark) pairs
-      // with that paragraph, not with the one before it.
-      (!b.paraId || b.paraId === a.paraId || !beforeIds.has(b.paraId))) {
+      // R2h / D18: a paragraph whose paraId still stands on the other side must pair with that same paraId,
+      // never with a newly inserted or removed neighbour (e.g. a batch that inserts a paragraph right before an edited one).
+      (!b.paraId || b.paraId === a.paraId || !beforeIds.has(b.paraId)) &&
+      (!a.paraId || a.paraId === b.paraId || !afterIds.has(a.paraId))) {
       i += 1;
       j += 1;
     } else if (removable(a)) {

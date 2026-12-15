@@ -59,7 +59,7 @@ Serwer działa uruchomiony z **dowolnego katalogu**, sam odnajduje działający 
 
 Polecenie: `node /sciezka/do/TropWord/bin/lex-docx-mcp.mjs …` (po `npm link` w katalogu projektu dostępne są polecenia `tropword …` oraz zgodny wstecznie alias `lex-docx-mcp …`).
 
-Udostępniane narzędzia MCP (8): `open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `run_legal_audit`, `apply_typography`, `save_working_copy`.
+Udostępniane narzędzia MCP (9): `open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch`, `run_legal_audit`, `apply_typography`, `save_working_copy`.
 
 ## Konfiguracja klientów AI
 

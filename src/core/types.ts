@@ -546,6 +546,64 @@ export interface ApplyResult {
   verifications?: CitationVerification[];
 }
 
+export type ProposeBatchStepTool = 'propose_edit' | 'propose_comment' | 'propose_insert_paragraph';
+
+export interface ProposeBatchStepInput {
+  stepId: string;
+  tool: ProposeBatchStepTool;
+  args: Record<string, unknown>;
+}
+
+export interface ProposeBatchInput {
+  docId: string;
+  expectedDocRevision?: number;
+  steps: ProposeBatchStepInput[];
+}
+
+export type ValidatedBatchStep =
+  | {
+      stepId: string;
+      index: number;
+      tool: 'propose_edit';
+      command: ValidatedEditCommand;
+    }
+  | {
+      stepId: string;
+      index: number;
+      tool: 'propose_insert_paragraph';
+      command: ValidatedInsertParagraphCommand;
+    }
+  | {
+      stepId: string;
+      index: number;
+      tool: 'propose_comment';
+      command: ValidatedCommentCommand;
+    };
+
+export interface BatchStepResult {
+  stepId: string;
+  index: number;
+  tool: string;
+  status: 'applied' | 'rejected' | 'not_applied';
+  changeId?: string;
+  relatedChangeIds?: string[];
+  commentId?: string;
+  anchorId?: string;
+  stableId?: string;
+  needsVerification?: boolean;
+  detectedCitations?: string[];
+  verifications?: CitationVerification[];
+  verificationDisplay?: string[];
+  reason?: string;
+}
+
+export interface ProposeBatchResult {
+  status: 'applied' | 'rejected';
+  docRevision: number;
+  reason?: string;
+  steps: BatchStepResult[];
+}
+
 /**
  * Lawyer decision log entry (equivalent to Trop's dziennik.jsonl) persisted in .session.json.
  */

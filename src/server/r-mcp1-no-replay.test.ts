@@ -211,6 +211,16 @@ test('R-MCP1 (a2): no mutating tool is replayed after TCP reset or truncated res
       mode: 'destroy',
     },
     {
+      name: 'propose_batch',
+      args: {
+        docId: 'doc_1',
+        steps: [
+          { stepId: 's1', tool: 'propose_edit', args: { anchorId: 'p_001', oldText: 'A', newText: 'B', reason: 'Test batch' } },
+        ],
+      },
+      mode: 'destroy',
+    },
+    {
       name: 'apply_typography',
       args: { docId: 'doc_1', scope: 'new_changes_only' },
       mode: 'destroy',
@@ -387,7 +397,7 @@ test('R-MCP1 (c): read-only / idempotent open tools retry once after a socket re
   assert.equal(hub.calls.length, 6);
 });
 
-test('R-MCP1 (d): all 8 MCP tools expose additive annotations and rejected hub results set isError: true', async (t: TestContext) => {
+test('R-MCP1 (d): all 9 MCP tools expose additive annotations and rejected hub results set isError: true', async (t: TestContext) => {
   const { root, stateDir, workspace } = await setupEnv(t);
   await startFakeHub(t, stateDir, workspace, 'f'.repeat(64), (_call, _req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -408,6 +418,7 @@ test('R-MCP1 (d): all 8 MCP tools expose additive annotations and rejected hub r
     propose_edit: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     propose_insert_paragraph: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     propose_comment: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    propose_batch: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run_legal_audit: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     apply_typography: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     save_working_copy: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -416,7 +427,7 @@ test('R-MCP1 (d): all 8 MCP tools expose additive annotations and rejected hub r
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
     Object.keys(expectedAnnotations).sort(),
-    'kontrakt 8 narzędzi Tropu musi pozostać niezmieniony',
+    'kontrakt 9 narzędzi MCP (8 Trop + addytywne D18 propose_batch) musi pozostać spójny',
   );
 
   for (const tool of tools) {

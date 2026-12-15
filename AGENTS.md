@@ -36,7 +36,7 @@ Instructions for AI agents (Claude Code, Codex, Gemini and others) working in th
 - Do not change the Trop file contract without an explicit owner decision. That covers:
   - file names `X.docx`, `X.asystent.docx`, `X.asystent.session.json`, `X.klient.docx`, `X.final.docx`;
   - the `verification` field;
-  - the 8 MCP tools;
+  - the 9 MCP tools (original 8 + owner-approved additive D18 `propose_batch`);
   - the action values.
 
   Changes must be additive only.

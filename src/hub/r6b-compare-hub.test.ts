@@ -345,7 +345,7 @@ test('R6b-05 name collision refuses without overwrite and succeeds with overwrit
   assert.equal(after.byteLength, overwritten.sizeBytes);
 });
 
-test('R6b-06 Trop contract D14: stdio MCP server still registers exactly the 8 MCP tools (no compare MCP tool)', async () => {
+test('R6b-06 Trop contract D14/D18: stdio MCP server registers the 9 MCP tools (8 original + additive propose_batch; no compare MCP tool)', async () => {
   const stdioSource = await fs.readFile(path.resolve(process.cwd(), 'src/mcp/stdio-server.ts'), 'utf8');
   const toolMatches = [...stdioSource.matchAll(/server\.tool\(\s*'([^']+)'/g)].map((m) => m[1]);
   assert.deepEqual(toolMatches, [
@@ -354,6 +354,7 @@ test('R6b-06 Trop contract D14: stdio MCP server still registers exactly the 8 M
     'propose_edit',
     'propose_insert_paragraph',
     'propose_comment',
+    'propose_batch',
     'run_legal_audit',
     'apply_typography',
     'save_working_copy',

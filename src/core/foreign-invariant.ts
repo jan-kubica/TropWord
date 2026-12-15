@@ -54,6 +54,8 @@ export interface OperationEdit {
    * Every marker keeps its offset and its place among the characters, so the comment covers the same span.
    */
   substitutions?: boolean;
+  /** D18: multiple untracked edits/inserts applied in a single draft-mode propose_batch call. */
+  batch?: readonly OperationEdit[];
 }
 
 /** R5b-F (F3): the edit of a typography pass without tracking (same-length replacements of plain characters). */
@@ -650,11 +652,15 @@ function editedOffset(element: ForeignElement, edit?: { operation: OperationEdit
   const oneChars = nodes.filter((node) => !node.del && node.oneChar).length;
   let offset = visible;
   let ones = oneChars;
-  if (edit?.side === 'before' && element.place === edit.operation.anchorId) {
-    const { start, end, delta, oneCharDelta = 0 } = edit.operation;
-    if (visible >= end && visible > start) {
-      offset = visible + delta;
-      ones = oneChars + oneCharDelta;
+  if (edit?.side === 'before') {
+    const ops = edit.operation.batch ?? [edit.operation];
+    const matched = ops.find((op) => !op.newParagraph && op.anchorId === element.place);
+    if (matched) {
+      const { start, end, delta, oneCharDelta = 0 } = matched;
+      if (visible >= end && visible > start) {
+        offset = visible + delta;
+        ones = oneChars + oneCharDelta;
+      }
     }
   }
   // R5b-D (G2): the deleted characters before the marker too; a marker moved past a deletion has moved.
@@ -796,8 +802,14 @@ function sameRanges(
   const expand = (stream: RangeStream, side: 'before' | 'after'): Unit[] => {
     const units: Unit[] = [];
     const included = stream.paragraphs.map((paragraph) => [...paragraph.comments].some((id) => known.has(id)));
-    // R5b-E (E2): the untracked paragraph a draft-mode operation added (after it only).
-    const added = edit?.newParagraph && side === 'after' && stream.part === 'word/document.xml' ? edit.anchorId : undefined;
+    // R5b-E (E2): the untracked paragraph(s) a draft-mode operation added (after it only).
+    const editOps = edit ? (edit.batch ?? [edit]) : [];
+    const addedAnchors = side === 'after' && stream.part === 'word/document.xml'
+      ? new Set(editOps.filter((op) => op.newParagraph).map((op) => op.anchorId))
+      : undefined;
+    const editedAnchors = stream.part === 'word/document.xml'
+      ? new Set(editOps.filter((op) => !op.newParagraph && !op.substitutions && op.anchorId).map((op) => op.anchorId))
+      : undefined;
     // A paragraph mark this operation resolves (a deleted mark accepted, a proposed one rejected) may join its
     // paragraph with the next one in the same container instance:
     // - joinedAfter: P1 holds a comment and its resolved mark may merge P2's text after P1's text;
@@ -856,11 +868,11 @@ function sameRanges(
       }
       // Draft mode: the untracked edit rewrites the plain text of its paragraph (the exact edit reading places the
       // markers there); the paragraph's mark and the own insertions in it are compared as everywhere else.
-      if (edit && !edit.newParagraph && token.kind === 'text' && status !== 'own' && stream.part === 'word/document.xml' &&
-        stream.paragraphs[token.paragraph]?.place === edit.anchorId) {
+      if (editedAnchors && editedAnchors.size > 0 && token.kind === 'text' && status !== 'own' &&
+        editedAnchors.has(stream.paragraphs[token.paragraph]?.place ?? '')) {
         status = 'skip';
       }
-      if (added !== undefined && stream.paragraphs[token.paragraph]?.place === added) status = 'skip';
+      if (addedAnchors && addedAnchors.size > 0 && addedAnchors.has(stream.paragraphs[token.paragraph]?.place ?? '')) status = 'skip';
       if (joined && token.kind === 'text' && status === 'fixed') {
         status = 'optional';
         group = `${joinedBefore.has(token.paragraph) ? 'join-before' : 'join'}:${token.paragraph}`;

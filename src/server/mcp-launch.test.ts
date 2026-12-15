@@ -15,7 +15,7 @@ const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
 const stdioEntry = path.join(packageRoot, 'src/mcp/stdio-server.ts');
 const binEntry = path.join(packageRoot, 'bin/lex-docx-mcp.mjs');
 const TOOLS = [
-  'apply_typography', 'inspect_document', 'open_document', 'propose_comment',
+  'apply_typography', 'inspect_document', 'open_document', 'propose_batch', 'propose_comment',
   'propose_edit', 'propose_insert_paragraph', 'run_legal_audit', 'save_working_copy',
 ];
 

@@ -8,12 +8,13 @@ export type McpToolName =
   | 'propose_edit'
   | 'propose_insert_paragraph'
   | 'propose_comment'
+  | 'propose_batch'
   | 'run_legal_audit'
   | 'apply_typography'
   | 'save_working_copy';
 
 /**
- * Additive MCP ToolAnnotations for the 8 LexDocx tools (Trop contract unchanged).
+ * Additive MCP ToolAnnotations for the 9 LexDocx tools (8 Trop contract tools + additive D18 propose_batch).
  *
  * - `inspect_document`: pure read of the live snapshot and story anchors.
  * - `run_legal_audit`: pure deterministic audit over the in-memory model; updates cached audit report
@@ -21,7 +22,7 @@ export type McpToolName =
  * - `open_document`: reads `.docx` (and optional sidecar) into memory and switches the active document in the hub UI;
  *   never writes to disk or mutates document content, and re-opening an already-loaded document returns the same live handle
  *   (`readOnlyHint: false` because it changes the hub's active document, `idempotentHint: true`).
- * - `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `apply_typography`: mutate the working copy in review/draft
+ * - `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch`, `apply_typography`: mutate the working copy in review/draft
  *   mode without overwriting the original `X.docx` (`destructiveHint: false`, `idempotentHint: false`).
  * - `save_working_copy`: writes `.asystent.docx` and `.asystent.session.json` without overwriting `X.docx`
  *   (`readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`).
@@ -57,6 +58,12 @@ export const MCP_TOOL_ANNOTATIONS: Record<McpToolName, ToolAnnotations> = {
     idempotentHint: false,
     openWorldHint: false,
   },
+  propose_batch: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
   run_legal_audit: {
     readOnlyHint: true,
     destructiveHint: false,
@@ -82,7 +89,7 @@ export const MCP_TOOL_ANNOTATIONS: Record<McpToolName, ToolAnnotations> = {
  * - `inspect_document` and `run_legal_audit` are read-only;
  * - `open_document` is an idempotent load with zero document or disk mutations.
  *
- * All other tools (including all 5 mutating tools and any unknown tool, fail-closed) MUST NOT be
+ * All other tools (including all 6 mutating tools and any unknown tool, fail-closed) MUST NOT be
  * replayed when the request may already have reached the hub.
  */
 const SAFE_TO_RETRY_TOOLS: ReadonlySet<string> = new Set<McpToolName>([

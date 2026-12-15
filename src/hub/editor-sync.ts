@@ -194,8 +194,68 @@ export async function paraIdsByAnchor(bytes: Uint8Array): Promise<Record<string,
 export function agentTargetAnchors(toolName: string, args: Record<string, unknown>): string[] | null {
   if (toolName === 'propose_edit' || toolName === 'propose_comment') return [String(args.anchorId ?? '')];
   if (toolName === 'propose_insert_paragraph') return [String(args.afterAnchorId ?? '')];
+  if (toolName === 'propose_batch') {
+    if (!Array.isArray(args.steps) || args.steps.length === 0) return null;
+    const targets: string[] = [];
+    for (const raw of args.steps) {
+      if (!raw || typeof raw !== 'object') continue;
+      const step = raw as { tool?: unknown; args?: unknown };
+      const stepArgs = step.args && typeof step.args === 'object' ? (step.args as Record<string, unknown>) : null;
+      if (!stepArgs) continue;
+      if (step.tool === 'propose_edit' || step.tool === 'propose_comment') {
+        targets.push(String(stepArgs.anchorId ?? ''));
+      } else if (step.tool === 'propose_insert_paragraph') {
+        targets.push(String(stepArgs.afterAnchorId ?? ''));
+      }
+    }
+    return targets.length > 0 ? targets : null;
+  }
   if (toolName === 'apply_typography') return ['*'];
   return null;
+}
+
+function resolveSingleTargetParagraphs(
+  xml: string,
+  places: ReturnType<typeof documentParagraphPlaces>,
+  toolName: string,
+  args: Record<string, unknown>,
+  comments: readonly CommentThread[],
+): string[] {
+  const named = agentTargetAnchors(toolName, args) ?? [];
+  const out = new Set<string>(named);
+  const under = (anchor: string) => {
+    if (!anchor) return;
+    for (const place of places) if (place.anchorId === anchor || place.anchorId.startsWith(`${anchor}.`)) out.add(place.anchorId);
+  };
+  if (toolName === 'propose_comment' && typeof args.replyToCommentId === 'string' && args.replyToCommentId) {
+    const thread = comments.find((candidate) => candidate.id === args.replyToCommentId);
+    if (!thread) return [...out];
+    out.delete(String(args.anchorId ?? ''));
+    under(thread.anchorId);
+    const ooxmlId = thread.ooxmlId ?? thread.id.replace(/^c_/, '');
+    const escaped = ooxmlId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const markers = [...xml.matchAll(new RegExp(`<w:comment(?:RangeStart|RangeEnd|Reference)\\b[^>]*\\bw:id="${escaped}"`, 'g'))].map((m) => m.index);
+    if (markers.length) {
+      const from = Math.min(...markers);
+      const to = Math.max(...markers);
+      for (const place of places) if (place.end > from && place.start <= to) out.add(place.anchorId);
+    }
+    return [...out];
+  }
+  if (toolName === 'propose_insert_paragraph' && /^tbl_\d+$/.test(named[0] ?? '')) {
+    // R3p B3b: folio anchors the insert to the paragraph after the table (it inserts before it).
+    const table = named[0]!;
+    const cell = places.find((place) => place.anchorId.startsWith(`${table}.`));
+    const body = indexXmlElements(xml).find((e) => e.name === 'w:document')?.children.find((e) => e.name === 'w:body');
+    const children = body?.children ?? [];
+    const at = cell ? children.findIndex((e) => e.name === 'w:tbl' && e.start <= cell.start && cell.start < e.end) : -1;
+    const next = at >= 0 ? children[at + 1] : undefined;
+    const after = next?.name === 'w:p' ? places.find((place) => place.start === next.start) : undefined;
+    if (after) out.add(after.anchorId);
+    return [...out];
+  }
+  for (const anchor of named) under(anchor);
+  return [...out];
 }
 
 /**
@@ -223,40 +283,46 @@ export async function agentTargetParagraphs(
   if (!part) return named;
   const xml = decodeXmlBytes(await part.async('uint8array'), false);
   const places = documentParagraphPlaces(xml);
-  const out = new Set<string>(named);
-  const under = (anchor: string) => {
-    if (!anchor) return;
-    for (const place of places) if (place.anchorId === anchor || place.anchorId.startsWith(`${anchor}.`)) out.add(place.anchorId);
-  };
-  if (toolName === 'propose_comment' && typeof args.replyToCommentId === 'string' && args.replyToCommentId) {
-    const thread = comments.find((candidate) => candidate.id === args.replyToCommentId);
-    if (!thread) return [...out];
-    out.delete(String(args.anchorId ?? ''));
-    under(thread.anchorId);
-    const ooxmlId = thread.ooxmlId ?? thread.id.replace(/^c_/, '');
-    const escaped = ooxmlId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const markers = [...xml.matchAll(new RegExp(`<w:comment(?:RangeStart|RangeEnd|Reference)\\b[^>]*\\bw:id="${escaped}"`, 'g'))].map((m) => m.index);
-    if (markers.length) {
-      const from = Math.min(...markers);
-      const to = Math.max(...markers);
-      for (const place of places) if (place.end > from && place.start <= to) out.add(place.anchorId);
+  if (toolName === 'propose_batch' && Array.isArray(args.steps)) {
+    const out = new Set<string>();
+    for (const raw of args.steps) {
+      if (!raw || typeof raw !== 'object') continue;
+      const step = raw as { tool?: unknown; args?: unknown };
+      if (typeof step.tool !== 'string' || !step.args || typeof step.args !== 'object') continue;
+      for (const anchor of resolveSingleTargetParagraphs(xml, places, step.tool, step.args as Record<string, unknown>, comments)) {
+        out.add(anchor);
+      }
     }
     return [...out];
   }
-  if (toolName === 'propose_insert_paragraph' && /^tbl_\d+$/.test(named[0])) {
-    // R3p B3b: folio anchors the insert to the paragraph after the table (it inserts before it).
-    const table = named[0];
-    const cell = places.find((place) => place.anchorId.startsWith(`${table}.`));
-    const body = indexXmlElements(xml).find((e) => e.name === 'w:document')?.children.find((e) => e.name === 'w:body');
-    const children = body?.children ?? [];
-    const at = cell ? children.findIndex((e) => e.name === 'w:tbl' && e.start <= cell.start && cell.start < e.end) : -1;
-    const next = at >= 0 ? children[at + 1] : undefined;
-    const after = next?.name === 'w:p' ? places.find((place) => place.start === next.start) : undefined;
-    if (after) out.add(after.anchorId);
-    return [...out];
+  return resolveSingleTargetParagraphs(xml, places, toolName, args, comments);
+}
+
+/**
+ * D18: resolves real target paragraphs for each step of a `propose_batch` call in a single unzip pass,
+ * keyed by step index, so caret/unsaved refusals name both the paragraph(s) and the conflicting step(s).
+ */
+export async function agentTargetParagraphsByStep(
+  bytes: Uint8Array,
+  steps: ReadonlyArray<{ index: number; tool: string; args: Record<string, unknown> }>,
+  comments: readonly CommentThread[],
+): Promise<Map<number, string[]>> {
+  const result = new Map<number, string[]>();
+  if (steps.length === 0) return result;
+  const zip = await JSZip.loadAsync(bytes);
+  const part = zip.file('word/document.xml');
+  if (!part) {
+    for (const step of steps) {
+      result.set(step.index, agentTargetAnchors(step.tool, step.args) ?? []);
+    }
+    return result;
   }
-  for (const anchor of named) under(anchor);
-  return [...out];
+  const xml = decodeXmlBytes(await part.async('uint8array'), false);
+  const places = documentParagraphPlaces(xml);
+  for (const step of steps) {
+    result.set(step.index, resolveSingleTargetParagraphs(xml, places, step.tool, step.args, comments));
+  }
+  return result;
 }
 
 /** Anchors of pending edits that the operation targets (`*` targets the whole document). */
