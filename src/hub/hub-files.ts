@@ -36,6 +36,32 @@ export function readSessionSidecar(file: string): PersistedSessionSidecar | unde
  * Prevents truncated or half-written files on crash/power loss (PRD review pkt 10b).
  */
 export function writeFileAtomicSync(targetPath: string, data: Uint8Array | string): void {
+  try {
+    writeFileAtomicRaw(targetPath, data);
+  } catch (error) {
+    throw lawyerWriteError(targetPath, error);
+  }
+}
+
+/**
+ * Break-it 1.6b: a folder or file without write permission gives the lawyer a sentence in Polish, with the name of the file they know
+ * and not the temp file of the atomic write. The errno `code` and the original error (`cause`) are kept for the callers that read them.
+ */
+export function lawyerWriteError(targetPath: string, error: unknown): unknown {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code !== 'EACCES' && code !== 'EPERM' && code !== 'EROFS') return error;
+  const reason = code === 'EROFS'
+    ? 'dysk lub folder sprawy jest tylko do odczytu'
+    : 'brak uprawnień do zapisu w folderze sprawy (folder lub plik jest tylko do odczytu albo zablokowany)';
+  const wrapped: NodeJS.ErrnoException = new Error(
+    `Nie zapisano pliku „${path.basename(targetPath)}”: ${reason}. Dokument w pamięci i plik na dysku nie zostały zmienione. Zmień uprawnienia folderu sprawy (albo skopiuj sprawę w inne miejsce) i spróbuj ponownie.`,
+    { cause: error },
+  );
+  wrapped.code = code;
+  return wrapped;
+}
+
+function writeFileAtomicRaw(targetPath: string, data: Uint8Array | string): void {
   const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
   const fd = fs.openSync(tmpPath, 'w', 0o600);
   let closed = false;

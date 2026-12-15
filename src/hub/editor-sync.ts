@@ -284,7 +284,8 @@ export function stampFile(file: string): FileStamp | null {
 }
 
 export interface ExternalChangeInspection {
-  change: 'created' | 'removed' | 'changed';
+  /** `unreadable` (break-it 1.6a): the file is there, but it cannot be read (permissions, a lock), so nobody can say whether it changed. */
+  change: 'created' | 'removed' | 'changed' | 'unreadable';
   diskSha256: string | null;
 }
 
@@ -312,9 +313,9 @@ export function inspectExternalChange(file: string, recorded: FileStamp | null):
   let diskSha256: string;
   try {
     diskSha256 = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-  } catch {
-    // File vanished between statSync and readFileSync.
-    return { change: 'removed', diskSha256: null };
+  } catch (error) {
+    // Only a file that is really gone is "removed"; one that exists but cannot be read (EACCES, EPERM, a lock) is something else.
+    return { change: (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' ? 'removed' : 'unreadable', diskSha256: null };
   }
   return diskSha256 === recorded.sha256 ? null : { change: 'changed', diskSha256 };
 }
@@ -323,7 +324,7 @@ export function inspectExternalChange(file: string, recorded: FileStamp | null):
  * A4: did the file change on disk outside the hub? Size and mtime first; when they moved, the sha256 decides (a
  * touched file with the same bytes is not a change). Returns what changed, or null.
  */
-export function externalChange(file: string, recorded: FileStamp | null): 'created' | 'removed' | 'changed' | null {
+export function externalChange(file: string, recorded: FileStamp | null): ExternalChangeInspection['change'] | null {
   return inspectExternalChange(file, recorded)?.change ?? null;
 }
 
@@ -332,13 +333,15 @@ export type ExternalChangeOperation = 'save' | 'export' | 'reset' | 'open' | 'wa
 export function externalChangeMessage(
   file: string,
   role: 'oryginał' | 'kopia robocza',
-  what: 'created' | 'removed' | 'changed',
+  what: ExternalChangeInspection['change'],
   operation: ExternalChangeOperation = 'save',
 ): string {
-  const how = what === 'removed' ? 'został usunięty' : what === 'created' ? 'pojawił się' : 'zmienił się';
+  const how = what === 'removed' ? 'został usunięty' : what === 'created' ? 'pojawił się' : what === 'unreadable' ? 'jest na dysku, ale nie można go odczytać (brak uprawnień do odczytu albo plik zablokowany przez inny program), więc nie wiadomo, czy zmienił się' : 'zmienił się';
   const checked =
     what === 'changed'
       ? 'sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku'
+      : what === 'unreadable'
+        ? 'sprawdzono rozmiar i czas modyfikacji pliku; sumy sha256 nie dało się policzyć'
       : 'sprawdzono obecność pliku na dysku względem ostatniego odczytu lub zapisu przez TropWord';
   const prefix =
     operation === 'export'
@@ -357,10 +360,13 @@ export function externalChangeMessage(
           ? 'Otwarta sesja w pamięci nie została automatycznie zastąpiona.'
           : 'Kopia robocza nie została nadpisana.';
   const recovery =
-    operation === 'watch'
+    what === 'unreadable'
+      ? 'Sprawdź uprawnienia do pliku i zamknij inne programy, które go używają, a potem spróbuj ponownie albo użyj „Zignoruj i zapisz jako kopię”.'
+      : operation === 'watch'
       ? 'Użyj „Przeładuj z dysku”, „Porównaj z wersją na dysku (redline)” albo „Zignoruj i zapisz jako kopię”.'
       : operation === 'open'
         ? 'Użyj „Przeładuj z dysku”, żeby wczytać aktualny plik.'
         : 'Użyj „Przeładuj z dysku”, żeby pracować na aktualnym pliku.';
-  return `${prefix}: plik „${path.basename(file)}” (${role}) ${how} na dysku poza TropWord od ostatniego odczytu lub zapisu przez TropWord (${checked}). ${intact} ${recovery}`;
+  const where = what === 'unreadable' ? 'na dysku' : 'na dysku poza TropWord od ostatniego odczytu lub zapisu przez TropWord';
+  return `${prefix}: plik „${path.basename(file)}” (${role}) ${how}${what === 'unreadable' ? '' : ` ${where}`} (${checked}). ${intact} ${recovery}`;
 }

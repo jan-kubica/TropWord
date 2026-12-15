@@ -817,7 +817,8 @@ export type ExportPdfRefusalCode =
 export interface ExternalChangeNotice {
   fileName: string;
   role: 'oryginał' | 'kopia robocza';
-  change: 'created' | 'removed' | 'changed';
+  /** `unreadable` (additive): the file is on disk but cannot be read, so a change cannot be ruled out. */
+  change: 'created' | 'removed' | 'changed' | 'unreadable';
   message: string;
   /** R-WC3 (additive): SHA-256 of the file currently on disk (`null` when removed). */
   diskSha256?: string | null;

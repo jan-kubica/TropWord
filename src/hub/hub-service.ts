@@ -137,7 +137,7 @@ import {
   ReloadConfirmationRequiredError,
 } from './hub-errors';
 import type { CommentIdentity, EditorFlushGuard, ExportInfo, HubEvent, InternalCommentMark, PersistedSessionSidecar, PreparedExport } from './hub-types';
-import { hashCleanDocxPackage, readSessionSidecar, unreadableFile, writeFileAtomicSync } from './hub-files';
+import { hashCleanDocxPackage, lawyerWriteError, readSessionSidecar, unreadableFile, writeFileAtomicSync } from './hub-files';
 import {
   PDF_HUB_SENTENCES,
   authorIllegalCharacterMessage,
@@ -1466,7 +1466,12 @@ export class LexDocxHubService {
 
     // Atomic verified write: tmp -> fsync -> read-back verify -> rename
     const tmpPath = `${safeWorking}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
-    const fd = fs.openSync(tmpPath, 'w', 0o600);
+    let fd: number;
+    try {
+      fd = fs.openSync(tmpPath, 'w', 0o600);
+    } catch (err) {
+      throw lawyerWriteError(safeWorking, err);
+    }
     try {
       fs.writeSync(fd, bytes, 0, bytes.byteLength, 0);
       fs.fsyncSync(fd);
@@ -1477,7 +1482,7 @@ export class LexDocxHubService {
       } catch {
         // Ignore cleanup failure
       }
-      throw err;
+      throw lawyerWriteError(safeWorking, err);
     }
     fs.closeSync(fd);
 
@@ -1515,7 +1520,16 @@ export class LexDocxHubService {
       }
       throw err;
     }
-    fs.renameSync(tmpPath, safeWorking);
+    try {
+      fs.renameSync(tmpPath, safeWorking);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw lawyerWriteError(safeWorking, err);
+    }
     this.recordWorkingStamp(docId, model.originalPath, safeWorking);
     const workingSha256 =
       this.externalWatch.stampsOf(docId)?.working?.sha256 ??
@@ -3765,7 +3779,12 @@ export class LexDocxHubService {
       const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
       const tmpPath = path.join(realDir, `.${stem}.kopia.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`);
 
-      const fd = fs.openSync(tmpPath, 'wx', 0o600);
+      let fd: number;
+      try {
+        fd = fs.openSync(tmpPath, 'wx', 0o600);
+      } catch (err) {
+        throw lawyerWriteError(path.join(realDir, `${stem}.kopia.docx`), err);
+      }
       try {
         fs.writeSync(fd, bytes, 0, bytes.byteLength, 0);
         fs.fsyncSync(fd);

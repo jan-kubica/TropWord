@@ -1640,7 +1640,7 @@ export default function App() {
             >
               {isReloading ? 'Przeładowywanie…' : 'Przeładuj z dysku'}
             </button>
-            {externalChange.change !== 'removed' && (
+            {externalChange.change !== 'removed' && externalChange.change !== 'unreadable' && (
               <button
                 type="button"
                 disabled={isReloading || isComparing || isSavingCopy}
