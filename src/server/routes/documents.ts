@@ -134,6 +134,20 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
     }
   });
 
+  app.post('/api/documents/:docId/changes/approve-batch', requireAuth, async (req, res) => {
+    try {
+      const raw = req.body?.changeIds;
+      if (!Array.isArray(raw) || raw.some((id) => typeof id !== 'string' || !id.trim())) {
+        res.status(400).json({ error: 'Podaj listę identyfikatorów zmian (changeIds).' });
+        return;
+      }
+      const out = await hub.approveChanges(req.params.docId, raw);
+      res.json(withStateStamp(out));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Błąd obsługi zmiany.' });
+    }
+  });
+
   app.post('/api/documents/:docId/changes/:action(accept-all|reject-all)', requireAuth, async (req, res) => {
     try {
       const onlyAuthor = typeof req.body?.onlyAuthor === 'string' ? req.body.onlyAuthor : undefined;

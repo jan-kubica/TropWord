@@ -309,3 +309,112 @@ test('QA R4 review: a whole-paragraph deletion leaves no empty ghost card, and i
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('perf-1 bulk approve: approveChanges matches N single approveChange calls in session.json and stops on first refusal', async () => {
+  const dirBatch = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-batch-approve-'));
+  const dirSingle = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-single-approve-'));
+  try {
+    const doc = await syntheticDoc([
+      '<w:p w14:paraId="10000011"><w:r><w:t>Pierwszy akapit umowy zawiera termin czternastu dni roboczych.</w:t></w:r></w:p>',
+      '<w:p w14:paraId="10000012"><w:r><w:t>Drugi akapit umowy przewiduje wynagrodzenie miesięczne.</w:t></w:r></w:p>',
+      '<w:p w14:paraId="10000013"><w:r><w:t>Trzeci akapit umowy określa poufność danych.</w:t></w:r></w:p>',
+      '<w:p w14:paraId="10000014"><w:ins w:id="90" w:author="Kontrahent" w:date="2026-01-01T00:00:00Z"><w:r><w:t>Uwaga kontrahenta.</w:t></w:r></w:ins></w:p>',
+    ]);
+    fs.writeFileSync(path.join(dirBatch, 'umowa.docx'), doc);
+    fs.writeFileSync(path.join(dirSingle, 'umowa.docx'), doc);
+
+    const setupEdits = async (dir: string) => {
+      const hub = new LexDocxHubService(dir, LAWYER, { enableDiskWatch: false });
+      const opened = await hub.openDocument('umowa.docx', 'review');
+      const inspected = await hub.executeMcpTool('inspect_document', { docId: opened.docId }) as {
+        anchors: Array<{ anchorId: string; visibleText: string }>;
+      };
+      const ids: string[] = [];
+      for (const [needle, replacement] of [
+        ['czternastu', 'dwudziestu'],
+        ['miesięczne', 'kwartalne'],
+        ['poufność', 'ochronę'],
+      ] as const) {
+        const anchor = inspected.anchors.find((a) => a.visibleText.includes(needle))!;
+        const out = await hub.executeMcpTool('propose_edit', {
+          docId: opened.docId,
+          anchorId: anchor.anchorId,
+          oldText: needle,
+          newText: replacement,
+          reason: `Zmiana ${needle}`,
+          legalBasis: [],
+        }) as { status: string; changeId?: string };
+        assert.equal(out.status, 'applied');
+        ids.push(out.changeId!);
+      }
+      return { hub, opened, ids };
+    };
+
+    const a = await setupEdits(dirBatch);
+    const b = await setupEdits(dirSingle);
+    try {
+      const batchOut = await a.hub.approveChanges(a.opened.docId, a.ids);
+      assert.equal(batchOut.approvedCount, 3);
+      assert.equal(batchOut.stoppedAt, undefined);
+      assert.equal(batchOut.decisions.length, 3);
+
+      for (const id of b.ids) {
+        const singleOut = await b.hub.approveChange(b.opened.docId, id);
+        assert.equal(singleOut.result.status, 'applied');
+      }
+
+      const normSession = (p: string) => {
+        const raw = JSON.parse(fs.readFileSync(p, 'utf8')) as {
+          approvedChangeIds?: string[];
+          approvedChangeBindings?: Record<string, string>;
+          decisions?: Array<Record<string, unknown>>;
+          logs?: Array<Record<string, unknown>>;
+        };
+        const stripVol = (items: Array<Record<string, unknown>> = []) =>
+          items.map(({ id: _id, timestamp: _ts, decision: _dec, ...rest }) => rest);
+        return {
+          approvedChangeIds: raw.approvedChangeIds,
+          approvedChangeBindings: raw.approvedChangeBindings,
+          decisions: stripVol(raw.decisions),
+          logs: stripVol(raw.logs),
+        };
+      };
+      assert.deepEqual(
+        normSession(a.opened.model.sessionPath),
+        normSession(b.opened.model.sessionPath),
+        'batch approveChanges must write the exact same session.json content as N single approveChange calls',
+      );
+    } finally {
+      await a.hub.close();
+      await b.hub.close();
+    }
+
+    // Stop at first refusal: first own change approved, foreign change refuses, third own change untouched.
+    const dirStop = fs.mkdtempSync(path.join(os.tmpdir(), 'tropword-stop-approve-'));
+    try {
+      fs.writeFileSync(path.join(dirStop, 'umowa.docx'), doc);
+      const c = await setupEdits(dirStop);
+      try {
+        const snap = await c.hub.executeMcpTool('inspect_document', { docId: c.opened.docId }) as {
+          trackedChanges: Array<{ changeId: string; author: string }>;
+        };
+        const foreign = snap.trackedChanges.find((ch) => ch.author === 'Kontrahent')!;
+        const singleRefusal = await c.hub.approveChange(c.opened.docId, foreign.changeId);
+        const res = await c.hub.approveChanges(c.opened.docId, [c.ids[0], foreign.changeId, c.ids[1]]);
+        assert.equal(res.approvedCount, 1);
+        assert.equal(res.stoppedAt?.changeId, foreign.changeId);
+        assert.equal(res.stoppedAt?.reason, singleRefusal.decisionMessage);
+        const byId = new Map(res.snapshot.trackedChanges.map((ch) => [ch.changeId, ch]));
+        assert.equal(byId.get(c.ids[0])?.approved, true, 'first change was approved');
+        assert.equal(byId.get(c.ids[1])?.approved, undefined, 'change after refusal stays unapproved');
+      } finally {
+        await c.hub.close();
+      }
+    } finally {
+      fs.rmSync(dirStop, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dirBatch, { recursive: true, force: true });
+    fs.rmSync(dirSingle, { recursive: true, force: true });
+  }
+});

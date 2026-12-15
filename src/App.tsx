@@ -1060,23 +1060,31 @@ export default function App() {
   };
 
   const handleAcceptAllAi = useStableHandler(async (changeIds: string[]) => {
-    if (isAcceptingAllAi) return;
+    if (isAcceptingAllAi || changeIds.length === 0) return;
     setIsAcceptingAllAi(true);
     // QA P2: one correctly inflected notice for the batch; a change that was not applied stops the batch and its own
     // error notice (the hub's reason) stays visible, together with how many were accepted before it.
     const batch = changeIds.length > 1;
     let accepted = 0;
     try {
-      for (const changeId of changeIds) {
-        const { applied, message } = await acceptChange(changeId, { skipAutoAdvance: true, silent: batch });
-        if (!applied) {
-          if (batch) {
-            const done = accepted > 0 ? `Przyjęto ${polishCount(accepted, 'zmianę', 'zmiany', 'zmian')} z ${changeIds.length}. ` : '';
-            notify(`${done}Nie przyjęto kolejnej zmiany, więc pozostałe czekają na decyzję: ${message}`, 'error');
-          }
-          return;
-        }
-        accepted += 1;
+      if (!batch) {
+        await acceptChange(changeIds[0], { skipAutoAdvance: true, silent: false });
+        return;
+      }
+      if (!model) {
+        notify('Nie przyjęto kolejnej zmiany, więc pozostałe czekają na decyzję: Brak aktywnego dokumentu.', 'error');
+        return;
+      }
+      const out = await hubClient.approveChanges(model.docId, changeIds);
+      accepted = out.approvedCount;
+      applyDocState(out);
+      if (activeChangeId && out.approvedChangeIds.includes(activeChangeId)) {
+        reviewFlow.afterChangeDecision(activeChangeId, 'applied', [], out.snapshot.trackedChanges, { skipAutoAdvance: true });
+      }
+      if (out.stoppedAt) {
+        const done = accepted > 0 ? `Przyjęto ${polishCount(accepted, 'zmianę', 'zmiany', 'zmian')} z ${changeIds.length}. ` : '';
+        notify(`${done}Nie przyjęto kolejnej zmiany, więc pozostałe czekają na decyzję: ${out.stoppedAt.reason}`, 'error');
+        return;
       }
       if (batch) notify(ACCEPTED_MANY_MESSAGE(accepted));
     } catch (err) {

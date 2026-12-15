@@ -10,6 +10,7 @@ import type {
   ExportPdfResult,
   ExportResult,
   ExternalChangeNotice,
+  LawyerDecisionRecord,
   LegalAuditReport,
   OpenChangesPerSide,
   OpenChangesPolicy,
@@ -547,6 +548,30 @@ class HubApiClient {
     );
     const data = await res.json();
     if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się przetworzyć zmiany.');
+    return data;
+  }
+
+  async approveChanges(
+    docId: string,
+    changeIds: string[]
+  ): Promise<{
+    approvedCount: number;
+    requestedCount: number;
+    approvedChangeIds: string[];
+    decisions: LawyerDecisionRecord[];
+    stoppedAt?: { changeId: string; reason: string };
+    decisionMessage: string;
+    model: DocumentModel;
+    snapshot: DocumentSnapshot;
+    audit: LegalAuditReport;
+  } & StateStamp> {
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/changes/approve-batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ changeIds }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się przyjąć zmian Asystenta.');
     return data;
   }
 

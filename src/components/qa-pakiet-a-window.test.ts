@@ -94,7 +94,7 @@ test('QA P2: bulk acceptance notice is inflected; the single-change notice stays
   const app = source('../App.tsx');
   assert.match(app, /Przyjęto zmianę\. Decyzja została zapisana w historii dokumentu\./);
   const bulk = /const handleAcceptAllAi = useStableHandler[\s\S]*?\n  \}\);/.exec(app)?.[0] ?? '';
-  assert.match(bulk, /acceptChange\(changeId, \{ skipAutoAdvance: true, silent: batch \}\)/, 'per-item notices are silenced in a batch');
+  assert.match(bulk, /hubClient\.approveChanges\(model\.docId, changeIds\)/, 'batch approves via single hub call with one notice');
   assert.match(bulk, /if \(batch\) notify\(ACCEPTED_MANY_MESSAGE\(accepted\)\)/, 'one notice after the batch');
   assert.match(bulk, /Nie przyjęto kolejnej zmiany/, 'an honest error when a change was not applied');
 });

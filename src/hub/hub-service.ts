@@ -2097,6 +2097,62 @@ export class LexDocxHubService {
     return false;
   }
 
+  /** Validates and records one own-side approval in memory (caller persists, snapshots and emits state). */
+  private applyOneApproval(
+    docId: string,
+    session: EngineSession,
+    byId: ReadonlyMap<string, TrackedChangeSummary>,
+    listed: ReadonlySet<string>,
+    ownAuthors: ReadonlySet<string>,
+    changeId: string,
+    options?: { skipAlreadyApproved?: boolean },
+  ):
+    | { ok: true; skippedAlreadyApproved?: true; changeIds: string[]; decision?: LawyerDecisionRecord; result: ApplyResult }
+    | { ok: false; reason: string; result: ApplyResult } {
+    const target = byId.get(changeId);
+    if (!target) {
+      const reason = 'Nie znaleziono zmiany w dokumencie.';
+      return { ok: false, reason, result: { status: 'rejected', reason } };
+    }
+    if (!ownAuthors.has(target.author)) {
+      const reason = `Zmianę autora „${target.author}” przyjmujesz w treści dokumentu (przycisk „Przyjmij” przy zmianie drugiej strony).`;
+      return { ok: false, reason, result: { status: 'rejected', reason } };
+    }
+    if (changeId.startsWith('pkg:') || !isChangeActionAvailable(target, 'accept')) {
+      const reason = target.resolutionMessage ?? 'Tej zmiany nie można przyjąć w TropWord.';
+      return { ok: false, reason, result: { status: 'rejected', reason } };
+    }
+    if (options?.skipAlreadyApproved && this.checkApproval(docId, target)) {
+      return { ok: true, skippedAlreadyApproved: true, changeIds: [changeId], result: { status: 'applied', changeId } as ApplyResult };
+    }
+    const siblings = session.exportMetadata().changeReasons[changeId]?.proposalChangeIds ?? [];
+    const companions = (target as { companionChangeIds?: string[] }).companionChangeIds ?? [];
+    const changeIds = [...new Set([changeId, ...siblings, ...companions])].filter((id) => listed.has(id));
+    const approved = this.approvedChanges.get(docId) ?? new Map<string, string>();
+    for (const id of changeIds) {
+      const change = byId.get(id);
+      approved.set(id, change ? LexDocxHubService.approvalFingerprint(change) : '');
+    }
+    this.approvedChanges.set(docId, approved);
+    const decision = this.appendDecision(docId, {
+      decidedBy: this.defaultAuthor,
+      action: 'accept',
+      targetAuthor: target.author,
+      count: changeIds.length,
+      changeIds,
+      context: 'tracked_for_client',
+    });
+    this.appendLog(docId, {
+      tool: 'accept_change',
+      status: 'applied',
+      anchorId: target.anchorId,
+      summary: `Przyjęto zmianę ${changeId} (${target.author}); pozostaje zmianą śledzoną w wersji dla klienta`,
+      decision,
+    });
+    const result = { status: 'applied', changeId, relatedChangeIds: changeIds.filter((id) => id !== changeId) } as ApplyResult;
+    return { ok: true, changeIds, decision, result };
+  }
+
   /**
    * QA R4 P0: "Przyjmij" in the window on a change of the lawyer's own side (Asystent or the lawyer and the confirmed aliases)
    * approves it without resolving it. The change stays a tracked change in the working copy, so `.klient.docx` shows it to the
@@ -2118,44 +2174,12 @@ export class LexDocxHubService {
       if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
       const model = session.projection;
       const before = await this.snapshotOf(session, 'none');
-      const target = before.trackedChanges.find((change) => change.changeId === changeId);
-      let result: ApplyResult;
-      let decision: LawyerDecisionRecord | undefined;
-      if (!target) {
-        result = { status: 'rejected', reason: 'Nie znaleziono zmiany w dokumencie.' };
-      } else if (!this.ownAuthors(docId).has(target.author)) {
-        result = { status: 'rejected', reason: `Zmianę autora „${target.author}” przyjmujesz w treści dokumentu (przycisk „Przyjmij” przy zmianie drugiej strony).` };
-      } else if (changeId.startsWith('pkg:') || !isChangeActionAvailable(target, 'accept')) {
-        result = { status: 'rejected', reason: target.resolutionMessage ?? 'Tej zmiany nie można przyjąć w TropWord.' };
-      } else {
-        const listed = new Set(before.trackedChanges.map((change) => change.changeId));
-        const siblings = session.exportMetadata().changeReasons[changeId]?.proposalChangeIds ?? [];
-        const companions = (target as { companionChangeIds?: string[] }).companionChangeIds ?? [];
-        const changeIds = [...new Set([changeId, ...siblings, ...companions])].filter((id) => listed.has(id));
-        const approved = this.approvedChanges.get(docId) ?? new Map<string, string>();
-        for (const id of changeIds) {
-          const change = before.trackedChanges.find((c) => c.changeId === id);
-          approved.set(id, change ? LexDocxHubService.approvalFingerprint(change) : '');
-        }
-        this.approvedChanges.set(docId, approved);
-        decision = this.appendDecision(docId, {
-          decidedBy: this.defaultAuthor,
-          action: 'accept',
-          targetAuthor: target.author,
-          count: changeIds.length,
-          changeIds,
-          context: 'tracked_for_client',
-        });
-        this.appendLog(docId, {
-          tool: 'accept_change',
-          status: 'applied',
-          anchorId: target.anchorId,
-          summary: `Przyjęto zmianę ${changeId} (${target.author}); pozostaje zmianą śledzoną w wersji dla klienta`,
-          decision,
-        });
-        this.persistSession(session);
-        result = { status: 'applied', changeId, relatedChangeIds: changeIds.filter((id) => id !== changeId) } as ApplyResult;
-      }
+      const byId = new Map(before.trackedChanges.map((change) => [change.changeId, change]));
+      const listed = new Set(byId.keys());
+      const outcome = this.applyOneApproval(docId, session, byId, listed, this.ownAuthors(docId), changeId);
+      if (outcome.ok) this.persistSession(session);
+      const result = outcome.result;
+      const decision = outcome.ok ? outcome.decision : undefined;
       const snapshot = await this.snapshotOf(session);
       const audit = this.auditFor(docId, model);
       this.audits.set(docId, audit);
@@ -2164,6 +2188,72 @@ export class LexDocxHubService {
         ? 'Przyjęto zmianę. W wersji dla klienta będzie widoczna jako Twoja zmiana śledzona; w wersji czystej zostanie wprowadzona do tekstu.'
         : result.reason ?? 'Nie przyjęto zmiany.';
       return { result, decision, decisionMessage, model, snapshot, audit };
+    });
+  }
+
+  /**
+   * Batch version of `approveChange`: approves `changeIds` in order in one queue turn with a single session persist,
+   * snapshot and state broadcast, stopping at the first refusal with the same reasons and session.json entries as N
+   * single approvals.
+   */
+  async approveChanges(docId: string, changeIds: readonly string[]): Promise<{
+    approvedCount: number;
+    requestedCount: number;
+    approvedChangeIds: string[];
+    decisions: LawyerDecisionRecord[];
+    stoppedAt?: { changeId: string; reason: string };
+    decisionMessage: string;
+    model: DocumentModel;
+    snapshot: DocumentSnapshot;
+    audit: LegalAuditReport;
+  }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
+      const model = session.projection;
+      const before = await this.snapshotOf(session, 'none');
+      const byId = new Map(before.trackedChanges.map((change) => [change.changeId, change]));
+      const listed = new Set(byId.keys());
+      const ownAuthors = this.ownAuthors(docId);
+      let approvedCount = 0;
+      const approvedChangeIds: string[] = [];
+      const decisions: LawyerDecisionRecord[] = [];
+      let stoppedAt: { changeId: string; reason: string } | undefined;
+      let mutated = false;
+      for (const changeId of changeIds) {
+        const outcome = this.applyOneApproval(docId, session, byId, listed, ownAuthors, changeId, { skipAlreadyApproved: true });
+        if (!outcome.ok) {
+          stoppedAt = { changeId, reason: outcome.reason };
+          break;
+        }
+        approvedCount += 1;
+        approvedChangeIds.push(...outcome.changeIds);
+        if (outcome.decision) {
+          decisions.push(outcome.decision);
+          mutated = true;
+        }
+      }
+      if (mutated) this.persistSession(session);
+      const snapshot = await this.snapshotOf(session);
+      const audit = this.auditFor(docId, model);
+      this.audits.set(docId, audit);
+      this.emitState(docId, model, snapshot, audit);
+      const decisionMessage = stoppedAt
+        ? stoppedAt.reason
+        : approvedCount === 1
+          ? 'Przyjęto zmianę. W wersji dla klienta będzie widoczna jako Twoja zmiana śledzona; w wersji czystej zostanie wprowadzona do tekstu.'
+          : '';
+      return {
+        approvedCount,
+        requestedCount: changeIds.length,
+        approvedChangeIds: [...new Set(approvedChangeIds)],
+        decisions,
+        ...(stoppedAt ? { stoppedAt } : {}),
+        decisionMessage,
+        model,
+        snapshot,
+        audit,
+      };
     });
   }
 
