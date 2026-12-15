@@ -82,7 +82,11 @@ async function replaceFirstWord(c: Case, anchorId: string, suffix: string, cover
 async function commentOnFirstWord(c: Case, anchorId: string, avoid: string): Promise<string> {
   const refusals: string[] = [];
   const anchor = (await snapshotOf(c)).anchors.find((candidate) => candidate.anchorId === anchorId)!;
-  for (const word of wordsOf(anchor.visibleText, 3).filter((candidate) => candidate !== avoid)) {
+  // A quote must occur once in the paragraph (break-it 1.3: an ambiguous quote is refused), so words that repeat (signature
+  // lines such as "data … podpis … data … podpis") are skipped; the whole paragraph is the last resort.
+  const once = (quote: string) => anchor.visibleText.split(quote).length === 2;
+  const candidates = [...wordsOf(anchor.visibleText, 3).filter((candidate) => candidate !== avoid && once(candidate)), anchor.visibleText.trim()];
+  for (const word of candidates.filter((candidate) => candidate && once(candidate))) {
     const answer = await call(c, 'propose_comment', { anchorId, quote: word, body: 'Uwaga testowa do tej klauzuli.', category: 'question' });
     if (answer.status === 'applied') return word;
     refusals.push(`${word}: ${answer.reason}`);
