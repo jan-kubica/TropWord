@@ -2995,7 +2995,8 @@ export class LexDocxHubService {
       throw new Error('Pole mode eksportu musi mieć wartość clean lub redline.');
     }
     const options = validateExportOptions(rawOptions);
-    return this.enqueueForDoc(docId, async () => {
+    // Break-it 1.5: the windows of the document (not only the one that asked) save their typing before the export is made.
+    return this.withWindowsFlushed(docId, () => this.enqueueForDoc(docId, async () => {
       const session = this.sessions.get(docId);
       if (!session) throw new Error(`Nie znaleziono dokumentu ${docId}`);
       const model = session.projection;
@@ -3111,7 +3112,7 @@ export class LexDocxHubService {
           : { flaggedChangesAccepted: prepared.flaggedChanges.length }),
         ...(prepared.hiddenText ? { hiddenText: prepared.hiddenText } : {}),
       };
-    });
+    }));
   }
 
   /**
@@ -3120,6 +3121,15 @@ export class LexDocxHubService {
    * `@stll/folio-core` `exportDocxToPdf` and the three R6c verification guards in a lazy worker thread.
    */
   async exportPdf(
+    docId: string,
+    lawyerAuthor?: string,
+    rawOptions: ExportPdfOptions = {},
+  ): Promise<ExportPdfResult> {
+    // Break-it 1.5: the windows of the document save their typing first, as for the other exports.
+    return this.withWindowsFlushed(typeof docId === 'string' ? docId.trim() : '', () => this.exportPdfNow(docId, lawyerAuthor, rawOptions));
+  }
+
+  private async exportPdfNow(
     docId: string,
     lawyerAuthor?: string,
     rawOptions: ExportPdfOptions = {},
