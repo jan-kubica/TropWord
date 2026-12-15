@@ -1296,6 +1296,17 @@ export class FolioEngineSession implements EngineSession {
     };
   }
 
+  /**
+   * Break-it 1.2: the last paragraph of a document has no paragraph mark of its own to delete (Word keeps the final mark), so folio
+   * deletes the whole last paragraph by tracking the mark of the PREVIOUS paragraph as deleted. That paragraph is then part of the
+   * operation: it is returned only for the last block, so the guard still refuses a change of any other paragraph.
+   */
+  private previousBlockOfLast(blockId: string): string[] {
+    const order = this.folioBlocks().map((b) => b.id);
+    const idx = order.indexOf(blockId);
+    return idx > 0 && idx === order.length - 1 ? [order[idx - 1]!] : [];
+  }
+
   private async restore(bytes: Uint8Array): Promise<void> {
     this.reviewer = await this.openReviewer(bytes, ASSISTANT);
     this.current = bytes;
@@ -1398,7 +1409,7 @@ export class FolioEngineSession implements EngineSession {
         this.batch([{ id: 'edit', type: 'replaceRange', range, replace: command.newText }]),
         this.applyOptions(reviewer),
       ));
-    }, { parts: [], paragraphs: FolioEngineSession.touched([block.id]), ...this.proposalCheck() });
+    }, { parts: [], paragraphs: FolioEngineSession.touched(wholeParagraph ? [block.id, ...this.previousBlockOfLast(block.id)] : [block.id]), ...this.proposalCheck() });
     if (refused) return refusal(refused);
     const added = this.recordChangeMeta(before, {
       reason: command.reason,
