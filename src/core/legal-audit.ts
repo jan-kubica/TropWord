@@ -1733,11 +1733,57 @@ function auditBidiControls(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
   return findings;
 }
 
+/** Zero width space, non-joiner, joiner, word joiner and the byte order mark (U+FEFF) used as a zero width no-break space. */
+const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF]/gu;
+
+/**
+ * Break-it 1.7: invisible characters that change nothing on the page but split a word, a number or a defined term for a search, a
+ * comparison or a copy ("1\u200B000" is not "1000"). Only reported (a lawyer may paste them); never rejected in a proposal. The joiner
+ * of an emoji sequence belongs to the emoji (reported by the emoji check), so emoji are blanked out first.
+ */
+function auditZeroWidthCharacters(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
+  const findings: LegalAuditFinding[] = [];
+  let idx = 1;
+
+  for (const entry of entries) {
+    const text = entry.text;
+    if (!text) continue;
+    const withoutEmoji = text.replace(EMOJI_RE, (token) => ' '.repeat(token.length));
+    const hits: Array<{ start: number; code: string }> = [];
+    for (const m of withoutEmoji.matchAll(ZERO_WIDTH_RE)) {
+      const code = `U+${m[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+      hits.push({ start: m.index ?? 0, code });
+    }
+    if (hits.length === 0) continue;
+
+    const codes = Array.from(new Set(hits.map((h) => h.code))).slice(0, 4).join(', ');
+    findings.push({
+      id: `presend_zero_width_${idx++}`,
+      category: 'pre_send',
+      severity: 'warning',
+      ruleId: 'zero_width',
+      title:
+        hits.length === 1
+          ? `Wykryto niewidoczny znak o zerowej szerokości (${codes})`
+          : `Wykryto niewidoczne znaki o zerowej szerokości (${hits.length}: ${codes})`,
+      description:
+        'Akapit zawiera niewidoczny znak o zerowej szerokości (np. U+200B, U+200C, U+200D, U+2060, U+FEFF), zwykle wklejony z innego programu lub strony internetowej. Nie widać go na kartce, ale rozrywa słowo lub liczbę. Sprawdź ten fragment i usuń ukryte znaki przed wysłaniem.',
+      why: 'Kwota, termin albo pojęcie zapisane z takim znakiem w środku nie jest tym samym ciągiem znaków co zapisane bez niego: wyszukiwanie, porównanie wersji i kopiowanie mogą dać inny wynik, niż widać na kartce.',
+      anchorId: entry.anchorId,
+      locationLabel: entry.locationLabel,
+      excerpt: makeExcerpt(text, hits[0].start, 1),
+    });
+  }
+
+  return findings;
+}
+
 function auditPreSend(entries: FlatParagraphEntry[], options?: LegalAuditOptions): LegalAuditFinding[] {
   return [
     ...auditPlaceholders(entries),
     ...auditEmojis(entries),
     ...auditBidiControls(entries),
+    ...auditZeroWidthCharacters(entries),
     ...auditConfusablePairs(entries),
     ...auditPolishTypography(entries, options),
     ...auditHyperlinksAndUrls(entries),

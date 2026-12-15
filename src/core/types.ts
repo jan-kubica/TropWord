@@ -58,6 +58,7 @@ export type LegalAuditRuleId =
   | 'placeholder'
   | 'emoji'
   | 'bidi_control'
+  | 'zero_width'
   | 'confusable_pair'
   | 'typography_quotes'
   | 'typography_dash'
