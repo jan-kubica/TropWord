@@ -274,7 +274,19 @@ test('G7 export labels do not change the configured lawyer or decision author', 
   const colliding = await post('/export', { mode: 'redline', lawyerAuthor: foreignAuthor });
   assert.equal(colliding.status, 400);
   assert.match((await colliding.json()).error, /nazwisk/);
-  assert.equal((await post('/export', { mode: 'redline', lawyerAuthor: 'r.pr. Ewa Lis' })).status, 200);
+  // The sample carries a change "do sprawdzenia": the redline asks for the same confirmation as the clean export (break-it 1.1).
+  const flagged = (active.snapshot.trackedChanges as Array<{ changeId: string; author: string; needsVerification?: boolean; fingerprint?: string }>)
+    .filter((change) => change.author === 'Asystent' && change.needsVerification);
+  const confirmation = {
+    confirmFlaggedAcceptance: true,
+    confirmedChangeIds: flagged.map((change) => change.changeId).sort(),
+    confirmedDocRevision: active.snapshot.docRevision,
+    confirmedFingerprints: Object.fromEntries(flagged.map((change) => [change.changeId, change.fingerprint ?? ''])),
+  };
+  const unconfirmed = await post('/export', { mode: 'redline', lawyerAuthor: 'r.pr. Ewa Lis' });
+  assert.equal(unconfirmed.status, 400);
+  assert.match((await unconfirmed.json()).error, /do sprawdzenia/);
+  assert.equal((await post('/export', { mode: 'redline', lawyerAuthor: 'r.pr. Ewa Lis', ...confirmation })).status, 200);
   assert.equal((await bootstrap()).author, configuredAuthor);
   assert.match((await (await post('/export', { mode: 'clean', lawyerAuthor: foreignAuthor })).json()).error,
     /nazwisk/);

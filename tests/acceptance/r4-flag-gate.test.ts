@@ -53,7 +53,10 @@ for (const engine of ENGINES) {
     assert.equal(c.hub.getDecisionLog(c.docId).length, 0, 'and no journal entry');
 
     const decisionsBefore = c.hub.getDecisionLog(c.docId).length;
-    await c.hub.exportForClient(c.docId, 'redline', LAWYER);
+    // Break-it 1.1: the redline hands the unverified citation to the other side, so the hub asks for the same confirmation.
+    await assert.rejects(() => c.hub.exportForClient(c.docId, 'redline', LAWYER), /Eksport ze zmianami \(\.klient\.docx\).*„do sprawdzenia”.*liczba zmian: 1/);
+    assert.equal(fs.existsSync(`${c.dir}/umowa-lo.klient.docx`), false, 'a refusal writes no file');
+    await c.hub.exportForClient(c.docId, 'redline', LAWYER, confirmationOf(await inspect(c)));
     assert.equal(c.hub.getDecisionLog(c.docId).length, decisionsBefore, 'the redline keeps the changes open: nothing is accepted, no entry');
 
     const result = await c.hub.exportForClient(c.docId, 'clean', LAWYER, confirmationOf(await inspect(c)));

@@ -21,6 +21,8 @@ export interface PreparedExport {
   flaggedChanges: Array<{ changeId: string; author: string }>;
   /** Clean: the changes without a flag that this export accepts (R4g D8). */
   ordinaryChanges: Array<{ changeId: string; author: string }>;
+  /** Redline: how many changes with an open verification flag the file carries (the real export asks for a confirmation; a prepared trial is never reused for it). */
+  openFlagCount?: number;
 }
 
 export interface ExportInfo {

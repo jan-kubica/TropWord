@@ -20,6 +20,19 @@ async function documentXml(file: string): Promise<string> {
   return zip.file('word/document.xml')!.async('string');
 }
 
+/** What the export screen sends for the changes "do sprawdzenia" of the assistant: both exports ask for it (break-it 1.1). */
+async function confirmationFor(hub: LexDocxHubService, docId: string) {
+  const inspected = await hub.executeMcpTool('inspect_document', { docId }) as { docRevision: number; trackedChanges: Array<{ changeId: string; author: string; needsVerification?: boolean; fingerprint?: string }> };
+  const flagged = inspected.trackedChanges.filter((change) => change.author === 'Asystent' && change.needsVerification);
+  if (flagged.length === 0) return {};
+  return {
+    confirmFlaggedAcceptance: true,
+    confirmedChangeIds: flagged.map((change) => change.changeId).sort(),
+    confirmedDocRevision: inspected.docRevision,
+    confirmedFingerprints: Object.fromEntries(flagged.map((change) => [change.changeId, change.fingerprint ?? ''])),
+  };
+}
+
 async function proposeFirstEdit(hub: LexDocxHubService, docId: string) {
   const inspected = await hub.executeMcpTool('inspect_document', { docId }) as { anchors: Array<{ anchorId: string; visibleText: string; hasTrackedChanges: boolean }> };
   const anchor = inspected.anchors.find((a) => !a.hasTrackedChanges && /\p{L}{6,}/u.test(a.visibleText) && a.visibleText.length > 30)!;
@@ -53,7 +66,7 @@ test('QA R4 P0: an approved Assistant proposal stays tracked for the client and 
     assert.match(working, /<w:ins\b[^>]*w:author="Asystent"[^>]*>(?:(?!<\/w:ins>).)*ZATWIERDZONEXYZ/s);
 
     // .klient.docx: a tracked change of the lawyer, never plain text.
-    const redline = await hub.exportForClient(opened.docId, 'redline', LAWYER);
+    const redline = await hub.exportForClient(opened.docId, 'redline', LAWYER, await confirmationFor(hub, opened.docId));
     const klient = await documentXml(path.join(dir, redline.outputFileName));
     assert.match(klient, new RegExp(`<w:ins\\b[^>]*w:author="${LAWYER.replace(/\./g, '\\.')}"[^>]*>(?:(?!</w:ins>).)*ZATWIERDZONEXYZ`, 's'));
     assert.doesNotMatch(klient, /Asystent/);
@@ -122,7 +135,7 @@ test('QA R4 F2: deleting the whole text of a paragraph deletes the paragraph, so
     assert.equal(out.status, 'applied', out.reason);
 
     // .klient.docx: the paragraph mark is deleted too (w:del inside the paragraph's run properties).
-    const redline = await hub.exportForClient(opened.docId, 'redline', LAWYER);
+    const redline = await hub.exportForClient(opened.docId, 'redline', LAWYER, await confirmationFor(hub, opened.docId));
     const klient = await documentXml(path.join(dir, redline.outputFileName));
     const snippet = target.visibleText.slice(0, 20);
     const para = klient.split('</w:p>').find((p) => p.includes(snippet))!;

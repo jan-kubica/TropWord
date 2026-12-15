@@ -76,15 +76,21 @@ function exportOptionsWithoutHiddenText(input: {
   confirmation: FlagConfirmation | null;
 }): ExportOptions {
   if (input.mode === 'redline') {
-    if (!input.includeAssistantComments && input.includeThreadIds && input.includeThreadIds.length > 0) return { includeAssistantCommentIds: [...input.includeThreadIds], includeAssistantCommentFingerprints: { ...(input.includeThreadFingerprints ?? {}) } };
-    return { assistantComments: input.includeAssistantComments ? 'include' : 'exclude' };
+    // Break-it 1.1: the redline goes to the other side with the same unverified citations, so the hub asks for the same confirmation.
+    const confirmed = input.flagged.changeIds.length > 0 && input.confirmation !== null ? confirmationOptions(input.confirmation) : {};
+    if (!input.includeAssistantComments && input.includeThreadIds && input.includeThreadIds.length > 0) return { includeAssistantCommentIds: [...input.includeThreadIds], includeAssistantCommentFingerprints: { ...(input.includeThreadFingerprints ?? {}) }, ...confirmed };
+    return { assistantComments: input.includeAssistantComments ? 'include' : 'exclude', ...confirmed };
   }
   if (input.flagged.changeIds.length === 0 || input.confirmation === null) return { confirmFlaggedAcceptance: false };
+  return confirmationOptions(input.confirmation);
+}
+
+function confirmationOptions(confirmation: FlagConfirmation): ExportOptions {
   return {
     confirmFlaggedAcceptance: true,
-    confirmedChangeIds: [...input.confirmation.changeIds].sort(),
-    confirmedDocRevision: input.confirmation.docRevision,
-    ...(input.confirmation.fingerprints ? { confirmedFingerprints: { ...input.confirmation.fingerprints } } : {}),
+    confirmedChangeIds: [...confirmation.changeIds].sort(),
+    confirmedDocRevision: confirmation.docRevision,
+    ...(confirmation.fingerprints ? { confirmedFingerprints: { ...confirmation.fingerprints } } : {}),
   };
 }
 

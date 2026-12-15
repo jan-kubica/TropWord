@@ -47,7 +47,9 @@ test('LexDocxHubService enforces hard block on clean export until foreign change
     );
 
     // 2. Redline export (.klient.docx) is allowed and passes universal ZIP leak scan
-    const redline = await hub.exportForClient(opened.docId, 'redline', 'r.pr. Jan Kowalski');
+    // (the sample carries a change "do sprawdzenia": the redline asks for the same confirmation as the clean export)
+    await assert.rejects(() => hub.exportForClient(opened.docId, 'redline', 'r.pr. Jan Kowalski'), /do sprawdzenia/);
+    const redline = await hub.exportForClient(opened.docId, 'redline', 'r.pr. Jan Kowalski', await confirmationFor(hub, opened.docId));
     assert.equal(redline.assistantLeakCount, 0);
     assert.equal(redline.leakAudit.passed, true);
     assert.equal(redline.originalIntact, true);
@@ -182,7 +184,7 @@ test('F6 remaps assistant metadata in custom properties, glossary and comment in
   zip.file('word/comments.xml', comments.replace('w:author="Asystent"', 'w:author="&#65;systent"').replace('w:initials="AS"', 'w:initials="Asystent"'));
   fs.writeFileSync(path.join(dir, file), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
   const { docId } = await hub.openDocument(file);
-  const out = await hub.exportForClient(docId, 'redline', 'Autor Testowy', { assistantComments: 'include' });
+  const out = await hub.exportForClient(docId, 'redline', 'Autor Testowy', { assistantComments: 'include', ...(await confirmationFor(hub, docId)) });
   assert.equal(out.leakAudit.passed, true);
   assert.match(hub.getSessionLogs(docId).find((entry) => entry.tool === 'export_for_client')?.summary ?? '', new RegExp(
     `skan pakietu: ${polishCount(out.leakAudit.scannedFiles, 'plik', 'pliki', 'plików')}, liczba wykrytych par plik–niedozwolony ciąg: 0`
@@ -204,7 +206,7 @@ test('F6 keeps encoded XML and binary Asystent that were already in the opened o
   zip.file('word/media/example.bin', Buffer.concat([Buffer.from([0xff, 0x00]), Buffer.from('Asystent')]));
   fs.writeFileSync(path.join(dir, file), await (await withPackageSkeleton(zip)).generateAsync({ type: 'nodebuffer' }));
   const { docId } = await hub.openDocument(file);
-  const out = await hub.exportForClient(docId, 'redline');
+  const out = await hub.exportForClient(docId, 'redline', undefined, await confirmationFor(hub, docId));
   assert.equal(out.leakAudit.passed, true);
   const exported = await JSZip.loadAsync(fs.readFileSync(out.outputPath));
   assert.match(await exported.file('word/unknown.xml')!.async('string'), /&#65;systent/);

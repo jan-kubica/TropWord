@@ -62,14 +62,17 @@ export function validateExportOptions(options: unknown): ExportOptions {
 }
 
 /** DEC-04: the sentence of the refusal; its numbers are what the hub counted in the document. */
-export function flaggedAcceptanceMessage(changes: ReadonlyArray<{ verifications?: CitationVerification[]; detectedCitations?: string[] }>): string {
+export function flaggedAcceptanceMessage(changes: ReadonlyArray<{ verifications?: CitationVerification[]; detectedCitations?: string[] }>, mode: 'clean' | 'redline' = 'clean'): string {
   const places = changes.reduce((sum, change) => {
     const count = change.verifications?.length
       ? change.verifications.filter(isVerificationOpen).length
       : buildInitialVerifications(change.detectedCitations ?? []).length;
     return sum + (count > 0 ? count : 1);
   }, 0);
-  return `Eksport czysty (.final.docx) przyjąłby zmiany oznaczone jako „do sprawdzenia” (liczba zmian: ${changes.length}, liczba miejsc do sprawdzenia: ${places}). Potwierdź ich sprawdzenie w oknie eksportu albo rozstrzygnij je pojedynczo przed eksportem.`;
+  const effect = mode === 'redline'
+    ? 'Eksport ze zmianami (.klient.docx) wysłałby drugiej stronie zmiany oznaczone jako „do sprawdzenia”'
+    : 'Eksport czysty (.final.docx) przyjąłby zmiany oznaczone jako „do sprawdzenia”';
+  return `${effect} (liczba zmian: ${changes.length}, liczba miejsc do sprawdzenia: ${places}). Potwierdź ich sprawdzenie w oknie eksportu albo rozstrzygnij je pojedynczo przed eksportem.`;
 }
 
 export const threadFingerprintsMissingMessage = 'Wybór wątków komentarzy nie zawiera odcisków ich treści (pole includeAssistantCommentFingerprints). Otwórz okno eksportu i wybierz wątki jeszcze raz.';

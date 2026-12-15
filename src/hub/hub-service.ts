@@ -2628,6 +2628,7 @@ export class LexDocxHubService {
         cached &&
         !cached.hasHiddenText &&
         cached.prepared.flaggedChanges.length === 0 &&
+        (cached.prepared.openFlagCount ?? 0) === 0 &&
         cached.sourceBytes === session.lastGoodBytes &&
         cached.originalBytes === this.originalBytes.get(docId) &&
         cached.targetAuthor === targetAuthor &&
@@ -2709,24 +2710,7 @@ export class LexDocxHubService {
       const flagged = [...new Map(snapshot.trackedChanges
         .filter((change) => flaggedIds.has(change.changeId))
         .map((change) => [change.changeId, change])).values()];
-      if (flagged.length > 0 && !trial) {
-        if (options.confirmFlaggedAcceptance !== true) throw new Error(flaggedAcceptanceMessage(flagged));
-        // R4b: the confirmation is for exactly the changes and the revision the lawyer saw, not for "any flags".
-        const confirmedIds = options.confirmedChangeIds;
-        const confirmedRevision = options.confirmedDocRevision;
-        if (confirmedIds === undefined || confirmedRevision === undefined) throw new Error(confirmationWithoutIdsMessage);
-        const confirmed = new Set(confirmedIds);
-        const unconfirmed = [...flaggedIds].filter((id) => !confirmed.has(id)).length;
-        const currentRevision = session.projection.docRevision;
-        if (unconfirmed > 0 || confirmed.size !== flaggedIds.size || confirmedRevision !== currentRevision) {
-          throw new Error(flaggedConfirmationStaleMessage(confirmed.size, flaggedIds.size, unconfirmed, confirmedRevision, currentRevision));
-        }
-        // R4c: the same ids in the same revision can still stand for another content (a file edited outside the editor).
-        const confirmedFingerprints = options.confirmedFingerprints;
-        if (confirmedFingerprints === undefined) throw new Error(confirmationWithoutFingerprintsMessage);
-        const changedContent = flagged.filter((change) => confirmedFingerprints[change.changeId] !== changeFingerprint(change)).length;
-        if (changedContent > 0) throw new Error(flaggedContentChangedMessage(changedContent));
-      }
+      if (flagged.length > 0 && !trial) this.assertFlagsConfirmed(session, flagged, flaggedIds, options, 'clean');
       flaggedChanges.push(...flagged.map((change) => ({ changeId: change.changeId, author: change.author })));
       // R4g D8: the other changes of the assistant and of the lawyer that the clean export accepts.
       ordinaryChanges.push(...[...new Map(snapshot.trackedChanges
@@ -2764,7 +2748,18 @@ export class LexDocxHubService {
     let assistantCommentsIncluded: number | undefined;
     let otherCommentsExcluded: number | undefined;
     let guardBaseline: Uint8Array | undefined;
+    let openFlagCount = 0;
     if (mode === 'redline') {
+      // Break-it 1.1: the redline carries the unverified citations to the other side, so it asks for the same confirmation as the
+      // clean export (the instruction: both buttons). A trial export (the lists of blockers) does not apply it.
+      const snapshot = precomputed?.snapshot ?? await this.snapshotOf(session, 'none');
+      const own = this.ownAuthors(docId);
+      const flaggedIds = new Set(flaggedChangeIds(snapshot.trackedChanges, own));
+      const flagged = [...new Map(snapshot.trackedChanges
+        .filter((change) => flaggedIds.has(change.changeId))
+        .map((change) => [change.changeId, change])).values()];
+      openFlagCount = flagged.length;
+      if (flagged.length > 0 && !trial) this.assertFlagsConfirmed(session, flagged, flaggedIds, options, 'redline');
       // KOM-05 / A24: the assistant's comments are internal unless the lawyer chose to send them (all, or chosen threads, R4g D6).
       // R4g B5: the comments of the lawyer marked internal never go.
       const { byWid, found } = await this.reconcileIdentities(docId, serialized);
@@ -2838,7 +2833,36 @@ export class LexDocxHubService {
     }
     // R4h B4: what the journal says about the hidden text is read from the file that goes out, not from the decision.
     if (hiddenDecision) hiddenDecision.remaining = hiddenTextPlaces(await findHiddenText(buffer));
-    return { targetAuthor, ...exported, assistantCommentsExcluded, assistantCommentsIncluded, otherCommentsExcluded, hiddenText: hiddenDecision, flaggedChanges, ordinaryChanges };
+    return { targetAuthor, ...exported, assistantCommentsExcluded, assistantCommentsIncluded, otherCommentsExcluded, hiddenText: hiddenDecision, flaggedChanges, ordinaryChanges, openFlagCount };
+  }
+
+  /**
+   * DEC-04 / R4b / R4c: the export of a document with changes flagged "do sprawdzenia" needs the lawyer's confirmation for exactly those
+   * changes, their content and the revision of the document they saw. The clean export accepts them; the redline hands them to the other side.
+   */
+  private assertFlagsConfirmed(
+    session: EngineSession,
+    flagged: ReadonlyArray<TrackedChangeSummary>,
+    flaggedIds: ReadonlySet<string>,
+    options: ExportOptions,
+    mode: ExportMode,
+  ): void {
+    if (options.confirmFlaggedAcceptance !== true) throw new Error(flaggedAcceptanceMessage(flagged, mode));
+    // R4b: the confirmation is for exactly the changes and the revision the lawyer saw, not for "any flags".
+    const confirmedIds = options.confirmedChangeIds;
+    const confirmedRevision = options.confirmedDocRevision;
+    if (confirmedIds === undefined || confirmedRevision === undefined) throw new Error(confirmationWithoutIdsMessage);
+    const confirmed = new Set(confirmedIds);
+    const unconfirmed = [...flaggedIds].filter((id) => !confirmed.has(id)).length;
+    const currentRevision = session.projection.docRevision;
+    if (unconfirmed > 0 || confirmed.size !== flaggedIds.size || confirmedRevision !== currentRevision) {
+      throw new Error(flaggedConfirmationStaleMessage(confirmed.size, flaggedIds.size, unconfirmed, confirmedRevision, currentRevision));
+    }
+    // R4c: the same ids in the same revision can still stand for another content (a file edited outside the editor).
+    const confirmedFingerprints = options.confirmedFingerprints;
+    if (confirmedFingerprints === undefined) throw new Error(confirmationWithoutFingerprintsMessage);
+    const changedContent = flagged.filter((change) => confirmedFingerprints[change.changeId] !== changeFingerprint(change)).length;
+    if (changedContent > 0) throw new Error(flaggedContentChangedMessage(changedContent));
   }
 
   /** R4h C: the story anchors of the last good bytes; a package that cannot be read has none (the export itself refuses it). */
