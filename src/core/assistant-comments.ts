@@ -7,6 +7,7 @@ import { dropPeopleOf } from './assistant-people';
 import { countParagraphParaIds, isUsableParaIdValue } from './comment-para-ids';
 import { xmlPartNames } from './xml-parts';
 import { declaredAsUtf8, decodeXmlBytes } from './xml-text';
+import { readZipPackage, type ReadOnlyZip } from './zip-cache';
 import {
   flattenScoped,
   isWordElement,
@@ -63,9 +64,8 @@ function readComments(part: string, xml: string): CommentInfo[] {
   }));
 }
 
-async function readText(zip: JSZip, name: string): Promise<string | undefined> {
-  const entry = zip.file(name);
-  return entry ? decodeXmlBytes(await entry.async('uint8array'), false) : undefined;
+async function readText(pkg: ReadOnlyZip, name: string): Promise<string | undefined> {
+  return pkg.xmlText(name);
 }
 
 /** paraId of a comment -> paraId of the comment it answers, from commentsExtended (every such part of the package). */
@@ -89,21 +89,23 @@ function assistantComments(comments: CommentInfo[], assistant: string): CommentI
   return comments.filter((comment) => comment.authors.length > 0 && comment.authors.every((author) => author === comment.authors[0]) && normaliseAuthorName(comment.authors[0]) === wanted);
 }
 
-async function readAll(zip: JSZip, names: readonly string[]): Promise<Array<[string, string]>> {
+async function readAll(pkg: ReadOnlyZip, names: readonly string[]): Promise<Array<[string, string]>> {
   const out: Array<[string, string]> = [];
   for (const name of names) {
-    const xml = await readText(zip, name);
+    const xml = await readText(pkg, name);
     if (xml !== undefined) out.push([name, xml]);
   }
   return out;
 }
 
 /** Comments of the assistant in XML parts that no relationship or content type marks as comments (the export refuses them). */
-async function countOrphanAssistantComments(zip: JSZip, commentParts: readonly string[], assistant: string): Promise<number> {
+async function countOrphanAssistantComments(pkg: ReadOnlyZip, commentParts: readonly string[], assistant: string): Promise<number> {
   let count = 0;
-  for (const name of await xmlPartNames(zip)) {
-    if (commentParts.includes(name) || !/comment/i.test(await readText(zip, name) ?? '')) continue;
-    count += assistantComments(readComments(name, await readText(zip, name) ?? ''), assistant).length;
+  for (const name of await xmlPartNames(pkg)) {
+    if (commentParts.includes(name)) continue;
+    const xml = await readText(pkg, name);
+    if (!xml || !/comment/i.test(xml)) continue;
+    count += assistantComments(readComments(name, xml), assistant).length;
   }
   return count;
 }
@@ -113,12 +115,12 @@ async function countOrphanAssistantComments(zip: JSZip, commentParts: readonly s
  * A durable id that cannot be linked to a comment is not in the set (its timestamp is left as it is).
  */
 export async function assistantDurableIds(bytes: Uint8Array | ArrayBuffer | Buffer, assistant = 'Asystent'): Promise<Set<string>> {
-  const zip = await JSZip.loadAsync(bytes);
-  const parts = await findCommentParts(zip);
-  const comments = (await readAll(zip, parts.comments)).flatMap(([name, xml]) => readComments(name, xml));
+  const pkg = await readZipPackage(bytes);
+  const parts = await findCommentParts(pkg);
+  const comments = (await readAll(pkg, parts.comments)).flatMap(([name, xml]) => readComments(name, xml));
   const paraIds = new Set(assistantComments(comments, assistant).flatMap((comment) => comment.paraIds));
   const durable = new Set<string>();
-  for (const [, xml] of await readAll(zip, parts.ids)) {
+  for (const [, xml] of await readAll(pkg, parts.ids)) {
     for (const element of flattenScoped(scopeXml(xml))) {
       if (element.local !== 'commentId' || element.ns !== wordCommentIdsNamespace) continue;
       const paraId = scopedAttribute(element, [wordCommentIdsNamespace], 'paraId');
@@ -133,13 +135,13 @@ export async function countAssistantComments(
   bytes: Uint8Array | ArrayBuffer | Buffer,
   assistant = 'Asystent',
 ): Promise<AssistantCommentCounts> {
-  const zip = await JSZip.loadAsync(bytes);
-  const parts = await findCommentParts(zip);
-  const comments = (await readAll(zip, parts.comments)).flatMap(([name, xml]) => readComments(name, xml));
-  if (comments.length === 0) return { total: await countOrphanAssistantComments(zip, parts.comments, assistant), withForeignReplies: 0 };
+  const pkg = await readZipPackage(bytes);
+  const parts = await findCommentParts(pkg);
+  const comments = (await readAll(pkg, parts.comments)).flatMap(([name, xml]) => readComments(name, xml));
+  if (comments.length === 0) return { total: await countOrphanAssistantComments(pkg, parts.comments, assistant), withForeignReplies: 0 };
   const own = assistantComments(comments, assistant);
-  const parents = readParents((await readAll(zip, parts.extended)).map(([, xml]) => xml));
-  return { total: own.length + await countOrphanAssistantComments(zip, parts.comments, assistant), withForeignReplies: foreignReplyTargets(comments, own, parents).size };
+  const parents = readParents((await readAll(pkg, parts.extended)).map(([, xml]) => xml));
+  return { total: own.length + await countOrphanAssistantComments(pkg, parts.comments, assistant), withForeignReplies: foreignReplyTargets(comments, own, parents).size };
 }
 
 function foreignReplyTargets(comments: CommentInfo[], own: CommentInfo[], parents: Map<string, string>): Set<string> {
@@ -251,19 +253,19 @@ function threadStructure(comments: CommentInfo[], own: CommentInfo[], parents: M
 
 const threadId = (comment: CommentInfo): string => `c_${comment.id}`;
 
-async function readStructure(zip: JSZip, assistant: string) {
-  const parts = await findCommentParts(zip);
-  const commentTexts = await readAll(zip, parts.comments);
+async function readStructure(pkg: ReadOnlyZip, assistant: string) {
+  const parts = await findCommentParts(pkg);
+  const commentTexts = await readAll(pkg, parts.comments);
   const comments = commentTexts.flatMap(([name, xml]) => readComments(name, xml));
   const own = assistantComments(comments, assistant);
-  const extendedTexts = await readAll(zip, parts.extended);
+  const extendedTexts = await readAll(pkg, parts.extended);
   const structure = threadStructure(comments, own, readParents(extendedTexts.map(([, xml]) => xml)));
   return { parts, commentTexts, comments, own, extendedTexts, structure };
 }
 
 /** The threads that start with a comment of the assistant, with their numbers (the export screen and the deletion show them). */
 export async function listAssistantThreads(bytes: Uint8Array | ArrayBuffer | Buffer, assistant = 'Asystent'): Promise<AssistantThreadInfo[]> {
-  const { own, structure } = await readStructure(await JSZip.loadAsync(bytes), assistant);
+  const { own, structure } = await readStructure(await readZipPackage(bytes), assistant);
   const roots = [...new Set(own.map((comment) => structure.rootOf(comment)))];
   return roots.map((root) => {
     const members = [root, ...structure.descendants(root)];
@@ -289,12 +291,12 @@ export interface CommentRecord {
 }
 
 export async function listCommentRecords(bytes: Uint8Array | ArrayBuffer | Buffer): Promise<CommentRecord[]> {
-  const zip = await JSZip.loadAsync(bytes);
-  const parts = await findCommentParts(zip);
-  const comments = (await readAll(zip, parts.comments)).flatMap(([name, xml]) => readComments(name, xml));
+  const pkg = await readZipPackage(bytes);
+  const parts = await findCommentParts(pkg);
+  const comments = (await readAll(pkg, parts.comments)).flatMap(([name, xml]) => readComments(name, xml));
   const durable = new Map((await listCommentIdentities(bytes)).map((identity) => [identity.id, identity.durableId]));
   // R4j: unique in the whole package, counted by the namespace of the element (a paragraph written as <foo:p> counts).
-  const seen = await countParagraphParaIds(zip);
+  const seen = await countParagraphParaIds(pkg);
   return comments.map((comment) => ({
     id: threadId(comment),
     author: comment.authors[0] ?? '',
@@ -306,11 +308,11 @@ export async function listCommentRecords(bytes: Uint8Array | ArrayBuffer | Buffe
 
 /** Every comment of the package with the id the window shows and, when the package has one, its durable id (R4g B5). */
 export async function listCommentIdentities(bytes: Uint8Array | ArrayBuffer | Buffer): Promise<Array<{ id: string; author: string; durableId?: string }>> {
-  const zip = await JSZip.loadAsync(bytes);
-  const parts = await findCommentParts(zip);
-  const comments = (await readAll(zip, parts.comments)).flatMap(([name, xml]) => readComments(name, xml));
+  const pkg = await readZipPackage(bytes);
+  const parts = await findCommentParts(pkg);
+  const comments = (await readAll(pkg, parts.comments)).flatMap(([name, xml]) => readComments(name, xml));
   const durableByPara = new Map<string, string>();
-  for (const [, xml] of await readAll(zip, parts.ids)) {
+  for (const [, xml] of await readAll(pkg, parts.ids)) {
     for (const element of flattenScoped(scopeXml(xml))) {
       if (element.local !== 'commentId' || element.ns !== wordCommentIdsNamespace) continue;
       const paraId = scopedAttribute(element, [wordCommentIdsNamespace], 'paraId');
@@ -336,9 +338,9 @@ export async function excludeAssistantComments(
   assistant = 'Asystent',
   options: ExcludeOptions = {},
 ): Promise<ExcludedComments> {
-  const zip = await JSZip.loadAsync(bytes);
+  const pkg = await readZipPackage(bytes);
   const original = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayBuffer);
-  const { parts, commentTexts, comments, own, extendedTexts, structure } = await readStructure(zip, assistant);
+  const { parts, commentTexts, comments, own, extendedTexts, structure } = await readStructure(pkg, assistant);
 
   const leaving = new Set<CommentInfo>();
   const take = (root: CommentInfo) => { leaving.add(root); structure.descendants(root).forEach((member) => leaving.add(member)); };
@@ -363,12 +365,13 @@ export async function excludeAssistantComments(
     return { buffer: original, removed: 0, removedAssistant: 0 };
   }
 
+  const zip = await JSZip.loadAsync(bytes);
   const ids = new Set(members.map((comment) => comment.id));
   const paraIds = new Set(members.flatMap((comment) => comment.paraIds));
   const write = (name: string, xml: string) => zip.file(name, declaredAsUtf8(xml));
   const whole = (element: ScopedElement): XmlEdit => ({ span: { start: element.span.start, end: element.span.end }, replacement: '' });
   const durableIds = new Set<string>();
-  for (const [, xml] of await readAll(zip, parts.ids)) {
+  for (const [, xml] of await readAll(pkg, parts.ids)) {
     for (const element of flattenScoped(scopeXml(xml))) {
       if (element.local !== 'commentId' || element.ns !== wordCommentIdsNamespace) continue;
       const paraId = scopedAttribute(element, [wordCommentIdsNamespace], 'paraId');
@@ -392,7 +395,7 @@ export async function excludeAssistantComments(
       [parts.ids, 'commentId', wordCommentIdsNamespace, 'paraId', paraIds],
       [parts.extensible, 'commentExtensible', wordCommentExtensibleNamespace, 'durableId', durableIds],
     ] as const) {
-      for (const [name, xml] of await readAll(zip, names)) {
+      for (const [name, xml] of await readAll(pkg, names)) {
         const edits = flattenScoped(scopeXml(xml))
           .filter((element) => element.local === entry && element.ns === namespace && wanted.has(scopedAttribute(element, [namespace], attribute) ?? ''))
           .map(whole);
@@ -402,9 +405,9 @@ export async function excludeAssistantComments(
   }
 
   // Range markers and references in every part that can hold them (body, headers, footers, notes).
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir || !wordXmlPart.test(entry.name) || commentPart.test(entry.name) || commentRelated.includes(entry.name)) continue;
-    const xml = await readText(zip, entry.name);
+  for (const name of pkg.paths()) {
+    if (!wordXmlPart.test(name) || commentPart.test(name) || commentRelated.includes(name)) continue;
+    const xml = await readText(pkg, name);
     if (!xml || !/comment(?:Range|Reference)/.test(xml)) continue;
     const edits: XmlEdit[] = [];
     const visit = (element: ScopedElement) => {
@@ -426,7 +429,7 @@ export async function excludeAssistantComments(
       element.children.forEach(visit);
     };
     scopeXml(xml).forEach(visit);
-    if (edits.length) write(entry.name, applyXmlEdits(xml, edits));
+    if (edits.length) write(name, applyXmlEdits(xml, edits));
   }
 
   let buffer = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
@@ -452,17 +455,17 @@ async function assertNoTraceOf(
   durableIds: ReadonlySet<string>,
   assistant: string,
 ): Promise<void> {
-  const zip = await JSZip.loadAsync(bytes);
-  const known = await findCommentParts(zip);
+  const pkg = await readZipPackage(bytes);
+  const known = await findCommentParts(pkg);
   const commentParts = new Set(known.comments);
   const wanted = normaliseAuthorName(assistant);
   const traces = new Map<string, number>();
-  for (const name of await xmlPartNames(zip)) {
-    const entry = { name };
-    const xml = decodeXmlBytes(await zip.file(name)!.async('uint8array'), false);
+  for (const name of await xmlPartNames(pkg)) {
+    const xml = await pkg.xmlText(name);
+    if (xml === undefined) continue;
     for (const element of flattenScoped(scopeXml(xml))) {
       const wordMarkup = ['comment', 'commentRangeStart', 'commentRangeEnd', 'commentReference'].some((local) => isWordElement(element, local));
-      const orphanOfAssistant = isWordElement(element, 'comment') && !commentParts.has(entry.name) &&
+      const orphanOfAssistant = isWordElement(element, 'comment') && !commentParts.has(name) &&
         scopedAttributeValues(element, authorNamespaces, 'author').some((author) => normaliseAuthorName(author) === wanted);
       const left =
         orphanOfAssistant ||
@@ -470,7 +473,7 @@ async function assertNoTraceOf(
         (element.local === 'commentEx' && element.ns === word15Namespace && paraIds.has(scopedAttribute(element, [word15Namespace], 'paraId') ?? '')) ||
         (element.local === 'commentId' && element.ns === wordCommentIdsNamespace && paraIds.has(scopedAttribute(element, [wordCommentIdsNamespace], 'paraId') ?? '')) ||
         (element.local === 'commentExtensible' && element.ns === wordCommentExtensibleNamespace && durableIds.has(scopedAttribute(element, [wordCommentExtensibleNamespace], 'durableId') ?? ''));
-      if (left) traces.set(entry.name, (traces.get(entry.name) ?? 0) + 1);
+      if (left) traces.set(name, (traces.get(name) ?? 0) + 1);
     }
   }
   if (traces.size > 0) throw new Error(leftoverTraceMessage([...traces.values()].reduce((sum, count) => sum + count, 0), [...traces.keys()].sort()));

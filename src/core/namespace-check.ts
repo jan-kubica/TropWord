@@ -1,7 +1,6 @@
-import JSZip from 'jszip';
 import { SaxesParser } from 'saxes';
-import { decodeXmlBytes } from './xml-text';
 import { xmlPartNames } from './xml-parts';
+import { readZipPackage } from './zip-cache';
 
 /**
  * R4c: LexDocx reads identities (authors, creators, user IDs) and comment markup by the prefixes that Word, LibreOffice
@@ -137,10 +136,11 @@ export function namespaceBindingMessage(problems: readonly NamespaceBindingProbl
  * `open_document` show it when the document is opened, so the lawyer learns it before the export (the refusal itself stays).
  */
 export async function namespaceBindingWarning(bytes: Uint8Array | ArrayBuffer | Buffer): Promise<string | undefined> {
-  const zip = await JSZip.loadAsync(bytes);
+  const pkg = await readZipPackage(bytes);
   const problems: NamespaceBindingProblem[] = [];
-  for (const name of await xmlPartNames(zip)) {
-    problems.push(...namespaceBindingProblems(name, decodeXmlBytes(await zip.file(name)!.async('uint8array'), false)));
+  for (const name of await xmlPartNames(pkg)) {
+    const xml = await pkg.xmlText(name);
+    if (xml !== undefined) problems.push(...namespaceBindingProblems(name, xml));
   }
   return problems.length > 0 ? namespaceBindingMessage(problems) : undefined;
 }

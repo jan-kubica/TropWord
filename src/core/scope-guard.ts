@@ -1,11 +1,11 @@
 import { w14ParaIdOf, w14Prefixes, withoutW14Ids } from './para-ids';
-import JSZip from 'jszip';
 import { SaxesParser } from 'saxes';
 import { canonicalizeBlocks, canonicalizeElement, canonicalizeXml, parseXml, type XmlElement } from './canon-xml';
 import { decodeXmlBytes } from './xml-text';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
 import { equalBytes } from './bytes';
 import { isDisposableBlockSdt } from './block-sdt-mark';
+import { readZipPackage } from './zip-cache';
 
 /**
  * Scope guard (R2): after an operation the package may differ from the last good bytes only where the operation
@@ -100,9 +100,12 @@ function textsOf(bytes: Uint8Array): string[] {
 }
 
 async function readParts(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
-  const zip = await JSZip.loadAsync(bytes);
+  const pkg = await readZipPackage(bytes);
   const parts = new Map<string, Uint8Array>();
-  for (const entry of Object.values(zip.files)) if (!entry.dir) parts.set(entry.name, await entry.async('uint8array'));
+  for (const name of pkg.paths()) {
+    const raw = await pkg.bytes(name);
+    if (raw) parts.set(name, raw);
+  }
   return parts;
 }
 

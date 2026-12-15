@@ -22,6 +22,7 @@ import {
 } from './revision-authors';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
 import { rejectBlockSdtInsertedMarkXml } from './block-sdt-mark';
+import { readZipPackage } from './zip-cache';
 import type {
   ApplyResult,
   CommentThread,
@@ -1513,48 +1514,48 @@ export async function parseDocxBuffer(
   meta: Partial<DocumentModel> = {},
   blockAnchors?: readonly string[],
 ): Promise<DocumentModel> {
-  const zip = await JSZip.loadAsync(buffer);
-  const documentXml = await zip.file('word/document.xml')?.async('string');
+  const pkg = await readZipPackage(buffer);
+  const documentXml = await pkg.text('word/document.xml');
   if (!documentXml) {
     throw new Error('Nieprawidłowy plik .docx: brak części word/document.xml');
   }
 
-  const commentsXml = (await zip.file('word/comments.xml')?.async('string')) ?? null;
+  const commentsXml = (await pkg.text('word/comments.xml')) ?? null;
   const storyParts = new Map<string, StoryPart>([[bodyPartName, { xml: documentXml, dirty: false }]]);
   const passive: Array<{ file: string; xml: string }> = [];
   const packageParts: Array<{ file: string; xml: string }> = [];
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir) continue;
-    if (!wordXmlPart.test(entry.name)) {
-      if (!/\.(?:xml|rels)$/i.test(entry.name)) continue;
-      const xml = decodeXmlBytes(await entry.async('uint8array'), false);
-      packageParts.push({ file: entry.name, xml });
+  for (const name of pkg.paths()) {
+    if (!wordXmlPart.test(name)) {
+      if (!/\.(?:xml|rels)$/i.test(name)) continue;
+      const xml = await pkg.xmlText(name);
+      if (xml !== undefined) packageParts.push({ file: name, xml });
       continue;
     }
-    const xml = decodeXmlBytes(await entry.async('uint8array'), false);
-    if (storyPartName.test(entry.name) || /^word\/numbering\.xml$/i.test(entry.name)) {
-      storyParts.set(entry.name, { xml, dirty: false });
-    } else if (entry.name !== bodyPartName) {
-      passive.push({ file: entry.name, xml });
+    const xml = await pkg.xmlText(name);
+    if (xml === undefined) continue;
+    if (storyPartName.test(name) || /^word\/numbering\.xml$/i.test(name)) {
+      storyParts.set(name, { xml, dirty: false });
+    } else if (name !== bodyPartName) {
+      passive.push({ file: name, xml });
     }
   }
   const headerXml = storyParts.get('word/header1.xml')?.xml ?? '';
   const footerXml = storyParts.get('word/footer1.xml')?.xml ?? '';
-  const coreXml = (await zip.file('docProps/core.xml')?.async('string')) ?? '';
+  const coreXml = (await pkg.text('docProps/core.xml')) ?? '';
 
   const spans = indexDocumentBodySpans(documentXml, blockAnchors);
   storyParts.get(bodyPartName)!.bodyAnchors = spans.map(({ anchorId }) => anchorId);
   const blocks: DocumentBlock[] = [];
   const commentAnchorMap = new Map<string, string>();
 
-  const numberingXml = await zip.file('word/numbering.xml')?.async('string');
+  const numberingXml = await pkg.text('word/numbering.xml');
   const numberingData = numberingXml
     ? indexNumberingLevels(numberingXml)
     : { levels: new Map<string, NumberingLevel>(), levelStyleLinks: new Map<string, { numId: string; ilvl: number }>() };
   const numbering = numberingData.levels;
-  const stylesXml = await zip.file('word/styles.xml')?.async('string');
+  const stylesXml = await pkg.text('word/styles.xml');
   const styleNumbering = indexStyleNumbering(stylesXml, numberingData.levelStyleLinks);
-  const documentRelsXml = await zip.file('word/_rels/document.xml.rels')?.async('string');
+  const documentRelsXml = await pkg.text('word/_rels/document.xml.rels');
   const relsTargets = parseDocumentRelsTargets(documentRelsXml);
   const documentBookmarks = collectDocumentBookmarks(documentXml);
   const fieldState = { depth: 0 };

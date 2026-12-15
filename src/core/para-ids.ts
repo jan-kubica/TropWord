@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
-import { declaredAsUtf8, decodeXmlBytes } from './xml-text';
+import { declaredAsUtf8 } from './xml-text';
+import { readZipPackage } from './zip-cache';
 
 /**
  * R2d: every paragraph of word/document.xml gets a unique `w14:paraId` once, when the folio engine opens the
@@ -98,14 +99,14 @@ export function assignParaIds(xml: string, reserved: ReadonlySet<string> = new S
 
 /** The package with paraIds assigned in word/document.xml; the same bytes when every paragraph already has one. */
 export async function withParaIds(bytes: Uint8Array): Promise<Uint8Array> {
-  const zip = await JSZip.loadAsync(bytes);
-  const entry = zip.file('word/document.xml');
-  if (!entry) return bytes;
-  const xml = decodeXmlBytes(await entry.async('uint8array'), false);
+  const pkg = await readZipPackage(bytes);
+  const xml = await pkg.xmlText('word/document.xml');
+  if (xml === undefined) return bytes;
   const reserved = new Set<string>();
-  for (const other of Object.values(zip.files)) {
-    if (other.dir || other.name === 'word/document.xml' || !/\.xml$/i.test(other.name)) continue;
-    const text = decodeXmlBytes(await other.async('uint8array'), false);
+  for (const name of pkg.paths()) {
+    if (name === 'word/document.xml' || !/\.xml$/i.test(name)) continue;
+    const text = await pkg.xmlText(name);
+    if (text === undefined) continue;
     const bound = prefixesFor(text, [W14, W15]);
     for (const match of text.matchAll(/\s([\w.-]+):paraId\s*=\s*["']([0-9A-Fa-f]+)["']/g)) {
       if (bound.has(match[1])) reserved.add(match[2].toUpperCase());
@@ -115,6 +116,9 @@ export async function withParaIds(bytes: Uint8Array): Promise<Uint8Array> {
   if (next === xml) return bytes;
   // R3g: the entry keeps its own date and no folder entry is added (JSZip dates both with the current time), so the
   // result depends on the input only: the hub serves the same revision with the same bytes at any time.
+  const zip = await JSZip.loadAsync(bytes);
+  const entry = zip.file('word/document.xml');
+  if (!entry) return bytes;
   zip.file('word/document.xml', declaredAsUtf8(next), { date: entry.date, createFolders: false });
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

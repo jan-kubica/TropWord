@@ -4,6 +4,7 @@ import { SaxesParser } from 'saxes';
 import { paragraphContainerViolations } from '../core/ooxml-structure';
 import { equalBytes } from '../core/bytes';
 import { decodeXmlBytes } from '../core/xml-text';
+import { readZipPackage } from '../core/zip-cache';
 
 const MAX_ZIP_ENTRIES = 2000;
 const MAX_XML_ENTRY_UNCOMPRESSED_BYTES = 25 * 1024 * 1024; // 25 MB per XML/rels part
@@ -104,13 +105,14 @@ export async function assertWellFormedDocxXml(buffer: Uint8Array, baseline?: Uin
   if (baseline !== undefined && equalBytes(buffer, baseline) && wellFormedPackages.has(pkgHash)) {
     return;
   }
-  const zip = await JSZip.loadAsync(buffer);
-  const base = baseline ? await JSZip.loadAsync(baseline).catch(() => undefined) : undefined;
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir || !/\.(xml|rels)$/i.test(entry.name)) continue;
+  const pkg = await readZipPackage(buffer);
+  const base = baseline ? await readZipPackage(baseline).catch(() => undefined) : undefined;
+  for (const name of pkg.paths()) {
+    if (!/\.(xml|rels)$/i.test(name)) continue;
+    let raw: Uint8Array;
     let xml: string;
     try {
-      const raw = await entry.async('uint8array');
+      raw = (await pkg.bytes(name))!;
       xml = decodeXmlBytes(raw);
       const key = crypto.createHash('sha256').update(raw).digest('base64');
       if (!wellFormedParts.has(key)) {
@@ -118,10 +120,11 @@ export async function assertWellFormedDocxXml(buffer: Uint8Array, baseline?: Uin
         rememberWellFormed(key);
       }
     } catch (error) {
-      throw new Error(`Część ${entry.name} zawiera niepoprawny składniowo XML.`, { cause: error });
+      throw new Error(`Część ${name} zawiera niepoprawny składniowo XML.`, { cause: error });
     }
-    const previous = base?.file(entry.name);
-    const previousXml = previous ? decodeXmlBytes(await previous.async('uint8array')) : undefined;
+    const previousBytes = base ? await base.bytes(name) : undefined;
+    if (previousBytes !== undefined && equalBytes(raw, previousBytes)) continue;
+    const previousXml = previousBytes ? decodeXmlBytes(previousBytes) : undefined;
     if (previousXml !== undefined && previousXml === xml) continue;
     const violations = paragraphContainerViolations(xml);
     const alreadyPresent = new Map<string, number>();
@@ -136,7 +139,7 @@ export async function assertWellFormedDocxXml(buffer: Uint8Array, baseline?: Uin
       }
       return true;
     });
-    if (introduced.length) throw new Error(`Część ${entry.name}: ${introduced[0]}`);
+    if (introduced.length) throw new Error(`Część ${name}: ${introduced[0]}`);
   }
   rememberWellFormedPackage(pkgHash);
 }

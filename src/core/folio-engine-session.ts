@@ -33,6 +33,7 @@ import { renumberRevisions, revisionTagIds, stableRevisionIds, type RevisionSign
 import { decisionMismatch, proposalMismatch, revisionOffsets, rewriteMismatch } from './revision-views';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
 import { declaredAsUtf8, decodeXmlBytes, escapeXml, unescapeXml, xmlAttribute } from './xml-text';
+import { readZipPackage } from './zip-cache';
 import JSZip from 'jszip';
 import {
   findAllOccurrences,
@@ -559,10 +560,7 @@ export function inheritRunFormatting(beforeXml: string, afterXml: string, neighb
 export function documentXml(bytes: Uint8Array): Promise<string> {
   let cached = documentXmlCache.get(bytes);
   if (!cached) {
-    cached = (async () => {
-      const entry = (await JSZip.loadAsync(bytes)).file('word/document.xml');
-      return entry ? decodeXmlBytes(await entry.async('uint8array'), false) : '';
-    })();
+    cached = (async () => (await (await readZipPackage(bytes)).xmlText('word/document.xml')) ?? '')();
     documentXmlCache.set(bytes, cached);
     cached.catch(() => documentXmlCache.delete(bytes));
   }

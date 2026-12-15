@@ -10,6 +10,7 @@ import { assertCanonicalNamespaces } from './namespace-check';
 import { assistantDurableIds } from './assistant-comments';
 import { assertNoCommentRemnants, assertNoNewDanglingRelationships, findCommentParts, isCommentRelationshipType, resolveTarget } from './comment-parts';
 import { xmlPartNames } from './xml-parts';
+import { readZipPackage, type ReadOnlyZip } from './zip-cache';
 import {
   deriveInitials,
   isAuthorlessProtectedElement,
@@ -209,9 +210,9 @@ interface PreparedPartLeakData {
   latin1Lower?: string;
 }
 
-async function preparePartLeakData(entry: JSZip.JSZipObject): Promise<PreparedPartLeakData> {
-  const bytes = await entry.async('uint8array');
-  if (/\.(xml|rels)$/i.test(entry.name)) {
+async function preparePartLeakData(pkg: ReadOnlyZip, name: string): Promise<PreparedPartLeakData> {
+  const bytes = (await pkg.bytes(name))!;
+  if (/\.(xml|rels)$/i.test(name)) {
     return { isXml: true, xml: prepareXmlLeakSource(decodeXmlBytes(bytes, false)) };
   }
   const latin1: string[] = [];
@@ -241,16 +242,17 @@ const baselineCounts = new WeakMap<object, Map<string, Record<LeakPositionClass,
 
 async function baselineLeakCounts(
   original: Uint8Array | ArrayBuffer | Buffer | undefined,
-  entry: JSZip.JSZipObject,
+  baselinePkg: ReadOnlyZip,
+  name: string,
   token: string,
   assistant: string,
   preparedBaseline: { data?: PreparedPartLeakData },
 ): Promise<Record<LeakPositionClass, number>> {
-  const key = `${entry.name}\u0000${token}\u0000${assistant}`;
+  const key = `${name}\u0000${token}\u0000${assistant}`;
   const kept = original && typeof original === 'object' ? baselineCounts.get(original) : undefined;
   const found = kept?.get(key);
   if (found) return found;
-  const data = preparedBaseline.data ??= await preparePartLeakData(entry);
+  const data = preparedBaseline.data ??= await preparePartLeakData(baselinePkg, name);
   const counts = countPreparedPartLeakPositions(data, token, assistant).counts;
   if (original && typeof original === 'object') {
     const map = kept ?? new Map<string, Record<LeakPositionClass, number>>();
@@ -270,8 +272,8 @@ export async function scanDocxZipForLeaks(
   originalZipBytes?: Uint8Array | ArrayBuffer | Buffer,
   assistantAuthor = 'Asystent'
 ): Promise<ZipLeakAudit> {
-  const zip = await JSZip.loadAsync(docxBuffer);
-  const original = originalZipBytes && await JSZip.loadAsync(originalZipBytes);
+  const pkg = await readZipPackage(docxBuffer);
+  const original = originalZipBytes && await readZipPackage(originalZipBytes);
   const tokens = forbiddenTokens.map((t) => t.trim()).filter((t) => t.length >= 3);
   const leaks: ZipLeakAudit['leaks'] = [];
   const reported: ZipLeakAudit['leaks'] = [];
@@ -279,17 +281,16 @@ export async function scanDocxZipForLeaks(
   const assistant = assistantAuthor.toLowerCase();
   let scannedFiles = 0;
 
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir) continue;
+  for (const name of pkg.paths()) {
     scannedFiles += 1;
-    const baselineEntry = original?.file(entry.name);
-    const preparedOutput = await preparePartLeakData(entry);
+    const hasBaseline = Boolean(original?.has(name));
+    const preparedOutput = await preparePartLeakData(pkg, name);
     const preparedBaseline: { data?: PreparedPartLeakData } = {};
     for (const pattern of tokens) {
       const token = pattern.toLowerCase();
       const output = countPreparedPartLeakPositions(preparedOutput, token, assistant);
-      const baseline = baselineEntry
-        ? await baselineLeakCounts(originalZipBytes, baselineEntry, token, assistant, preparedBaseline)
+      const baseline = hasBaseline && original
+        ? await baselineLeakCounts(originalZipBytes, original, name, token, assistant, preparedBaseline)
         : emptyLeakCounts();
       for (const positionClass of positionClasses) {
         const exportCount = output.counts[positionClass];
@@ -299,7 +300,7 @@ export async function scanDocxZipForLeaks(
         if (addedOccurrences || forbiddenOccurrences) {
           // Owner decision 5 (R4): only identity and metadata block; a word in the text or in a style name is reported.
           (blockingLeakClasses.has(positionClass) ? leaks : reported).push({
-            file: entry.name,
+            file: name,
             pattern,
             addedOccurrences,
             forbiddenOccurrences,
@@ -317,7 +318,7 @@ export async function scanDocxZipForLeaks(
       if (preparedOutput.xml.hasEntitiesOrCdata || preparedOutput.xml.lowerXml.includes(folioNamespacePrefix)) {
         const count = countOccurrences(unescapeXml(text).toLowerCase(), folioNamespacePrefix);
         if (count > 0) {
-          leaks.push({ file: entry.name, pattern: folioNamespacePrefix, addedOccurrences: count, forbiddenOccurrences: 0, positionClass: 'tool', exportCount: count, originalCount: 0 });
+          leaks.push({ file: name, pattern: folioNamespacePrefix, addedOccurrences: count, forbiddenOccurrences: 0, positionClass: 'tool', exportCount: count, originalCount: 0 });
         }
       }
     }
@@ -999,23 +1000,24 @@ export function clientExportBlockerListsFromParts(
 
 /** Sorts the XML parts of a package into the three groups the blocker lists read. */
 export async function readExportPartSources(bytes: Uint8Array | ArrayBuffer | Buffer): Promise<ExportPartSources> {
-  const zip = await JSZip.loadAsync(bytes);
+  const pkg = await readZipPackage(bytes);
   const story: Array<[string, { xml: string }]> = [];
   const passive: Array<{ file: string; xml: string }> = [];
   const packageParts: Array<{ file: string; xml: string }> = [];
-  const xmlNames = new Set(await xmlPartNames(zip));
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir) continue;
-    if (!wordXmlPart.test(entry.name)) {
-      if (!xmlNames.has(entry.name)) continue;
-      packageParts.push({ file: entry.name, xml: decodeXmlBytes(await entry.async('uint8array'), false) });
+  const xmlNames = new Set(await xmlPartNames(pkg));
+  for (const name of pkg.paths()) {
+    if (!wordXmlPart.test(name)) {
+      if (!xmlNames.has(name)) continue;
+      const xml = await pkg.xmlText(name);
+      if (xml !== undefined) packageParts.push({ file: name, xml });
       continue;
     }
-    const xml = decodeXmlBytes(await entry.async('uint8array'), false);
-    if (entry.name === bodyPartName || storyPartName.test(entry.name) || /^word\/numbering\.xml$/i.test(entry.name)) {
-      story.push([entry.name, { xml }]);
+    const xml = await pkg.xmlText(name);
+    if (xml === undefined) continue;
+    if (name === bodyPartName || storyPartName.test(name) || /^word\/numbering\.xml$/i.test(name)) {
+      story.push([name, { xml }]);
     } else {
-      passive.push({ file: entry.name, xml });
+      passive.push({ file: name, xml });
     }
   }
   return { story, passive, package: packageParts };
@@ -1055,17 +1057,20 @@ export interface ExportBytesResult {
 
 /** Takes the markup of the folio engine out of every XML and relationship part; the other parts stay as they are. */
 export async function stripFolioMarkupFromZip(bytes: Uint8Array | ArrayBuffer | Buffer): Promise<{ buffer: Uint8Array; removed: number }> {
-  const zip = await JSZip.loadAsync(bytes);
+  const pkg = await readZipPackage(bytes);
   let removed = 0;
-  for (const name of await xmlPartNames(zip)) {
-    const entry = zip.file(name)!;
-    const xml = decodeXmlBytes(await entry.async('uint8array'), false);
+  const rewritten: Array<{ name: string; xml: string }> = [];
+  for (const name of await xmlPartNames(pkg)) {
+    const xml = await pkg.xmlText(name);
+    if (xml === undefined) continue;
     const stripped = stripFolioMarkup(xml);
     if (stripped.removed === 0) continue;
     removed += stripped.removed;
-    zip.file(entry.name, declaredAsUtf8(stripped.xml));
+    rewritten.push({ name, xml: declaredAsUtf8(stripped.xml) });
   }
   if (removed === 0) return { buffer: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayBuffer), removed };
+  const zip = await JSZip.loadAsync(bytes);
+  for (const { name, xml } of rewritten) zip.file(name, xml);
   return { buffer: await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), removed };
 }
 

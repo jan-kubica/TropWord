@@ -1,11 +1,11 @@
 import { w14ParaIdOf, w14Prefixes } from './para-ids';
-import JSZip from 'jszip';
 import { documentParagraphPlaces, type ForeignChangeKey } from './ooxml-structure';
 import { isAuthorlessProtectedElement, readRevisionAuthorship } from './revision-authors';
-import { decodeXmlBytes, unescapeXml, xmlAttribute } from './xml-text';
+import { unescapeXml, xmlAttribute } from './xml-text';
 import { canonicalizeElement, parseXml, type XmlElement } from './canon-xml';
 import { indexXmlElements, type XmlElementSpan } from './xml-spans';
 import { isFolioNamespace } from './folio-markup';
+import { readZipPackage } from './zip-cache';
 
 const foreignPart = /^word\/.+\.xml$/i;
 const commentMarker = /^w:comment(?:RangeStart|RangeEnd|Reference)$/;
@@ -1052,11 +1052,12 @@ function compareBags(
 }
 
 export async function readForeignPackageParts(bytes: Uint8Array | Buffer): Promise<Map<string, string>> {
-  const zip = await JSZip.loadAsync(bytes);
+  const pkg = await readZipPackage(bytes);
   const parts = new Map<string, string>();
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir || !foreignPart.test(entry.name)) continue;
-    parts.set(entry.name, decodeXmlBytes(await entry.async('uint8array'), false));
+  for (const name of pkg.paths()) {
+    if (!foreignPart.test(name)) continue;
+    const xml = await pkg.xmlText(name);
+    if (xml !== undefined) parts.set(name, xml);
   }
   return parts;
 }
@@ -1150,10 +1151,9 @@ export async function retainedCommentsAfterTextRemoval(
   after: Uint8Array,
   ownAuthors: ReadonlySet<string> = new Set(),
 ): Promise<RetainedCommentNotice[]> {
-  const [beforeZip, afterZip] = await Promise.all([JSZip.loadAsync(before), JSZip.loadAsync(after)]);
-  const commentsEntry = afterZip.file('word/comments.xml');
-  if (!commentsEntry) return [];
-  const commentsXml = decodeXmlBytes(await commentsEntry.async('uint8array'), false);
+  const [beforePkg, afterPkg] = await Promise.all([readZipPackage(before), readZipPackage(after)]);
+  const commentsXml = await afterPkg.xmlText('word/comments.xml');
+  if (commentsXml === undefined) return [];
   const authors = new Map<string, string>();
   for (const match of commentsXml.matchAll(/<w:comment\b[^>]*>/g)) {
     const id = xmlAttribute(match[0], 'w:id');
@@ -1165,16 +1165,15 @@ export async function retainedCommentsAfterTextRemoval(
   if (authors.size === 0) return [];
 
   const retained: RetainedCommentNotice[] = [];
-  for (const entry of Object.values(afterZip.files)) {
-    if (entry.dir || !foreignPart.test(entry.name) || /\/comments/i.test(entry.name)) continue;
-    const afterXml = decodeXmlBytes(await entry.async('uint8array'), false);
-    if (!afterXml.includes('commentRangeStart')) continue;
-    const beforeEntry = beforeZip.file(entry.name);
-    if (!beforeEntry) continue;
-    const beforeXml = decodeXmlBytes(await beforeEntry.async('uint8array'), false);
+  for (const name of afterPkg.paths()) {
+    if (!foreignPart.test(name) || /\/comments/i.test(name)) continue;
+    const afterXml = await afterPkg.xmlText(name);
+    if (!afterXml || !afterXml.includes('commentRangeStart')) continue;
+    const beforeXml = await beforePkg.xmlText(name);
+    if (beforeXml === undefined) continue;
     const beforeStats = commentRangeStats(beforeXml);
     const afterStats = commentRangeStats(afterXml);
-    const places = entry.name === 'word/document.xml' ? documentParagraphPlaces(afterXml) : [];
+    const places = name === 'word/document.xml' ? documentParagraphPlaces(afterXml) : [];
     for (const [id, afterRow] of afterStats) {
       const beforeRow = beforeStats.get(id);
       if (!beforeRow?.hasStart || !beforeRow.hasEnd || !afterRow.hasStart || !afterRow.hasEnd) continue;
@@ -1184,7 +1183,7 @@ export async function retainedCommentsAfterTextRemoval(
       retained.push({
         id,
         author,
-        place: placeAt(entry.name, afterRow.startOffset, places),
+        place: placeAt(name, afterRow.startOffset, places),
         collapsed: true,
       });
     }

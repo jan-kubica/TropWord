@@ -1,6 +1,7 @@
 import type JSZip from 'jszip';
 import { SaxesParser } from 'saxes';
 import { decodeXmlBytes } from './xml-text';
+import { asReadOnlyZip, isReadOnlyZip, type ReadOnlyZip } from './zip-cache';
 
 /**
  * R4e: which parts of a package are XML is decided by what the package says about them, never by the extension of the
@@ -16,10 +17,10 @@ export interface ContentTypes {
   overrides: Map<string, string>;
 }
 
-export async function readContentTypes(zip: JSZip): Promise<ContentTypes> {
+async function computeContentTypes(pkg: ReadOnlyZip): Promise<ContentTypes> {
   const result: ContentTypes = { defaults: new Map(), overrides: new Map() };
-  const entry = zip.file('[Content_Types].xml');
-  if (!entry) return result;
+  const xml = await pkg.xmlText('[Content_Types].xml');
+  if (xml === undefined) return result;
   const parser = new SaxesParser({ xmlns: false });
   parser.on('error', () => undefined);
   parser.on('opentag', (node) => {
@@ -29,11 +30,16 @@ export async function readContentTypes(zip: JSZip): Promise<ContentTypes> {
     if (local === 'Override' && attributes.PartName && attributes.ContentType) result.overrides.set(attributes.PartName.replace(/^\//, ''), attributes.ContentType);
   });
   try {
-    parser.write(decodeXmlBytes(await entry.async('uint8array'), false)).close();
+    parser.write(xml).close();
   } catch {
     // what could be read before the error stays; the namespace check refuses a part that does not parse
   }
   return result;
+}
+
+export async function readContentTypes(zip: JSZip | ReadOnlyZip): Promise<ContentTypes> {
+  if (isReadOnlyZip(zip)) return zip.memo('xml-parts:contentTypes', () => computeContentTypes(zip));
+  return computeContentTypes(asReadOnlyZip(zip));
 }
 
 export function contentTypeOf(types: ContentTypes, name: string): string | undefined {
@@ -61,17 +67,22 @@ function sniffsAsXml(bytes: Uint8Array): boolean {
   return !failed;
 }
 
-/** The names of every part of the package that is XML (see above), in name order. */
-export async function xmlPartNames(zip: JSZip): Promise<string[]> {
-  const types = await readContentTypes(zip);
+async function computeXmlPartNames(pkg: ReadOnlyZip): Promise<string[]> {
+  const types = await readContentTypes(pkg);
   const names: string[] = [];
-  for (const entry of Object.values(zip.files).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (entry.dir) continue;
-    if (/\.(?:xml|rels)$/i.test(entry.name)) { names.push(entry.name); continue; }
-    const type = contentTypeOf(types, entry.name);
-    if (type && xmlContentType.test(type)) { names.push(entry.name); continue; }
+  for (const name of [...pkg.paths()].sort((a, b) => a.localeCompare(b))) {
+    if (/\.(?:xml|rels)$/i.test(name)) { names.push(name); continue; }
+    const type = contentTypeOf(types, name);
+    if (type && xmlContentType.test(type)) { names.push(name); continue; }
     if (type && /^(?:image|video|audio)\//i.test(type) && !/svg/i.test(type)) continue;
-    if (sniffsAsXml(await entry.async('uint8array'))) names.push(entry.name);
+    const raw = await pkg.bytes(name);
+    if (raw && sniffsAsXml(raw)) names.push(name);
   }
   return names;
+}
+
+/** The names of every part of the package that is XML (see above), in name order. */
+export async function xmlPartNames(zip: JSZip | ReadOnlyZip): Promise<string[]> {
+  if (isReadOnlyZip(zip)) return zip.memo('xml-parts:xmlPartNames', () => computeXmlPartNames(zip));
+  return computeXmlPartNames(asReadOnlyZip(zip));
 }

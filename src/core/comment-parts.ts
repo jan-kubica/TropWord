@@ -4,6 +4,7 @@ import { applyXmlEdits, type XmlEdit } from './ooxml-structure';
 import { declaredAsUtf8, decodeXmlBytes } from './xml-text';
 import { contentTypeOf, readContentTypes, xmlPartNames } from './xml-parts';
 import { flattenScoped, isWordElement, scopeXml } from './xml-scope';
+import { asReadOnlyZip, isReadOnlyZip, readZipPackage, type ReadOnlyZip } from './zip-cache';
 
 /**
  * R4c: the parts that hold comments (comments, commentsExtended, commentsIds, commentsExtensible) and the people
@@ -58,18 +59,20 @@ export const isCommentRelationshipType = (type: string): boolean => {
 };
 
 /** Every internal relationship of the package whose target is not a part of it, as `rels part -> target`. */
-export async function danglingRelationships(zip: JSZip): Promise<string[]> {
+export async function danglingRelationships(zip: JSZip | ReadOnlyZip): Promise<string[]> {
+  const pkg = asReadOnlyZip(zip);
   const missing: string[] = [];
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir || !/\.rels$/i.test(entry.name)) continue;
-    const xml = decodeXmlBytes(await entry.async('uint8array'), false);
+  for (const name of pkg.paths()) {
+    if (!/\.rels$/i.test(name)) continue;
+    const xml = await pkg.xmlText(name);
+    if (xml === undefined) continue;
     for (const element of flattenScoped(scopeXml(xml))) {
       if (element.local !== 'Relationship') continue;
       const target = element.attributes.find((attribute) => attribute.local === 'Target')?.value;
       const mode = element.attributes.find((attribute) => attribute.local === 'TargetMode')?.value;
       if (!target || mode === 'External') continue;
-      const resolved = resolveTarget(entry.name, target);
-      if (!zip.file(resolved)) missing.push(`${entry.name} -> ${resolved}`);
+      const resolved = resolveTarget(name, target);
+      if (!pkg.has(resolved)) missing.push(`${name} -> ${resolved}`);
     }
   }
   return missing;
@@ -81,8 +84,8 @@ export function danglingMessage(missing: readonly string[]): string {
 
 /** Refuses when the package after a removal has a relationship to a missing part that the package before it did not have. */
 export async function assertNoNewDanglingRelationships(before: Uint8Array | ArrayBuffer | Buffer, after: Uint8Array | ArrayBuffer | Buffer): Promise<void> {
-  const had = new Set(await danglingRelationships(await JSZip.loadAsync(before)));
-  const added = (await danglingRelationships(await JSZip.loadAsync(after))).filter((entry) => !had.has(entry));
+  const had = new Set(await danglingRelationships(await readZipPackage(before)));
+  const added = (await danglingRelationships(await readZipPackage(after))).filter((entry) => !had.has(entry));
   if (added.length > 0) throw new Error(danglingMessage(added));
 }
 
@@ -93,37 +96,43 @@ export function resolveTarget(relsPart: string, target: string): string {
   return path.normalize(path.join(sourceDir === '.' ? '' : sourceDir, target));
 }
 
-async function relationshipsOf(zip: JSZip): Promise<Array<{ relsPart: string; kind: CommentPartKind; target: string; span: { start: number; end: number } }>> {
+async function relationshipsOf(pkg: ReadOnlyZip): Promise<Array<{ relsPart: string; kind: CommentPartKind; target: string; span: { start: number; end: number } }>> {
   const found: Array<{ relsPart: string; kind: CommentPartKind; target: string; span: { start: number; end: number } }> = [];
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir || !/\.rels$/i.test(entry.name)) continue;
-    const xml = decodeXmlBytes(await entry.async('uint8array'), false);
+  for (const name of pkg.paths()) {
+    if (!/\.rels$/i.test(name)) continue;
+    const xml = await pkg.xmlText(name);
+    if (xml === undefined) continue;
     for (const element of flattenScoped(scopeXml(xml))) {
       if (element.local !== 'Relationship') continue;
       const kind = kindOfType(element.attributes.find((attribute) => attribute.local === 'Type')?.value ?? '');
       const target = element.attributes.find((attribute) => attribute.local === 'Target')?.value;
       const mode = element.attributes.find((attribute) => attribute.local === 'TargetMode')?.value;
       if (!kind || !target || mode === 'External') continue;
-      found.push({ relsPart: entry.name, kind, target: resolveTarget(entry.name, target), span: { start: element.span.start, end: element.span.end } });
+      found.push({ relsPart: name, kind, target: resolveTarget(name, target), span: { start: element.span.start, end: element.span.end } });
     }
   }
   return found;
 }
 
-export async function findCommentParts(zip: JSZip): Promise<CommentPartMap> {
+async function computeCommentParts(pkg: ReadOnlyZip): Promise<CommentPartMap> {
   const map: CommentPartMap = { comments: [], extended: [], ids: [], extensible: [], people: [] };
-  for (const { kind, target } of await relationshipsOf(zip)) if (zip.file(target) && !map[kind].includes(target)) map[kind].push(target);
+  for (const { kind, target } of await relationshipsOf(pkg)) if (pkg.has(target) && !map[kind].includes(target)) map[kind].push(target);
   // By content type too: a part whose content type is the comments type is a comments part, whatever its name.
-  const types = await readContentTypes(zip);
-  for (const name of Object.keys(zip.files)) {
+  const types = await readContentTypes(pkg);
+  for (const name of pkg.paths()) {
     const kind = contentTypes[contentTypeOf(types, name) ?? ''];
-    if (kind && zip.file(name) && !map[kind].includes(name)) map[kind].push(name);
+    if (kind && pkg.has(name) && !map[kind].includes(name)) map[kind].push(name);
   }
   for (const kind of Object.keys(usualNames) as CommentPartKind[]) {
     const name = usualNames[kind];
-    if (zip.file(name) && !Object.values(map).some((names) => names.includes(name))) map[kind].push(name);
+    if (pkg.has(name) && !Object.values(map).some((names) => names.includes(name))) map[kind].push(name);
   }
   return map;
+}
+
+export async function findCommentParts(zip: JSZip | ReadOnlyZip): Promise<CommentPartMap> {
+  if (isReadOnlyZip(zip)) return zip.memo('comment-parts:findCommentParts', () => computeCommentParts(zip));
+  return computeCommentParts(asReadOnlyZip(zip));
 }
 
 /** Removes the parts, every relationship that points to them and their `Override` in the content types. */
@@ -163,16 +172,16 @@ export function remnantsMessage(count: number, parts: readonly string[]): string
  * reference (by namespace URI, any part, any name), and no relationship or content type may point to a comment part.
  */
 export async function assertNoCommentRemnants(bytes: Uint8Array | ArrayBuffer | Buffer): Promise<void> {
-  const zip = await JSZip.loadAsync(bytes);
+  const pkg = await readZipPackage(bytes);
   const traces = new Map<string, number>();
   const note = (name: string) => traces.set(name, (traces.get(name) ?? 0) + 1);
-  for (const name of await xmlPartNames(zip)) {
-    const xml = decodeXmlBytes(await zip.file(name)!.async('uint8array'), false);
-    const entry = { name };
+  for (const name of await xmlPartNames(pkg)) {
+    const xml = await pkg.xmlText(name);
+    if (xml === undefined) continue;
     for (const element of flattenScoped(scopeXml(xml))) {
-      if (commentMarkup.some((local) => isWordElement(element, local))) note(entry.name);
+      if (commentMarkup.some((local) => isWordElement(element, local))) note(name);
     }
   }
-  for (const relationship of await relationshipsOf(zip)) if (relationship.kind !== 'people') note(relationship.relsPart);
+  for (const relationship of await relationshipsOf(pkg)) if (relationship.kind !== 'people') note(relationship.relsPart);
   if (traces.size > 0) throw new Error(remnantsMessage([...traces.values()].reduce((sum, count) => sum + count, 0), [...traces.keys()].sort()));
 }
