@@ -65,6 +65,7 @@ import { commentIdentityRefusal, protectedCommentsRefusal } from './editor-comme
 import { findStoryAnchorByParaId, listStoryAnchors, storyAnchorRefusal } from '../core/story-anchors';
 import { parseDocxBuffer } from '../core/docx-model';
 import {
+  acknowledgeInspectedStableIds,
   advanceParagraphIdLedger,
   carryForwardLedgerOnEpochBump,
   createInitialLedger,
@@ -1289,15 +1290,14 @@ export class LexDocxHubService {
           (!persistedLedger || (persistedLedger.rev !== undefined && persistedLedger.rev < raw.docRevision)),
       );
       if (reset || !restoredFromCheckpoint || externallyEditedWorkingCopy || externalReload || staleOrMissingLedger) {
-        const baselineEntries =
-          originalEntries && previousCommittedEntries
-            ? [...originalEntries, ...previousCommittedEntries]
-            : (previousCommittedEntries ?? originalEntries);
+        const previousSnapshots: Array<readonly ParagraphLedgerEntry[]> = [];
+        if (originalEntries) previousSnapshots.push(originalEntries);
+        if (previousCommittedEntries) previousSnapshots.push(previousCommittedEntries);
         this.paragraphIdLedgers.set(
           docId,
           carryForwardLedgerOnEpochBump({
             previousLedger: combinedPreviousLedger,
-            previousEntries: baselineEntries,
+            previousSnapshots,
             nextEntries: currentEntries,
             nextRevision: session.projection.docRevision,
             markChangedTextRemoved: true,
@@ -4225,6 +4225,29 @@ export class LexDocxHubService {
         }
         return true;
       });
+
+      // D17 / F2: an id in `removed` that is currently on a paragraph returned by inspect_document becomes valid
+      // again once the agent has re-read the document (dropped from `removed`, refreshed in `issued`, persisted).
+      const liveSession = this.sessions.get(docId);
+      const currentLedger = this.paragraphIdLedgers.get(docId);
+      if (
+        liveSession === initialSession &&
+        liveSession.projection.docRevision === snapshot.docRevision &&
+        currentLedger &&
+        Object.keys(currentLedger.removed).length > 0
+      ) {
+        const returnedStableIds = filteredAnchors
+          .map((anchor) => anchor.stableId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
+        const allCurrentEntries = extractParagraphEntries(liveSession.projection.blocks);
+        const ack = acknowledgeInspectedStableIds(currentLedger, allCurrentEntries, returnedStableIds);
+        if (ack.changed) {
+          this.paragraphIdLedgers.set(docId, ack.ledger);
+          if (liveSession.projection.sessionPath && fs.existsSync(liveSession.projection.sessionPath)) {
+            this.persistSession(liveSession);
+          }
+        }
+      }
 
       return {
         docId: snapshot.docId,

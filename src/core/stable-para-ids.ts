@@ -8,14 +8,15 @@ import type { StoryAnchor } from './story-anchors';
  *
  * Positional anchors (`p_NNN`, `tbl_N.r_R.c_C.p_P`) shift whenever paragraphs are inserted,
  * deleted, split, or merged. Stable paragraph ids follow the paragraph across edits, saves,
- * and reopens. The hub keeps a size-capped per-document ledger in `X.asystent.session.json`
- * so vanished, merged, externally altered, and reissued ids (such as Folio's low ids
- * `00000001` after reject/reset/reload + insert) are detected and refused clearly instead of
- * silently landing on another clause.
+ * and reopens. The hub keeps a per-document ledger in `X.asystent.session.json` so vanished,
+ * merged, externally altered/shifted, and reissued ids (such as Folio's low ids `00000001`
+ * after reject/reset/reload + insert, or Google Docs renumbering from `00000001`) are detected
+ * and refused clearly instead of silently landing on another clause.
  *
- * Capacity note (m6): both `issued` and `removed` are capped at `PARAGRAPH_ID_LEDGER_CAP`
- * (2000) entries to keep the sidecar bounded; ids evicted beyond that cap are no longer
- * remembered and could theoretically be reissued without detection.
+ * Capacity note (F3 / m6): ids present in the current document are NEVER evicted from `issued`
+ * or `removed`, even in documents with >2000 paragraphs. Only historical (no longer present)
+ * entries are capped at `PARAGRAPH_ID_LEDGER_CAP` (2000); historical ids evicted beyond that
+ * cap are no longer remembered and could theoretically be reissued without detection.
  */
 export const STABLE_PARA_ID_PREFIX = 'pid_';
 export const PARAGRAPH_ID_LEDGER_CAP = 2000;
@@ -39,14 +40,19 @@ export interface ParagraphIdLedger {
   /** Document revision of the last commit that updated this ledger (detects stale/downgraded sidecars). */
   rev?: number;
   /**
-   * Stable ids issued in this session mapped to a 12-hex SHA-256 hash of their normalized text.
-   * Carried forward across epoch bumps so missing or text-changed ids are moved into `removed`.
-   * Capped at `PARAGRAPH_ID_LEDGER_CAP` entries (evicted ids beyond the cap can be reissued).
+   * Stable ids issued in this session mapped to a 12-hex SHA-256 context fingerprint
+   * `hash(container | textHash | sameTextOrdinal | prevNeighbor | nextNeighbor)`.
+   * Carried forward across epoch bumps so missing, rewritten, or renumbered/shifted ids
+   * (including duplicate clauses, empty paragraphs, and repeated `"—"` table cells) are moved
+   * into `removed`. Active document ids are never evicted; historical ids are capped at
+   * `PARAGRAPH_ID_LEDGER_CAP` (evicted historical ids can be reissued without detection).
    */
   issued: Record<string, string>;
   /**
    * Stable ids that vanished or were invalidated by an external change/reset.
-   * Capped at `PARAGRAPH_ID_LEDGER_CAP` entries (evicted ids beyond the cap can be reissued).
+   * Active (currently present, awaiting `inspect_document` acknowledgement) entries are never
+   * evicted; historical entries are capped at `PARAGRAPH_ID_LEDGER_CAP` (evicted historical ids
+   * can be reissued without detection).
    */
   removed: Record<string, RemovedParagraphIdEntry>;
 }
@@ -110,9 +116,40 @@ function normalizeWs(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-/** Compact 12-hex SHA-256 fingerprint of normalized visible paragraph text (no contract text stored). */
+/** Compact 12-hex SHA-256 hash of normalized visible paragraph text (no contract text stored). */
 export function hashParagraphText(text: string): string {
   return crypto.createHash('sha256').update(normalizeWs(text), 'utf8').digest('hex').slice(0, 12);
+}
+
+/**
+ * F1: computes a 12-hex context fingerprint per `stableId` in a single document snapshot:
+ * `sha256(container | textHash | sameTextOrdinal | prevContainer:prevTextHash | nextContainer:nextTextHash).slice(0, 12)`.
+ * Catches external renumbering even when an id shifts onto another paragraph with identical text
+ * (duplicate clauses like `"nie dotyczy"`, runs of empty paragraphs, or repeated `"—"` table cells).
+ */
+export function computeContextFingerprints(
+  entries: readonly ParagraphLedgerEntry[],
+): Map<string, string> {
+  const textHashes = entries.map((entry) => hashParagraphText(entry.text));
+  const sameTextOrdinals = new Map<string, number>();
+  const out = new Map<string, string>();
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const textHash = textHashes[i]!;
+    const ord = sameTextOrdinals.get(textHash) ?? 0;
+    sameTextOrdinals.set(textHash, ord + 1);
+    if (out.has(entry.stableId)) continue;
+    const prev = i > 0 ? `${entries[i - 1]!.container}:${textHashes[i - 1]!}` : '^';
+    const next = i + 1 < entries.length ? `${entries[i + 1]!.container}:${textHashes[i + 1]!}` : '$';
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(`${entry.container}|${textHash}|${ord}|${prev}|${next}`, 'utf8')
+      .digest('hex')
+      .slice(0, 12);
+    out.set(entry.stableId, fingerprint);
+  }
+  return out;
 }
 
 /** Collects ordered body and table-cell paragraphs that carry a `stableId`. */
@@ -148,21 +185,40 @@ export function extractParagraphEntries(blocks: readonly DocumentBlock[]): Parag
   return entries;
 }
 
-/** Caps `issued` to the `cap` most recently added/updated entries (evicted ids beyond cap can be reissued). */
-function capIssued(issued: Record<string, string>, cap = PARAGRAPH_ID_LEDGER_CAP): Record<string, string> {
-  const entries = Object.entries(issued);
-  if (entries.length <= cap) return { ...issued };
-  return Object.fromEntries(entries.slice(entries.length - cap));
+/**
+ * F3 / m6: never evicts ids currently present in the document (`activePids`); caps only historical
+ * (no longer present) entries to `cap` most recently added/updated. Historical ids evicted beyond
+ * `cap` can theoretically be reissued without detection.
+ */
+function capIssued(
+  issued: Record<string, string>,
+  activePids: ReadonlySet<string>,
+  cap = PARAGRAPH_ID_LEDGER_CAP,
+): Record<string, string> {
+  const historical: Array<[string, string]> = [];
+  const active: Array<[string, string]> = [];
+  for (const pair of Object.entries(issued)) {
+    if (activePids.has(pair[0])) active.push(pair);
+    else historical.push(pair);
+  }
+  const keptHistorical = historical.length <= cap ? historical : historical.slice(historical.length - cap);
+  return Object.fromEntries([...keptHistorical, ...active]);
 }
 
-/** Caps `removed` to `cap` entries, evicting lowest revision numbers first (evicted ids beyond cap can be reissued). */
+/**
+ * F3 / m6: never evicts entries for ids currently present in the document (`activePids`, awaiting
+ * `inspect_document` acknowledgement); caps only historical (vanished) entries to `cap` by evicting
+ * lowest revision numbers first. Historical ids evicted beyond `cap` can be reissued without detection.
+ */
 function capRemoved(
   removed: Record<string, RemovedParagraphIdEntry>,
+  activePids: ReadonlySet<string>,
   cap = PARAGRAPH_ID_LEDGER_CAP,
 ): Record<string, RemovedParagraphIdEntry> {
   const entries = Object.entries(removed);
-  if (entries.length <= cap) return { ...removed };
-  const ranked = entries.map(([pid, entry], idx) => ({ pid, entry, idx }));
+  const historical = entries.filter(([pid]) => !activePids.has(pid));
+  if (historical.length <= cap) return { ...removed };
+  const ranked = historical.map(([pid, entry], idx) => ({ pid, entry, idx }));
   ranked.sort((a, b) => a.entry.rev - b.entry.rev || a.idx - b.idx);
   const dropCount = ranked.length - cap;
   const dropped = new Set(ranked.slice(0, dropCount).map((item) => item.pid));
@@ -180,24 +236,21 @@ export function createInitialLedger(
   rev = 1,
   cap = PARAGRAPH_ID_LEDGER_CAP,
 ): ParagraphIdLedger {
+  const fingerprints = computeContextFingerprints(currentEntries);
   const issued: Record<string, string> = {};
-  for (const entry of currentEntries) {
-    if (!(entry.stableId in issued)) {
-      issued[entry.stableId] = hashParagraphText(entry.text);
-    }
-  }
+  for (const [pid, fp] of fingerprints) issued[pid] = fp;
+  const activePids = new Set(fingerprints.keys());
   return {
     epoch: Math.max(1, Math.floor(epoch)),
     rev: Math.max(0, Math.floor(rev)),
-    issued: capIssued(issued, cap),
+    issued: capIssued(issued, activePids, cap),
     removed: {},
   };
 }
 
-/** Parses raw persisted `paragraphIds` without mutating or dropping prior history; returns undefined when absent/invalid. */
+/** Parses raw persisted `paragraphIds` without mutating or truncating prior history before diffing; returns undefined when absent/invalid. */
 export function parsePersistedLedger(
   raw: unknown,
-  cap = PARAGRAPH_ID_LEDGER_CAP,
 ): ParagraphIdLedger | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
@@ -206,7 +259,7 @@ export function parsePersistedLedger(
 
   const issued: Record<string, string> = {};
   if (Array.isArray(obj.issued)) {
-    // Backward compatibility with array-form `issued` (unknown text hash until refreshed).
+    // Backward compatibility with array-form `issued` (unknown fingerprint until refreshed).
     for (const item of obj.issued) {
       if (typeof item !== 'string') continue;
       const parsed = parseStableParaIdInput(item);
@@ -244,16 +297,15 @@ export function parsePersistedLedger(
   return {
     epoch,
     ...(rev !== undefined ? { rev } : {}),
-    issued: capIssued(issued, cap),
-    removed: capRemoved(removed, cap),
+    issued,
+    removed,
   };
 }
 
-/** Merges two ledgers (e.g. persisted sidecar + in-memory session) so no issued or removed history is lost. */
+/** Merges two ledgers (e.g. persisted sidecar + in-memory session) without truncating before diffing. */
 export function mergeParagraphIdLedgers(
   base: ParagraphIdLedger | undefined,
   overlay: ParagraphIdLedger | undefined,
-  cap = PARAGRAPH_ID_LEDGER_CAP,
 ): ParagraphIdLedger | undefined {
   if (!base) return overlay;
   if (!overlay) return base;
@@ -272,8 +324,8 @@ export function mergeParagraphIdLedgers(
   return {
     epoch: Math.max(base.epoch, overlay.epoch),
     ...(rev !== undefined ? { rev } : {}),
-    issued: capIssued(issued, cap),
-    removed: capRemoved(removed, cap),
+    issued,
+    removed,
   };
 }
 
@@ -287,38 +339,44 @@ export function sanitizeParagraphIdLedger(
   currentRevision = 1,
   cap = PARAGRAPH_ID_LEDGER_CAP,
 ): ParagraphIdLedger {
-  const parsed = parsePersistedLedger(raw, cap);
+  const fingerprints = computeContextFingerprints(currentEntries);
+  const activePids = new Set(fingerprints.keys());
+  const parsed = parsePersistedLedger(raw);
   if (!parsed) {
     return createInitialLedger(currentEntries, 1, currentRevision, cap);
   }
   const issued: Record<string, string> = { ...parsed.issued };
-  for (const entry of currentEntries) {
-    const hash = hashParagraphText(entry.text);
-    // Refresh unknown hash or append newly seen current entry without touching `removed`.
-    if (!(entry.stableId in issued) || issued[entry.stableId] === '') {
-      delete issued[entry.stableId];
-      issued[entry.stableId] = hash;
+  for (const [pid, fp] of fingerprints) {
+    // Refresh unknown/legacy hash or append newly seen current entry without touching `removed`.
+    if (!(pid in issued) || issued[pid] === '') {
+      delete issued[pid];
+      issued[pid] = fp;
     }
   }
   return {
     epoch: parsed.epoch,
     rev: parsed.rev ?? currentRevision,
-    issued: capIssued(issued, cap),
-    removed: parsed.removed,
+    issued: capIssued(issued, activePids, cap),
+    removed: capRemoved(parsed.removed, activePids, cap),
   };
 }
 
 /**
- * M1 / m3: carries the ledger forward across an epoch bump (reset, external reload, externally edited
- * working copy, or reopen with a missing/stale ledger) instead of clearing `removed` and `issued`:
- *  (a) every id in `previousLedger.issued ∪ previousEntries` missing from `nextEntries` is marked `removed`;
- *  (b) when `markChangedTextRemoved` is true, every id whose normalized text hash changed between
- *      previous state and `nextEntries` is also marked `removed` (catches Google Docs renumbering and
- *      external paragraph rewrites/replacements);
- *  (c) all prior `removed` entries are preserved so any later reissue is refused as ambiguous.
+ * M1 / F1 / m3 / F3: carries the ledger forward across an epoch bump (reset, external reload,
+ * externally edited working copy, or reopen with a missing/stale ledger) instead of clearing
+ * `removed` and `issued`:
+ *  (a) every id in `previousLedger.issued ∪ previousSnapshots` missing from `nextEntries` is marked `removed`;
+ *  (b) when `markChangedTextRemoved` is true, every id whose context fingerprint
+ *      (`container + textHash + ordinal + prevNeighbor + nextNeighbor`) changed is also marked `removed`
+ *      (catches Google Docs renumbering even across duplicate clauses, empty paragraphs, and repeated table cells);
+ *  (c) all prior `removed` entries are preserved so any later reissue is refused as ambiguous until re-read.
+ *  (d) active ids in `nextEntries` are never evicted from `issued` or `removed`; only historical entries are capped.
  */
 export function carryForwardLedgerOnEpochBump(params: {
   previousLedger?: ParagraphIdLedger;
+  /** Earlier document snapshots in chronological order (each fingerprinted independently, later snapshots override earlier ones). */
+  previousSnapshots?: ReadonlyArray<readonly ParagraphLedgerEntry[]>;
+  /** Convenience single previous snapshot (appended after `previousSnapshots` if both given). */
   previousEntries?: readonly ParagraphLedgerEntry[];
   nextEntries: readonly ParagraphLedgerEntry[];
   nextRevision: number;
@@ -335,47 +393,100 @@ export function carryForwardLedgerOnEpochBump(params: {
       oldKnown.set(pid, hash);
     }
   }
-  if (params.previousEntries) {
-    for (const entry of params.previousEntries) {
-      oldKnown.set(entry.stableId, hashParagraphText(entry.text));
+  const snapshots: Array<readonly ParagraphLedgerEntry[]> = [];
+  if (params.previousSnapshots) snapshots.push(...params.previousSnapshots);
+  if (params.previousEntries) snapshots.push(params.previousEntries);
+  for (const snapshot of snapshots) {
+    for (const [pid, fp] of computeContextFingerprints(snapshot)) {
+      oldKnown.set(pid, fp);
     }
   }
 
-  const nextByPid = new Map<string, string>();
-  for (const entry of params.nextEntries) {
-    if (!nextByPid.has(entry.stableId)) {
-      nextByPid.set(entry.stableId, hashParagraphText(entry.text));
-    }
-  }
+  const nextFingerprints = computeContextFingerprints(params.nextEntries);
+  const activePids = new Set(nextFingerprints.keys());
 
-  for (const [pid, oldHash] of oldKnown) {
-    const nextHash = nextByPid.get(pid);
-    if (nextHash === undefined) {
+  for (const [pid, oldFp] of oldKnown) {
+    const nextFp = nextFingerprints.get(pid);
+    if (nextFp === undefined) {
       if (!removed[pid]) {
         removed[pid] = { kind: 'removed', rev: params.nextRevision };
       }
-    } else if (params.markChangedTextRemoved && oldHash.length > 0 && nextHash !== oldHash) {
+    } else if (params.markChangedTextRemoved && oldFp.length > 0 && nextFp !== oldFp) {
       if (!removed[pid]) {
         removed[pid] = { kind: 'removed', rev: params.nextRevision };
       }
     }
   }
 
-  // Carry old issued entries first, then refresh/add active entries at the tail so active paragraphs are last to evict.
   const issued: Record<string, string> = {};
-  for (const [pid, hash] of oldKnown) {
-    issued[pid] = hash;
+  for (const [pid, fp] of oldKnown) {
+    issued[pid] = fp;
   }
-  for (const [pid, hash] of nextByPid) {
+  for (const [pid, fp] of nextFingerprints) {
     delete issued[pid];
-    issued[pid] = hash;
+    issued[pid] = fp;
   }
 
   return {
     epoch: nextEpoch,
     rev: Math.max(0, Math.floor(params.nextRevision)),
-    issued: capIssued(issued, cap),
-    removed: capRemoved(removed, cap),
+    issued: capIssued(issued, activePids, cap),
+    removed: capRemoved(removed, activePids, cap),
+  };
+}
+
+/**
+ * F2: once `inspect_document` returns a paragraph carrying a `stableId` that was previously in
+ * `removed` (and that `stableId` is unique in the current document), drop it from `removed` and
+ * record its current context fingerprint in `issued` so the agent is not trapped in a permanent
+ * dead end after `resetToOriginal`, external reload, or pre-D17 sidecar reopen.
+ * Vanished ids (not returned by `inspect_document`) stay in `removed`.
+ */
+export function acknowledgeInspectedStableIds(
+  ledger: ParagraphIdLedger,
+  allCurrentEntries: readonly ParagraphLedgerEntry[],
+  returnedStableIds: readonly string[],
+  cap = PARAGRAPH_ID_LEDGER_CAP,
+): { ledger: ParagraphIdLedger; changed: boolean } {
+  if (returnedStableIds.length === 0) return { ledger, changed: false };
+  const candidates = new Set<string>();
+  for (const pid of returnedStableIds) {
+    if (pid && Object.prototype.hasOwnProperty.call(ledger.removed, pid)) {
+      candidates.add(pid);
+    }
+  }
+  if (candidates.size === 0) return { ledger, changed: false };
+
+  const counts = new Map<string, number>();
+  for (const entry of allCurrentEntries) {
+    counts.set(entry.stableId, (counts.get(entry.stableId) ?? 0) + 1);
+  }
+  const currentFingerprints = computeContextFingerprints(allCurrentEntries);
+  const activePids = new Set(currentFingerprints.keys());
+
+  const removed: Record<string, RemovedParagraphIdEntry> = { ...ledger.removed };
+  const issued: Record<string, string> = { ...ledger.issued };
+  let changed = false;
+
+  for (const pid of candidates) {
+    if (counts.get(pid) !== 1) continue;
+    const fp = currentFingerprints.get(pid);
+    if (!fp) continue;
+    delete removed[pid];
+    delete issued[pid];
+    issued[pid] = fp;
+    changed = true;
+  }
+
+  if (!changed) return { ledger, changed: false };
+  return {
+    changed: true,
+    ledger: {
+      epoch: ledger.epoch,
+      ...(ledger.rev !== undefined ? { rev: ledger.rev } : {}),
+      issued: capIssued(issued, activePids, cap),
+      removed: capRemoved(removed, activePids, cap),
+    },
   };
 }
 
@@ -410,11 +521,11 @@ function looksMergedIntoNext(
 
 /**
  * Diffs the committed paragraph list before and after an in-session commit and returns the updated ledger.
- * - Any active `stableId` in `after` has its normalized text hash updated in `issued` (never cleared from
- *   `removed`, so reissues stay detectable).
+ * - Every active `stableId` in `after` has its context fingerprint updated in `issued` (never cleared from
+ *   `removed`, so reissues stay detectable until `inspect_document`).
  * - Any `stableId` present in `before` and missing in `after` is recorded in `removed` as either
  *   `merged` (into the next surviving sibling in the same container, per the Folio join rule) or `removed`.
- * - Enforces `cap` on both `issued` and `removed`.
+ * - Active ids in `after` are never evicted; historical entries are capped at `cap`.
  */
 export function advanceParagraphIdLedger(
   ledger: ParagraphIdLedger,
@@ -427,13 +538,14 @@ export function advanceParagraphIdLedger(
   for (const entry of after) {
     if (!afterByPid.has(entry.stableId)) afterByPid.set(entry.stableId, entry);
   }
+  const afterFingerprints = computeContextFingerprints(after);
+  const activePids = new Set(afterFingerprints.keys());
 
   const issued: Record<string, string> = { ...ledger.issued };
-  for (const entry of after) {
-    const hash = hashParagraphText(entry.text);
-    if (issued[entry.stableId] !== hash) {
-      delete issued[entry.stableId];
-      issued[entry.stableId] = hash;
+  for (const [pid, fp] of afterFingerprints) {
+    if (issued[pid] !== fp) {
+      delete issued[pid];
+      issued[pid] = fp;
     }
   }
 
@@ -463,8 +575,8 @@ export function advanceParagraphIdLedger(
   return {
     epoch: ledger.epoch,
     rev: newRevision,
-    issued: capIssued(issued, cap),
-    removed: capRemoved(removed, cap),
+    issued: capIssued(issued, activePids, cap),
+    removed: capRemoved(removed, activePids, cap),
   };
 }
 
@@ -544,7 +656,7 @@ export function resolveStableId(params: {
       return {
         ok: false,
         code: 'ambiguous',
-        reason: `nie zastosowano: identyfikator ${stableId} jest niejednoznaczny — został wcześniej usunięty lub zmieniony poza sesją w wersji ${removedEntry.rev}, a obecnie wskazuje na akapit (${current.anchorId}) (sprawdzono dziennik usuniętych identyfikatorów sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document) i dla tego akapitu użyj kotwicy pozycyjnej ${current.anchorId} z parametrem expectedDocRevision.`,
+        reason: `nie zastosowano: identyfikator ${stableId} jest niejednoznaczny — został wcześniej usunięty lub zmieniony poza sesją w wersji ${removedEntry.rev}, a obecnie wskazuje na akapit (${current.anchorId}) (sprawdzono dziennik usuniętych identyfikatorów sesji oraz aktualne akapity dokumentu); odczytaj dokument ponownie (inspect_document), aby potwierdzić aktualny identyfikator albo użyj kotwicy pozycyjnej ${current.anchorId} z parametrem expectedDocRevision.`,
       };
     }
     return { ok: true, anchorId: current.anchorId, stableId };

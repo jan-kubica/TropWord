@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import {
   PARAGRAPH_ID_LEDGER_CAP,
+  acknowledgeInspectedStableIds,
   advanceParagraphIdLedger,
   carryForwardLedgerOnEpochBump,
+  computeContextFingerprints,
   createInitialLedger,
   formatStableParaId,
-  hashParagraphText,
   malformedStableIdMessage,
   parseStableParaIdInput,
   resolveStableId,
@@ -131,50 +132,55 @@ test('D17 ledger does not falsely classify delete + independent edit of next par
   assert.deepEqual(ledger.removed['pid_10000001'], { kind: 'removed', rev: 2 });
 });
 
-test('D17 ledger enforces cap of 2000 entries on issued and removed (evicting oldest revisions first)', () => {
+test('D17 F3: ledger never evicts active ids (>2000 paragraphs) and caps only historical entries at 2000', () => {
   assert.equal(PARAGRAPH_ID_LEDGER_CAP, 2000);
-  const initialEntries: ParagraphLedgerEntry[] = Array.from({ length: 2050 }, (_, i) => ({
-    anchorId: `p_${String(i + 1).padStart(3, '0')}`,
+  const initialEntries: ParagraphLedgerEntry[] = Array.from({ length: 2100 }, (_, i) => ({
+    anchorId: `p_${String(i + 1).padStart(4, '0')}`,
     stableId: `pid_${(0x10000001 + i).toString(16).toUpperCase().padStart(8, '0')}`,
     container: 'body',
     text: `Akapit ${i + 1}`,
   }));
   let ledger = createInitialLedger(initialEntries, 1);
-  const issuedKeys = Object.keys(ledger.issued);
-  assert.equal(issuedKeys.length, 2000);
-  assert.equal(issuedKeys[0], initialEntries[50]!.stableId);
-  assert.equal(issuedKeys.at(-1), initialEntries[2049]!.stableId);
-  assert.match(ledger.issued[issuedKeys[0]!]!, /^[0-9a-f]{12}$/);
+  // F3: all 2100 active paragraphs are preserved in issued (none evicted).
+  assert.equal(Object.keys(ledger.issued).length, 2100);
+  assert.ok(ledger.issued[initialEntries[0]!.stableId]);
+  assert.ok(ledger.issued[initialEntries[2099]!.stableId]);
+  assert.match(ledger.issued[initialEntries[0]!.stableId]!, /^[0-9a-f]{12}$/);
 
-  // Remove 2050 paragraphs across two revisions: rev 2 removes first 100, rev 3 removes remaining 1950.
+  // Remove 2050 paragraphs across two revisions: rev 2 removes first 100, rev 3 removes next 1950 (leaving 50 active).
   const midEntries = initialEntries.slice(100);
   ledger = advanceParagraphIdLedger(ledger, initialEntries, midEntries, 2);
   assert.equal(Object.keys(ledger.removed).length, 100);
 
-  const finalEntries: ParagraphLedgerEntry[] = [
-    { anchorId: 'p_001', stableId: 'pid_20000001', container: 'body', text: 'Ostatni.' },
-  ];
+  const finalEntries = initialEntries.slice(2050);
   ledger = advanceParagraphIdLedger(ledger, midEntries, finalEntries, 3);
+  // 2050 historical removed -> capped at 2000 (first 50 from rev 2 evicted; rev 3 kept).
   assert.equal(Object.keys(ledger.removed).length, 2000);
-  // First 50 from rev 2 evicted; entries from rev 3 kept.
   assert.equal(ledger.removed[initialEntries[0]!.stableId], undefined);
   assert.equal(ledger.removed[initialEntries[49]!.stableId], undefined);
   assert.ok(ledger.removed[initialEntries[50]!.stableId]);
   assert.ok(ledger.removed[initialEntries[2049]!.stableId]);
+  // Issued keeps all 50 active paragraphs + at most 2000 historical entries.
+  assert.equal(Object.keys(ledger.issued).length, 2050);
+  for (const active of finalEntries) {
+    assert.ok(ledger.issued[active.stableId], `active ${active.stableId} must never be evicted`);
+  }
 });
 
-test('D17 carryForwardLedgerOnEpochBump preserves removed, marks missing and text-changed ids removed (M1)', () => {
+test('D17 carryForwardLedgerOnEpochBump preserves removed, marks missing and context-changed ids removed (M1 / F1)', () => {
   const initial: ParagraphLedgerEntry[] = [
-    { anchorId: 'p_001', stableId: 'pid_10000001', container: 'body', text: 'Bez zmian.' },
-    { anchorId: 'p_002', stableId: 'pid_10000002', container: 'body', text: 'Stara treść.' },
-    { anchorId: 'p_003', stableId: 'pid_00000001', container: 'body', text: 'Wstawiony.' },
+    { anchorId: 'p_001', stableId: 'pid_10000001', container: 'body', text: 'Bez zmian 1.' },
+    { anchorId: 'p_002', stableId: 'pid_10000002', container: 'body', text: 'Bez zmian 2.' },
+    { anchorId: 'p_003', stableId: 'pid_10000003', container: 'body', text: 'Stara treść.' },
+    { anchorId: 'p_004', stableId: 'pid_00000001', container: 'body', text: 'Wstawiony.' },
   ];
   let ledger = createInitialLedger(initial, 1, 2);
   ledger = { ...ledger, removed: { pid_10000099: { kind: 'removed', rev: 1 } } };
 
   const afterReload: ParagraphLedgerEntry[] = [
-    { anchorId: 'p_001', stableId: 'pid_10000001', container: 'body', text: 'Bez zmian.' },
-    { anchorId: 'p_002', stableId: 'pid_10000002', container: 'body', text: 'Zupełnie nowa treść po Google Docs.' },
+    { anchorId: 'p_001', stableId: 'pid_10000001', container: 'body', text: 'Bez zmian 1.' },
+    { anchorId: 'p_002', stableId: 'pid_10000002', container: 'body', text: 'Bez zmian 2.' },
+    { anchorId: 'p_003', stableId: 'pid_10000003', container: 'body', text: 'Zupełnie nowa treść po Google Docs.' },
   ];
   const carried = carryForwardLedgerOnEpochBump({
     previousLedger: ledger,
@@ -186,12 +192,13 @@ test('D17 carryForwardLedgerOnEpochBump preserves removed, marks missing and tex
   assert.equal(carried.epoch, 2);
   assert.deepEqual(carried.removed['pid_10000099'], { kind: 'removed', rev: 1 }, 'keeps prior removed entries');
   assert.deepEqual(carried.removed['pid_00000001'], { kind: 'removed', rev: 1 }, 'marks vanished issued id removed');
-  assert.deepEqual(carried.removed['pid_10000002'], { kind: 'removed', rev: 1 }, 'marks text-changed id removed');
-  assert.equal(carried.removed['pid_10000001'], undefined, 'unchanged paragraph stays valid');
+  assert.deepEqual(carried.removed['pid_10000003'], { kind: 'removed', rev: 1 }, 'marks text-changed id removed');
+  assert.deepEqual(carried.removed['pid_10000002'], { kind: 'removed', rev: 1 }, 'marks neighbor-changed id removed (F1)');
+  assert.equal(carried.removed['pid_10000001'], undefined, 'paragraph with unchanged text & neighbors stays valid');
 
   const unchangedRes = resolveStableId({ stableId: 'pid_10000001', entries: afterReload, ledger: carried, docRevision: 1, tool: 'propose_edit' });
   assert.equal(unchangedRes.ok, true);
-  const changedRes = resolveStableId({ stableId: 'pid_10000002', entries: afterReload, ledger: carried, docRevision: 1, tool: 'propose_edit' });
+  const changedRes = resolveStableId({ stableId: 'pid_10000003', entries: afterReload, ledger: carried, docRevision: 1, tool: 'propose_edit' });
   assert.equal(changedRes.ok, false);
   if (!changedRes.ok) {
     assert.equal(changedRes.code, 'ambiguous');
@@ -204,16 +211,25 @@ test('D17 carryForwardLedgerOnEpochBump preserves removed, marks missing and tex
     assert.match(notFoundRes.reason, /w aktualnej wersji 1 dokumentu/);
     assert.doesNotMatch(notFoundRes.reason, /wszystkie|rev\./);
   }
+
+  // F2: acknowledgeInspectedStableIds drops returned present ids from removed while keeping vanished ones
+  const ack = acknowledgeInspectedStableIds(carried, afterReload, ['pid_10000003']);
+  assert.equal(ack.changed, true);
+  assert.equal(ack.ledger.removed['pid_10000003'], undefined);
+  assert.ok(ack.ledger.removed['pid_10000002'], 'unreturned id stays in removed');
+  assert.ok(ack.ledger.removed['pid_00000001'], 'vanished id stays in removed');
+  assert.equal(ack.ledger.issued['pid_10000003'], computeContextFingerprints(afterReload).get('pid_10000003'));
 });
 
 test('D17 sanitizeParagraphIdLedger tolerates missing, legacy array-issued, or malformed sidecar data', () => {
   const current: ParagraphLedgerEntry[] = [
     { anchorId: 'p_001', stableId: 'pid_10000001', container: 'body', text: 'Alfa' },
   ];
+  const expectedFp = computeContextFingerprints(current).get('pid_10000001')!;
   assert.deepEqual(sanitizeParagraphIdLedger(undefined, current), {
     epoch: 1,
     rev: 1,
-    issued: { pid_10000001: hashParagraphText('Alfa') },
+    issued: { pid_10000001: expectedFp },
     removed: {},
   });
 
@@ -236,7 +252,7 @@ test('D17 sanitizeParagraphIdLedger tolerates missing, legacy array-issued, or m
   assert.equal(restored.rev, 5);
   assert.deepEqual(restored.issued, {
     pid_00000001: '',
-    pid_10000001: hashParagraphText('Alfa'),
+    pid_10000001: expectedFp,
   });
   assert.deepEqual(restored.removed, {
     pid_00000001: { kind: 'removed', rev: 4 },

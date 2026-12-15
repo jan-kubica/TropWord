@@ -624,7 +624,8 @@ test('D17: old sidecars without paragraphIds load cleanly, and R-WC1 external re
   await withWorkspace(async (dir) => {
     const body =
       '<w:p w14:paraId="79000001"><w:r><w:t>Akapit pierwszy.</w:t></w:r></w:p>' +
-      '<w:p w14:paraId="79000002"><w:r><w:t>Akapit drugi.</w:t></w:r></w:p>';
+      '<w:p w14:paraId="79000002"><w:r><w:t>Akapit drugi.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="79000003"><w:r><w:t>Akapit trzeci.</w:t></w:r></w:p>';
     const originalBytes = await makeDocx(body);
     fs.writeFileSync(path.join(dir, 'stary.docx'), originalBytes);
 
@@ -669,23 +670,26 @@ test('D17: old sidecars without paragraphIds load cleanly, and R-WC1 external re
       // Step 3: Externally modify stary.asystent.docx on disk (R-WC1) and reloadDocument!
       const externalBytes = await makeDocx(
         '<w:p w14:paraId="79000001"><w:r><w:t>Akapit pierwszy zmieniony w Wordzie.</w:t></w:r></w:p>' +
-        '<w:p w14:paraId="79000002"><w:r><w:t>Akapit drugi.</w:t></w:r></w:p>',
+        '<w:p w14:paraId="79000002"><w:r><w:t>Akapit drugi.</w:t></w:r></w:p>' +
+        '<w:p w14:paraId="79000003"><w:r><w:t>Akapit trzeci.</w:t></w:r></w:p>',
       );
       fs.writeFileSync(path.join(dir, 'stary.asystent.docx'), externalBytes);
 
       await hub2.reloadDocument(opened.docId, { confirm: true });
-      // Save working copy so the bumped epoch + cleared ledger is persisted to sidecar.
+      // Save working copy so the bumped epoch + carried-forward ledger is persisted to sidecar.
       await hub2.saveWorkingCopy(opened.docId);
 
       const sidecarAfterReload = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as PersistedSessionSidecar;
       assert.equal(sidecarAfterReload.paragraphIds?.epoch, 2, 'external reload bumped epoch');
-      // M1: prior removed entries are carried forward, and externally text-changed pid_79000001 is also marked removed.
+      // M1 / F1: prior removed entries carried forward; externally changed pid_79000001 and neighbor pid_79000002 marked removed;
+      // distant unchanged paragraph pid_79000003 (unchanged text & neighbors) remains valid immediately.
       assert.ok(sidecarAfterReload.paragraphIds?.removed[ins.stableId!], 'prior removed id carried forward across external reload');
       assert.ok(sidecarAfterReload.paragraphIds?.removed['pid_79000001'], 'externally modified paragraph marked removed');
-      assert.equal(sidecarAfterReload.paragraphIds?.removed['pid_79000002'], undefined, 'unchanged paragraph remains valid');
+      assert.ok(sidecarAfterReload.paragraphIds?.removed['pid_79000002'], 'neighbor of externally modified paragraph marked removed (F1)');
+      assert.equal(sidecarAfterReload.paragraphIds?.removed['pid_79000003'], undefined, 'distant unchanged paragraph remains valid');
       assert.ok(Object.keys(sidecarAfterReload.paragraphIds!.issued).length <= PARAGRAPH_ID_LEDGER_CAP);
 
-      // Trying to target externally changed pid_79000001 is refused as ambiguous; unchanged pid_79000002 still works.
+      // Trying to target externally changed pid_79000001 is refused as ambiguous before inspect_document; distant pid_79000003 still works.
       const changedRefused = (await hub2.executeMcpTool('propose_edit', {
         docId: opened.docId,
         anchorId: 'pid_79000001',
@@ -698,20 +702,20 @@ test('D17: old sidecars without paragraphIds load cleanly, and R-WC1 external re
 
       const unchangedOk = (await hub2.executeMcpTool('propose_edit', {
         docId: opened.docId,
-        anchorId: 'pid_79000002',
-        oldText: 'drugi',
-        newText: 'DRUGI',
+        anchorId: 'pid_79000003',
+        oldText: 'trzeci',
+        newText: 'TRZECI',
         reason: 'Edycja niezmienionego akapitu',
       })) as ProposalResult;
       assert.equal(unchangedOk.status, 'applied');
-      assert.equal(unchangedOk.stableId, 'pid_79000002');
+      assert.equal(unchangedOk.stableId, 'pid_79000003');
     } finally {
       await hub2.close();
     }
   });
 });
 
-test('D17 M1 regression: resetToOriginal carries ledger forward so reissued pid_00000001 is refused as ambiguous', async () => {
+test('D17 M1 + F2 regression: resetToOriginal carries ledger forward, refuses reissued pid_00000001, and inspect_document re-validates present ids', async () => {
   await withWorkspace(async (dir) => {
     const body =
       '<w:p w14:paraId="60000001"><w:r><w:t>Akapit pierwszy.</w:t></w:r></w:p>' +
@@ -732,6 +736,22 @@ test('D17 M1 regression: resetToOriginal carries ledger forward so reissued pid_
 
       await hub.resetToOriginal(opened.docId);
 
+      // F1/F2: before inspect_document, pid_60000001 (neighbor vanished on reset) is refused as ambiguous
+      const preInspect = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_60000001',
+        oldText: 'pierwszy',
+        newText: 'PIERWSZY',
+        reason: 'Przed inspect',
+      })) as ProposalResult;
+      assert.equal(preInspect.status, 'rejected');
+      assert.match(preInspect.reason ?? '', /niejednoznaczny/);
+
+      // F2: inspect_document acknowledges present ids (pid_60000001, pid_60000002), while vanished pid_00000001 stays in removed!
+      const inspected = (await hub.executeMcpTool('inspect_document', { docId: opened.docId })) as InspectResult;
+      assert.equal(inspected.anchors.length, 2);
+
+      // Now pid_60000002 applies cleanly, AND Folio reissues pid_00000001 on p_003
       const ins2 = (await hub.executeMcpTool('propose_insert_paragraph', {
         docId: opened.docId,
         afterAnchorId: 'pid_60000002',
@@ -742,6 +762,7 @@ test('D17 M1 regression: resetToOriginal carries ledger forward so reissued pid_
       assert.equal(ins2.anchorId, 'p_003');
       assert.equal(ins2.stableId, 'pid_00000001');
 
+      // Stale agent targeting old pid_00000001 (without re-inspecting after ins2) is STILL refused as ambiguous!
       const staleComment = (await hub.executeMcpTool('propose_comment', {
         docId: opened.docId,
         anchorId: ins1.stableId!,
@@ -752,6 +773,18 @@ test('D17 M1 regression: resetToOriginal carries ledger forward so reissued pid_
       assert.match(staleComment.reason ?? '', /niejednoznaczny/);
       assert.match(staleComment.reason ?? '', /pid_00000001/);
       assert.match(staleComment.reason ?? '', /p_003/);
+
+      // F2: pid_60000001 also works cleanly after the earlier inspect_document
+      const postInspect = (await hub.executeMcpTool('propose_edit', {
+        docId: opened.docId,
+        anchorId: 'pid_60000001',
+        oldText: 'pierwszy',
+        newText: 'PIERWSZY',
+        reason: 'Po inspect',
+      })) as ProposalResult;
+      assert.equal(postInspect.status, 'applied');
+      assert.equal(postInspect.anchorId, 'p_001');
+      assert.equal(postInspect.stableId, 'pid_60000001');
     } finally {
       await hub.close();
     }
@@ -784,7 +817,7 @@ test('D17 M1 regression: reloadDocument after lawyer deleted paragraph externall
 
       const ins2 = (await hub.executeMcpTool('propose_insert_paragraph', {
         docId: opened.docId,
-        afterAnchorId: 'pid_61000002',
+        afterAnchorId: 'p_002',
         text: 'Klauzula B inna.',
         reason: 'Wstawienie B',
       })) as ProposalResult;
@@ -808,53 +841,103 @@ test('D17 M1 regression: reloadDocument after lawyer deleted paragraph externall
   });
 });
 
-test('D17 M1 regression: Google Docs round-trip renumbering paraIds from 00000001 refuses shifted ids as ambiguous', async () => {
+test('D17 F1 regression: Google Docs renumbering across identical clauses ("nie dotyczy"), empty paragraphs, and table cells ("—") refuses shifted ids', async () => {
   await withWorkspace(async (dir) => {
-    const originalBody =
-      '<w:p w14:paraId="00000001"><w:r><w:t>Paragraf pierwszy.</w:t></w:r></w:p>' +
-      '<w:p w14:paraId="00000002"><w:r><w:t>Paragraf drugi.</w:t></w:r></w:p>' +
-      '<w:p w14:paraId="00000003"><w:r><w:t>Paragraf trzeci.</w:t></w:r></w:p>';
-    fs.writeFileSync(path.join(dir, 'gdocs.docx'), await makeDocx(originalBody));
+    // Variant 1: Opus's exact probe — duplicate "nie dotyczy" clauses shifted when "Wstęp." is deleted & renumbered from 01
+    const origDup =
+      '<w:p w14:paraId="00000001"><w:r><w:t>Wstęp.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="00000002"><w:r><w:t>nie dotyczy</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="00000003"><w:r><w:t>nie dotyczy</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="00000004"><w:r><w:t>Koniec.</w:t></w:r></w:p>';
+    fs.writeFileSync(path.join(dir, 'f1-dup.docx'), await makeDocx(origDup));
+
+    // Variant 2: Run of 4 empty paragraphs + table cells "—" shifted on row/paragraph deletion & renumbering
+    const origEmptyAndTable =
+      '<w:p w14:paraId="00000001"><w:r><w:t>Wstęp.</w:t></w:r></w:p>' +
+      '<w:p w14:paraId="00000002"/>' +
+      '<w:p w14:paraId="00000003"/>' +
+      '<w:p w14:paraId="00000004"/>' +
+      '<w:p w14:paraId="00000005"/>' +
+      '<w:p w14:paraId="00000006"><w:r><w:t>Koniec.</w:t></w:r></w:p>' +
+      '<w:tbl>' +
+      '<w:tr><w:tc><w:p w14:paraId="00000007"><w:r><w:t>Wiersz 1</w:t></w:r></w:p></w:tc><w:tc><w:p w14:paraId="00000008"><w:r><w:t>—</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:p w14:paraId="00000009"><w:r><w:t>Wiersz 2</w:t></w:r></w:p></w:tc><w:tc><w:p w14:paraId="0000000A"><w:r><w:t>—</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:p w14:paraId="0000000B"><w:r><w:t>Wiersz 3</w:t></w:r></w:p></w:tc><w:tc><w:p w14:paraId="0000000C"><w:r><w:t>—</w:t></w:r></w:p></w:tc></w:tr>' +
+      '</w:tbl>';
+    fs.writeFileSync(path.join(dir, 'f1-empty-tbl.docx'), await makeDocx(origEmptyAndTable));
 
     const hub = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
     try {
-      const opened = await hub.openDocument('gdocs.docx', 'review');
-      await hub.saveWorkingCopy(opened.docId);
-
-      // Google Docs round-trip deletes first paragraph and renumbers remaining paragraphs from 00000001
-      const gdocsBytes = await makeDocx(
-        '<w:p w14:paraId="00000001"><w:r><w:t>Paragraf drugi.</w:t></w:r></w:p>' +
-        '<w:p w14:paraId="00000002"><w:r><w:t>Paragraf trzeci.</w:t></w:r></w:p>',
+      // Check Variant 1 ("nie dotyczy")
+      const o1 = await hub.openDocument('f1-dup.docx', 'review');
+      await hub.saveWorkingCopy(o1.docId);
+      const gdocsDup = await makeDocx(
+        '<w:p w14:paraId="00000001"><w:r><w:t>nie dotyczy</w:t></w:r></w:p>' +
+        '<w:p w14:paraId="00000002"><w:r><w:t>nie dotyczy</w:t></w:r></w:p>' +
+        '<w:p w14:paraId="00000003"><w:r><w:t>Koniec.</w:t></w:r></w:p>',
       );
-      fs.writeFileSync(path.join(dir, 'gdocs.asystent.docx'), gdocsBytes);
-      await hub.reloadDocument(opened.docId, { confirm: true });
+      fs.writeFileSync(path.join(dir, 'f1-dup.asystent.docx'), gdocsDup);
+      await hub.reloadDocument(o1.docId, { confirm: true });
 
-      const hitRenumbered = (await hub.executeMcpTool('propose_comment', {
-        docId: opened.docId,
-        anchorId: 'pid_00000001',
-        quote: 'Paragraf',
-        body: 'Uwaga do starego pierwszego.',
+      const shiftedDup = (await hub.executeMcpTool('propose_edit', {
+        docId: o1.docId,
+        anchorId: 'pid_00000002',
+        oldText: 'nie dotyczy',
+        newText: 'dotyczy',
+        reason: 'Próba na przesuniętym duplikacie',
       })) as ProposalResult;
-      assert.equal(hitRenumbered.status, 'rejected');
-      assert.match(hitRenumbered.reason ?? '', /niejednoznaczny/);
+      assert.equal(shiftedDup.status, 'rejected', 'pid_00000002 must NOT silently land on old 03');
+      assert.match(shiftedDup.reason ?? '', /niejednoznaczny/);
 
-      const hitVanished = (await hub.executeMcpTool('propose_comment', {
-        docId: opened.docId,
-        anchorId: 'pid_00000003',
-        quote: 'Paragraf',
-        body: 'Uwaga do trzeciego.',
+      // Check Variant 2 (empty paragraphs + table cell "—")
+      const o2 = await hub.openDocument('f1-empty-tbl.docx', 'review');
+      await hub.saveWorkingCopy(o2.docId);
+      // Delete "Wstęp." and row 1, renumber all remaining paragraphs from 00000001
+      const gdocsEmptyTbl = await makeDocx(
+        '<w:p w14:paraId="00000001"/>' +
+        '<w:p w14:paraId="00000002"/>' +
+        '<w:p w14:paraId="00000003"/>' +
+        '<w:p w14:paraId="00000004"/>' +
+        '<w:p w14:paraId="00000005"><w:r><w:t>Koniec.</w:t></w:r></w:p>' +
+        '<w:tbl>' +
+        '<w:tr><w:tc><w:p w14:paraId="00000007"><w:r><w:t>Wiersz 2</w:t></w:r></w:p></w:tc><w:tc><w:p w14:paraId="00000008"><w:r><w:t>—</w:t></w:r></w:p></w:tc></w:tr>' +
+        '<w:tr><w:tc><w:p w14:paraId="00000009"><w:r><w:t>Wiersz 3</w:t></w:r></w:p></w:tc><w:tc><w:p w14:paraId="0000000A"><w:r><w:t>—</w:t></w:r></w:p></w:tc></w:tr>' +
+        '</w:tbl>',
+      );
+      fs.writeFileSync(path.join(dir, 'f1-empty-tbl.asystent.docx'), gdocsEmptyTbl);
+      await hub.reloadDocument(o2.docId, { confirm: true });
+
+      // Middle empty paragraph pid_00000003 had empty prev & empty next both before and after,
+      // yet its same-text ordinal shifted (1 -> 2) so it is caught and refused!
+      const shiftedEmpty = (await hub.executeMcpTool('propose_insert_paragraph', {
+        docId: o2.docId,
+        afterAnchorId: 'pid_00000003',
+        text: 'Wstawiony po pustym.',
+        reason: 'Test pustego akapitu',
       })) as ProposalResult;
-      assert.equal(hitVanished.status, 'rejected');
-      assert.match(hitVanished.reason ?? '', /został usunięty/);
+      assert.equal(shiftedEmpty.status, 'rejected');
+      assert.match(shiftedEmpty.reason ?? '', /niejednoznaczny/);
+
+      // Table cell "—" at pid_00000008 now sits next to "Wiersz 2" instead of "Wiersz 1" -> caught and refused!
+      const shiftedCell = (await hub.executeMcpTool('propose_edit', {
+        docId: o2.docId,
+        anchorId: 'pid_00000008',
+        oldText: '—',
+        newText: '100 PLN',
+        reason: 'Test komórki tabeli',
+      })) as ProposalResult;
+      assert.equal(shiftedCell.status, 'rejected');
+      assert.match(shiftedCell.reason ?? '', /niejednoznaczny/);
     } finally {
       await hub.close();
     }
   });
 });
 
-test('D17 m3 regression: reopen with missing ledger (downgrade round-trip) diffs against X.docx and refuses vanished/changed ids', async () => {
+test('D17 m3 + F2 regression: reopen with missing ledger (downgrade round-trip) refuses changed ids until inspect_document, then applies and persists', async () => {
   await withWorkspace(async (dir) => {
     const origBody =
+      '<w:p w14:paraId="62000000"><w:r><w:t>Wprowadzenie niezmienione.</w:t></w:r></w:p>' +
       '<w:p w14:paraId="62000001"><w:r><w:t>Klauzula niezmieniona.</w:t></w:r></w:p>' +
       '<w:p w14:paraId="62000002"><w:r><w:t>Klauzula podmieniona.</w:t></w:r></w:p>' +
       '<w:p w14:paraId="62000003"><w:r><w:t>Klauzula usunięta.</w:t></w:r></w:p>';
@@ -868,8 +951,9 @@ test('D17 m3 regression: reopen with missing ledger (downgrade round-trip) diffs
       await hub1.close();
     }
 
-    // Simulate a pre-D17 downgrade round-trip: working copy changed (p_002 rewritten, p_003 removed) and sidecar lost paragraphIds
+    // Simulate a pre-D17 downgrade round-trip: working copy changed (p_003 rewritten, p_004 removed) and sidecar lost paragraphIds
     const downgradedDocx = await makeDocx(
+      '<w:p w14:paraId="62000000"><w:r><w:t>Wprowadzenie niezmienione.</w:t></w:r></w:p>' +
       '<w:p w14:paraId="62000001"><w:r><w:t>Klauzula niezmieniona.</w:t></w:r></w:p>' +
       '<w:p w14:paraId="62000002"><w:r><w:t>Inna treść po downgrade.</w:t></w:r></w:p>',
     );
@@ -894,7 +978,7 @@ test('D17 m3 regression: reopen with missing ledger (downgrade round-trip) diffs
       assert.equal(removedRes.status, 'rejected');
       assert.match(removedRes.reason ?? '', /został usunięty/);
 
-      // Rewritten paragraph -> refused as ambiguous
+      // Rewritten paragraph -> refused as ambiguous before inspect_document
       const changedRes = (await hub2.executeMcpTool('propose_comment', {
         docId: reopened.docId,
         anchorId: 'pid_62000002',
@@ -904,16 +988,116 @@ test('D17 m3 regression: reopen with missing ledger (downgrade round-trip) diffs
       assert.equal(changedRes.status, 'rejected');
       assert.match(changedRes.reason ?? '', /niejednoznaczny/);
 
-      // Unchanged paragraph -> still works cleanly via pid_
-      const okRes = (await hub2.executeMcpTool('propose_edit', {
+      // Distant unchanged paragraph (own text & neighbors unchanged) -> works immediately
+      const okUnchanged = (await hub2.executeMcpTool('propose_edit', {
         docId: reopened.docId,
-        anchorId: 'pid_62000001',
-        oldText: 'niezmieniona',
-        newText: 'zaktualizowana',
+        anchorId: 'pid_62000000',
+        oldText: 'niezmienione',
+        newText: 'zaktualizowane',
         reason: 'Test',
       })) as ProposalResult;
-      assert.equal(okRes.status, 'applied');
-      assert.equal(okRes.stableId, 'pid_62000001');
+      assert.equal(okUnchanged.status, 'applied');
+      assert.equal(okUnchanged.stableId, 'pid_62000000');
+
+      // F2: filtered inspect_document matching only pid_62000001 leaves pid_62000002 still refused!
+      await hub2.executeMcpTool('inspect_document', { docId: reopened.docId, sectionFilter: 'pid_62000001' });
+      const stillRefused = (await hub2.executeMcpTool('propose_comment', {
+        docId: reopened.docId,
+        anchorId: 'pid_62000002',
+        quote: 'treść',
+        body: 'Przed pełnym inspect',
+      })) as ProposalResult;
+      assert.equal(stillRefused.status, 'rejected');
+
+      // F2: full inspect_document acknowledges pid_62000002 (drops from removed, persists to sidecar)
+      await hub2.executeMcpTool('inspect_document', { docId: reopened.docId });
+      const persistedAfterInspect = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as PersistedSessionSidecar;
+      assert.equal(persistedAfterInspect.paragraphIds?.removed['pid_62000002'], undefined, 'acknowledged pid dropped from persisted removed');
+      assert.ok(persistedAfterInspect.paragraphIds?.removed['pid_62000003'], 'vanished pid stays in persisted removed');
+
+      // Now pid_62000002 applies cleanly to the right paragraph!
+      const okAfterInspect = (await hub2.executeMcpTool('propose_comment', {
+        docId: reopened.docId,
+        anchorId: 'pid_62000002',
+        quote: 'downgrade',
+        body: 'Komentarz po inspect_document.',
+      })) as ProposalResult;
+      assert.equal(okAfterInspect.status, 'applied');
+      assert.equal(okAfterInspect.anchorId, 'p_003');
+      assert.equal(okAfterInspect.stableId, 'pid_62000002');
+    } finally {
+      await hub2.close();
+    }
+  });
+});
+
+test('D17 F3 regression: 2100-paragraph document never evicts active ids from persisted ledger across fresh reopen + external renumbering', async () => {
+  await withWorkspace(async (dir) => {
+    const N = 2100;
+    const hex = (i: number) => i.toString(16).toUpperCase().padStart(8, '0');
+    const makeBigBody = (startIdx: number, count: number, idOffset = 0) => {
+      const parts: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        parts.push(`<w:p w14:paraId="${hex(i + 1 + idOffset)}"><w:r><w:t>Klauzula numer ${startIdx + i}.</w:t></w:r></w:p>`);
+      }
+      return parts.join('');
+    };
+
+    fs.writeFileSync(path.join(dir, 'big.docx'), await makeDocx(makeBigBody(1, N)));
+
+    const hub1 = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const opened = await hub1.openDocument('big.docx', 'review');
+      await hub1.saveWorkingCopy(opened.docId);
+    } finally {
+      await hub1.close();
+    }
+
+    const sidecarPath = path.join(dir, 'big.asystent.session.json');
+    const savedSidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8')) as PersistedSessionSidecar;
+    assert.equal(Object.keys(savedSidecar.paragraphIds!.issued).length, N, 'all 2100 active ids persisted without eviction');
+    assert.ok(savedSidecar.paragraphIds!.issued[`pid_${hex(1)}`], 'first paragraph id kept in persisted issued');
+    assert.ok(savedSidecar.paragraphIds!.issued[`pid_${hex(N)}`], 'last paragraph id kept in persisted issued');
+
+    // Simulate external Google Docs deleting paragraph 1 and renumbering paragraphs 2..2100 into 00000001..00000833
+    fs.writeFileSync(path.join(dir, 'big.asystent.docx'), await makeDocx(makeBigBody(2, N - 1)));
+
+    const hub2 = new LexDocxHubService(dir, 'Jan Prawnik', { enableDiskWatch: false });
+    try {
+      const reopened = await hub2.openDocument('big.docx', 'review');
+
+      // Paragraph 1 (pid_00000001) would have been evicted under a flat 2000 cap; now it is protected and refused!
+      const firstRefused = (await hub2.executeMcpTool('propose_edit', {
+        docId: reopened.docId,
+        anchorId: `pid_${hex(1)}`,
+        oldText: 'Klauzula',
+        newText: 'Postanowienie',
+        reason: 'Test F3 pierwszy akapit',
+      })) as ProposalResult;
+      assert.equal(firstRefused.status, 'rejected');
+      assert.match(firstRefused.reason ?? '', /niejednoznaczny/);
+
+      // Paragraph 2099 (shifted) is also refused as ambiguous
+      const lateRefused = (await hub2.executeMcpTool('propose_edit', {
+        docId: reopened.docId,
+        anchorId: `pid_${hex(N - 1)}`,
+        oldText: 'Klauzula',
+        newText: 'Postanowienie',
+        reason: 'Test F3 końcowy akapit',
+      })) as ProposalResult;
+      assert.equal(lateRefused.status, 'rejected');
+      assert.match(lateRefused.reason ?? '', /niejednoznaczny/);
+
+      // Vanished id 2100 is refused as removed
+      const vanishedRefused = (await hub2.executeMcpTool('propose_edit', {
+        docId: reopened.docId,
+        anchorId: `pid_${hex(N)}`,
+        oldText: 'Klauzula',
+        newText: 'Postanowienie',
+        reason: 'Test F3 usunięty akapit',
+      })) as ProposalResult;
+      assert.equal(vanishedRefused.status, 'rejected');
+      assert.match(vanishedRefused.reason ?? '', /został usunięty/);
     } finally {
       await hub2.close();
     }
