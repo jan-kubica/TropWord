@@ -287,13 +287,15 @@ export function AuditTab({
 
             {/* Collapsed advisory & grouped typography drawer */}
             {!auditOnlyNeedsAttention && infoFindings.length > 0 && (
-              <div data-testid="audit-info-accordion" className="pt-1 space-y-1.5">
-                <button
-                  type="button"
+              <details
+                data-testid="audit-info-accordion"
+                open={infoExpanded}
+                onToggle={(e) => setInfoExpanded((e.currentTarget as HTMLDetailsElement).open)}
+                className="pt-1 space-y-1.5"
+              >
+                <summary
                   data-testid="audit-info-accordion-toggle"
-                  aria-expanded={infoExpanded}
-                  onClick={() => setInfoExpanded((open) => !open)}
-                  className="w-full px-2.5 py-1.5 rounded-ui border border-rule bg-surface/65 hover:bg-surface text-meta text-muted flex items-center justify-between gap-2 transition-colors"
+                  className="list-none cursor-pointer w-full px-2.5 py-1.5 rounded-ui border border-rule bg-surface/65 hover:bg-surface text-meta text-muted flex items-center justify-between gap-2 transition-colors [&::-webkit-details-marker]:hidden"
                 >
                   <span className="inline-flex items-center gap-1.5 min-w-0">
                     {infoExpanded ? (
@@ -308,75 +310,73 @@ export function AuditTab({
                   <span className="text-[11px] shrink-0">
                     {infoExpanded ? 'Ukryj' : 'Pokaż'}
                   </span>
-                </button>
+                </summary>
 
-                {infoExpanded && (
-                  <div className="space-y-1.5">
-                    {groupedTypography.map(([ruleId, items]) => {
-                      const isRuleOpen = Boolean(expandedTypoRules[ruleId]);
-                      const groupLabel = TYPOGRAPHY_GROUP_LABELS[ruleId] ?? ruleId;
-                      return (
-                        <div
-                          key={ruleId}
-                          data-testid={`audit-typo-group-${ruleId}`}
-                          className="border border-rule rounded-ui bg-paper overflow-hidden"
+                <div className="space-y-1.5 pt-1.5">
+                  {groupedTypography.map(([ruleId, items]) => {
+                    const isRuleOpen = Boolean(expandedTypoRules[ruleId]);
+                    const groupLabel = TYPOGRAPHY_GROUP_LABELS[ruleId] ?? ruleId;
+                    return (
+                      <div
+                        key={ruleId}
+                        data-testid={`audit-typo-group-${ruleId}`}
+                        className="border border-rule rounded-ui bg-paper overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={isRuleOpen}
+                          onClick={() =>
+                            setExpandedTypoRules((prev) => ({ ...prev, [ruleId]: !prev[ruleId] }))
+                          }
+                          className="w-full px-3 py-2 text-left hover:bg-surface transition-colors flex items-center justify-between gap-2 text-meta"
                         >
-                          <button
-                            type="button"
-                            aria-expanded={isRuleOpen}
-                            onClick={() =>
-                              setExpandedTypoRules((prev) => ({ ...prev, [ruleId]: !prev[ruleId] }))
-                            }
-                            className="w-full px-3 py-2 text-left hover:bg-surface transition-colors flex items-center justify-between gap-2 text-meta"
-                          >
-                            <span className="inline-flex items-center gap-1.5 min-w-0">
-                              <span className="trop-dot bg-neutral-dot shrink-0" aria-hidden="true" />
-                              <span className="font-medium text-heading truncate">{groupLabel}</span>
-                              <span className="text-muted tabular-nums shrink-0">
-                                · {formatParagraphCountPl(items.length)}
-                              </span>
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <span className="trop-dot bg-neutral-dot shrink-0" aria-hidden="true" />
+                            <span className="font-medium text-heading truncate">{groupLabel}</span>
+                            <span className="text-muted tabular-nums shrink-0">
+                              · {formatParagraphCountPl(items.length)}
                             </span>
-                            {isRuleOpen ? (
-                              <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
-                            )}
-                          </button>
-                          {isRuleOpen && (
-                            <div className="divide-y divide-rule border-t border-rule">
-                              {items.map((item) => (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  data-audit-finding-id={item.id}
-                                  data-audit-category={item.category}
-                                  onClick={() => onJumpToAnchor(item.anchorId)}
-                                  className="w-full px-3 py-2 text-left hover:bg-surface/70 transition-colors flex items-start justify-between gap-2 text-meta"
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <span className="font-mono text-muted">
-                                      {humanLocationLabel(item.locationLabel, item.anchorId, anchorLabel)}
-                                    </span>
-                                    <p className="text-ink leading-snug">{item.title}</p>
-                                    {item.excerpt && (
-                                      <p className="mt-0.5 text-muted doc-prose italic line-clamp-1">
-                                        {item.excerpt}
-                                      </p>
-                                    )}
-                                  </div>
-                                  <ArrowUpRight className="w-3.5 h-3.5 text-muted shrink-0 mt-0.5" aria-hidden="true" />
-                                </button>
-                              ))}
-                            </div>
+                          </span>
+                          {isRuleOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
                           )}
-                        </div>
-                      );
-                    })}
+                        </button>
+                        {isRuleOpen && (
+                          <div className="divide-y divide-rule border-t border-rule">
+                            {items.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                data-audit-finding-id={item.id}
+                                data-audit-category={item.category}
+                                onClick={() => onJumpToAnchor(item.anchorId)}
+                                className="w-full px-3 py-2 text-left hover:bg-surface/70 transition-colors flex items-start justify-between gap-2 text-meta"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <span className="font-mono text-muted">
+                                    {humanLocationLabel(item.locationLabel, item.anchorId, anchorLabel)}
+                                  </span>
+                                  <p className="text-ink leading-snug">{item.title}</p>
+                                  {item.excerpt && (
+                                    <p className="mt-0.5 text-muted doc-prose italic line-clamp-1">
+                                      {item.excerpt}
+                                    </p>
+                                  )}
+                                </div>
+                                <ArrowUpRight className="w-3.5 h-3.5 text-muted shrink-0 mt-0.5" aria-hidden="true" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
 
-                    {regularInfoFindings.map(renderFindingCard)}
-                  </div>
-                )}
-              </div>
+                  {regularInfoFindings.map(renderFindingCard)}
+                </div>
+              </details>
             )}
           </div>
         </div>

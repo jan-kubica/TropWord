@@ -2288,6 +2288,7 @@ function auditBidiControls(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
 
 /** Zero width space, non-joiner, joiner, word joiner and the byte order mark (U+FEFF) used as a zero width no-break space. */
 const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF]/gu;
+const ZERO_WIDTH_TEST_RE = /[\u200B-\u200D\u2060\uFEFF]/u;
 
 /**
  * Break-it 1.7: invisible characters that change nothing on the page but split a word, a number or a defined term for a search, a
@@ -2301,8 +2302,7 @@ function auditZeroWidthCharacters(entries: FlatParagraphEntry[]): LegalAuditFind
   for (const entry of entries) {
     const text = entry.text;
     if (!text) continue;
-    ZERO_WIDTH_RE.lastIndex = 0;
-    if (!ZERO_WIDTH_RE.test(text)) continue;
+    if (!ZERO_WIDTH_TEST_RE.test(text)) continue;
     const withoutEmoji = text.replace(EMOJI_RE, (token) => ' '.repeat(token.length));
     const hits: Array<{ start: number; code: string }> = [];
     for (const m of withoutEmoji.matchAll(ZERO_WIDTH_RE)) {

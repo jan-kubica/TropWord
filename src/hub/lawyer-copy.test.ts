@@ -40,6 +40,7 @@ function inspector(comments: CommentThread[], tab: 'changes' | 'audit', audit: L
     activeTab: tab,
     activeChangeId: null,
     isAuditing: false,
+    reviewScope: comments.length > 0 ? 'all' : 'assistant',
     onChangeTab: noop,
     onJumpToAnchor: noop,
     onAcceptChange: noop,
