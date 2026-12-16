@@ -28,7 +28,7 @@ Lokalne, w 100% offline narzędzie open-source (dawna nazwa robocza: *LexDocx*) 
 ## Jak o tym myśleć (2 foldery, 2 okna)
 1. **Folder programu (`TropWord`)** — ściągasz z GitHuba **raz** (np. do `~/Apps/TropWord`) i raz budujesz (`npm ci && npm run build`). Nigdy nie trzymasz w nim spraw ani dokumentów klientów.
 2. **Folder Twoich spraw (np. `~/Sprawy/Klient-X`)** — Twój zwykły folder na dysku z plikami `.docx`. TropWord otwiera wskazany katalog (`--workspace`), nigdy nie nadpisuje oryginałów i zapisuje pliki wynikowe obok nich.
-3. **Dwa okna obok siebie:** po jednej stronie Twój czat AI (Claude Desktop, Codex, Claude Code, T3 Code) podpięty przez MCP, po drugiej okno **TropWord** w przeglądarce (`127.0.0.1`, 100% lokalnie). Piszesz z AI, na żywo widzisz prawdziwe **Track Changes** i komentarze, klikasz **Przyjmij / Odrzuć**, robisz **Audyt** i eksportujesz gotowy plik dla klienta.
+3. **Dwa okna obok siebie:** po jednej stronie Twój czat AI (Claude Desktop, Codex, Claude Code, T3 Code) podpięty przez MCP, po drugiej okno **TropWord** w przeglądarce (`127.0.0.1`, 100% lokalnie; układ dwukolumnowy kartka A4 + panel zmian działa już od `768 px` szerokości). Piszesz z AI, na żywo widzisz prawdziwe **Track Changes** i komentarze, klikasz **Przyjmij / Odrzuć**, robisz **Audyt** i eksportujesz gotowy plik dla klienta.
 
 ## Szybki start (Node.js 24+)
 ```bash
@@ -59,9 +59,11 @@ Serwer działa uruchomiony z **dowolnego katalogu**, sam odnajduje działający 
 
 Polecenie: `node /sciezka/do/TropWord/bin/lex-docx-mcp.mjs …` (po `npm link` w katalogu projektu dostępne są polecenia `tropword …` oraz zgodny wstecznie alias `lex-docx-mcp …`).
 
-Udostępniane narzędzia MCP (9, w stałej kolejności): `open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch`, `run_legal_audit`, `apply_typography`, `save_working_copy`. Serwer korzysta z MCP TypeScript SDK 2.x (`serveStdio`): obsługuje jednocześnie klientów w rewizji **2026-07-28** (`server/discover`, bezstanowa koperta `_meta`) oraz starszych klientów **2025-xx** (`initialize`, np. Claude Desktop, Claude Code, Codex, T3 Code, Cursor); obok niezmienionej odpowiedzi tekstowej JSON udostępnia addytywne `outputSchema` i `structuredContent`.
+Udostępniane narzędzia MCP (9, w stałej kolejności): `open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch` (atomowa partia do 50 niezależnych zmian w jednym zapisie), `run_legal_audit`, `apply_typography`, `save_working_copy`. Narzędzia `propose_*` przyjmują stałe identyfikatory akapitów `stableId` (`pid_…`, odporne na dodawanie i usuwanie akapitów wyżej w umowie) oraz kotwice pozycyjne `p_NNN` / `tbl_…`. Serwer korzysta z MCP TypeScript SDK 2.x (`serveStdio`): obsługuje jednocześnie klientów w rewizji **2026-07-28** (`server/discover`, bezstanowa koperta `_meta`) oraz starszych klientów **2025-xx** (`initialize`, np. Claude Desktop, Claude Code, Codex, T3 Code, Cursor); obok niezmienionej odpowiedzi tekstowej JSON udostępnia addytywne `outputSchema` i `structuredContent`.
 
 ## Konfiguracja klientów AI
+
+Gotowe fragmenty z rzeczywistym portem działającego Huba, ścieżką do `bin/lex-docx-mcp.mjs` i nazwiskiem autora możesz też skopiować jednym kliknięciem w aplikacji: **`⋯` → Połączenie z asystentem → Konfiguracja**.
 
 ### Claude Desktop (`claude_desktop_config.json`)
 ```json
@@ -69,7 +71,7 @@ Udostępniane narzędzia MCP (9, w stałej kolejności): `open_document`, `inspe
   "mcpServers": {
     "tropword": {
       "command": "node",
-      "args": ["/sciezka/do/TropWord/bin/lex-docx-mcp.mjs", "--workspace", "/sciezka/do/spraw", "--port", "43123", "--author", "r.pr. Jan Kowalski"]
+      "args": ["/sciezka/do/TropWord/bin/lex-docx-mcp.mjs", "--workspace", "/sciezka/do/spraw", "--port", "43123", "--no-open", "--author", "r.pr. Jan Kowalski"]
     }
   }
 }
@@ -118,7 +120,7 @@ Projekt **TropWord** jest udostępniany na licencji **[Apache License 2.0](LICEN
 ### How It Works (Two Folders, Two Windows)
 1. **Program folder (`TropWord`)** — cloned and built **once** (`npm ci && npm run build`). Keep no client files here.
 2. **Your case folder (e.g., `~/Cases/Client-X`)** — your normal `.docx` folder passed via `--workspace`. Originals stay read-only; working copies and client exports are written alongside them.
-3. **Two windows side by side** — your AI assistant (Claude Desktop, Codex, Claude Code, T3 Code) connected via MCP, and **TropWord** open locally in your browser (`127.0.0.1`) showing live Track Changes, comments, audit, and export.
+3. **Two windows side by side** — your AI assistant (Claude Desktop, Codex, Claude Code, T3 Code) connected via MCP, and **TropWord** open locally in your browser (`127.0.0.1`; side-by-side A4 + change cards layout works from `768 px` width) showing live Track Changes, comments, audit, and export.
 
 ### Quick Start (Node.js 24+)
 ```bash

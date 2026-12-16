@@ -89,9 +89,21 @@ test('R6 B3 window offers Heading 1/2/3 on a file without heading styles and sav
     expect(stylesXml).toMatch(/w:styleId="Heading1"/);
     expect(stylesXml).toMatch(/<w:name\s+w:val="heading 1"\s*\/>/i);
 
-    // The closed picker shows the Polish label, never the raw id.
+    // The closed picker shows the Polish label, never the raw id, and has room without clipping to 84px.
     await expect(styleTrigger).toContainText('Nagłówek 1');
     await expect(styleTrigger).not.toContainText(/Heading/i);
+    const pickerBoxAfter = await styleTrigger.boundingBox();
+    expect(pickerBoxAfter && pickerBoxAfter.width > 84).toBe(true);
+
+    // Dark-mode regression: portaled select popup must use dark theme surface (not white on light text).
+    await page.getByTestId('theme-toggle-btn').click();
+    await styleTrigger.click();
+    const popupBgDark = await page.locator('.folio-default-select-popup').evaluate(
+      (el) => getComputedStyle(el).backgroundColor,
+    );
+    expect(popupBgDark).not.toBe('rgb(255, 255, 255)');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('theme-toggle-btn').click();
 
     // Other pickers on the bar (font, size, zoom) keep their own values, not style labels.
     const others = await page.locator('[role="toolbar"] button[role="combobox"]').allTextContents();

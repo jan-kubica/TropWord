@@ -53,8 +53,8 @@ Szczegółowa specyfikacja znajduje się w [docs/SPECYFIKACJA.md](docs/SPECYFIKA
    - Plik oryginalny `X.docx` jest wyłącznie do odczytu; wszelki zapis odbywa się atomowo do plików pochodnych (`X.asystent.docx`, `X.asystent.session.json`, `X.klient.docx`, `X.final.docx`, `X.redline.docx`).
    - Zmiany śledzone i komentarze innych autorów (drugiej strony) muszą pozostać nienaruszone, dopóki użytkownik sam nie podejmie co do nich decyzji.
    - Eksport dla klienta podlega skanowi wycieków tożsamości asystenta i metadanych.
-4. **Kontrakt 8 narzędzi MCP i nazw plików.**
-   Nazwy i semantyka 8 narzędzi MCP (`open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `run_legal_audit`, `apply_typography`, `save_working_copy`) oraz konwencja plików pobocznych w folderze sprawy mogą być rozwijane wyłącznie addytywnie i zgodnie ze specyfikacją.
+4. **Kontrakt 9 narzędzi MCP i nazw plików.**
+   Nazwy i semantyka 9 narzędzi MCP (`open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch`, `run_legal_audit`, `apply_typography`, `save_working_copy`) oraz konwencja plików pobocznych w folderze sprawy mogą być rozwijane wyłącznie addytywnie i zgodnie ze specyfikacją.
 5. **Testy razem ze zmianą (test-first).**
    Każda poprawka błędu i nowa funkcja powinna zawierać test regresyjny, który zawodzi bez poprawki i przechodzi po jej wprowadzeniu. Komunikaty widoczne dla prawnika muszą dokładnie opisywać to, co kod faktycznie sprawdził.
 6. **Zależności i atrybucja.**
@@ -91,7 +91,7 @@ W odpowiednim pliku `OPIS.md` wpisz źródło, licencję (lub podstawę prawną)
   1. **Synthetic or public data only** — never commit or paste real contracts, client data, personal details, or local home-directory paths.
   2. **Offline-only** — no outbound network requests, no external CDNs/fonts, no API keys; the Hub binds strictly to loopback.
   3. **Read-only originals & foreign-change guard** — never modify `X.docx` in place, preserve third-party tracked changes/comments, and maintain the export leak scan.
-  4. **Additive-only contracts** — preserve the 8 MCP tools and sidecar naming conventions documented in `docs/SPECYFIKACJA.md`.
+  4. **Additive-only contracts** — preserve the 9 MCP tools (`open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch`, `run_legal_audit`, `apply_typography`, `save_working_copy`) and sidecar naming conventions documented in `docs/SPECYFIKACJA.md`.
   5. **Regression tests & notices** — include tests with every fix/feature, document provenance + license + SHA-256 for any new fixture in `OPIS.md`, and update `THIRD-PARTY-NOTICES.md` when adding dependencies.
 - **Security issues:** report privately per [SECURITY.md](SECURITY.md).
 - **License:** [Apache-2.0](LICENSE) (see [NOTICE](NOTICE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). Contributions are accepted under the same license.

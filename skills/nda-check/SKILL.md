@@ -1,14 +1,14 @@
 ---
 name: nda-check
-description: Szybki audyt umowy o zachowaniu poufności (NDA) według checklisty prawniczej z użyciem narzędzi MCP LexDocx.
+description: Szybki audyt umowy o zachowaniu poufności (NDA) według checklisty prawniczej z użyciem narzędzi MCP TropWord.
 ---
 
 # Audyt umowy NDA (NDA Check)
 
 ## Checklista i kroki MCP
 
-1. Wywołaj `open_document` (tryb `"review"`) oraz `inspect_document` (`includeTables: true`).
-2. Zweryfikuj 6 obowiązkowych punktów NDA:
+1. Wywołaj `open_document` (tryb `"review"`) oraz `inspect_document` (`includeTables: true`). Preferuj stałe identyfikatory akapitów `stableId` (`pid_…`).
+2. Zweryfikuj 6 obowiązkowych punktów NDA (przy 3 lub więcej niezależnych poprawkach/komentarzach połącz je w jedno wywołanie **`propose_batch`**, najwyżej jedna operacja na akapit):
    - **Zakres Informacji Poufnych**: czy zawiera wyłączenia standardowe (informacje publiczne, niezależnie opracowane, ujawnienie na żądanie sądu/organu).
    - **Okres obowiązywania**: unikaj zobowiązań bezterminowych (ryzyko wypowiedzenia z art. 365(1) k.c.) — proponuj 3–5 lat przez `propose_edit`.
    - **Wzajemność (mutual vs one-way)**: oceń symetrię obowiązków stron.

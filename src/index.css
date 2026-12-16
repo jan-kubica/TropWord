@@ -507,7 +507,8 @@
  * The rendered .docx document page (.layout-page) itself is pinned to real paper and ink
  * so the real document stays untouched in both light and dark mode.
  */
-.lexdocx-folio .folio-root {
+.lexdocx-folio .folio-root,
+.folio-default-select-positioner.folio-root {
   --background: var(--bar-bg);
   --foreground: var(--text);
   --muted: var(--surface);
@@ -608,8 +609,10 @@
   min-width: 0;
 }
 
-/* Polish style names ("Akapit z listą", "Nagłówek 1") need enough room so labels never truncate to "Nagłówe…". */
-.lexdocx-folio [role="toolbar"] .folio-style-picker {
+/* Polish style names ("Akapit z listą", "Nagłówek 1") need enough room so labels never truncate to "Nagłówe…".
+   Match button.folio-style-picker specificity so it overrides button[role="combobox"] (max-width: 84px). */
+.lexdocx-folio [role="toolbar"] button.folio-style-picker,
+.lexdocx-folio [role="toolbar"] .folio-default-select-trigger.folio-style-picker {
   max-width: 152px;
 }
 
