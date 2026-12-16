@@ -244,11 +244,11 @@ export function ScopeFilterRow({
   onStepChange,
 }: ScopeFilterRowProps) {
   return (
-          <div className="shrink-0 px-2.5 xl:px-3 py-1.5 bg-bar border-b border-rule flex items-center justify-between gap-1.5">
+          <div className="shrink-0 px-2.5 xl:px-3 py-1.5 bg-bar border-b border-rule flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1">
             <div
               role="group"
               aria-label="Zakres przeglądu"
-              className="inline-flex flex-nowrap items-center gap-0.5 p-0.5 bg-surface rounded-ui min-w-0"
+              className="inline-flex flex-nowrap items-center gap-0.5 p-0.5 bg-surface rounded-ui max-w-full shrink-0"
             >
               <button
                 type="button"
@@ -300,7 +300,7 @@ export function ScopeFilterRow({
             </div>
 
             {visibleChangesCount > 0 && (
-              <div className="inline-flex items-center gap-0.5 shrink-0">
+              <div className="inline-flex items-center gap-0.5 shrink-0 ml-auto">
                 {onStepChange && (
                   <button
                     type="button"

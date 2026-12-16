@@ -9,6 +9,7 @@ import { formatCompareRefusalReason } from './CompareVersionsModal';
 import { RedlinePreviewPanel, redlineChangePlaceholder } from './RedlinePreviewPanel';
 import { ChangeCard } from './inspector/ChangeCard';
 import { CommentsSummary } from './inspector/CommentsSummary';
+import { ScopeFilterRow } from './inspector/InspectorTabsHeader';
 import { NoticeHost } from './NoticeHost';
 import { pushNotice, resetNoticeStoreForTests } from '../app/notice-store';
 import { formatCompareEngineError } from '../core/compare-versions';
@@ -323,4 +324,23 @@ test('Hydrogen QA P2-3: McpConnectModal does not treat placeholder Prawnik edit 
   });
   assert.equal(presets.some((p) => p.id === 'foreign_track_change_guard'), false);
   assert.equal(presets.some((p) => p.id === 'typography_guard'), true);
+});
+
+test('ScopeFilterRow wraps cleanly so 3-digit change counts never overlap the < 1 / N > stepper', () => {
+  const html = renderToStaticMarkup(
+    createElement(ScopeFilterRow, {
+      scope: 'assistant',
+      assistantCount: 1,
+      attentionTotalCount: 64,
+      trackedChangesCount: 223,
+      visibleChangesCount: 1,
+      activeChangeIndex: 0,
+      onSetScope: noop,
+      onStepChange: noop,
+    }),
+  );
+  assert.match(html, /flex flex-wrap items-center justify-between/);
+  assert.match(html, /ml-auto/);
+  assert.match(html, /Wszystkie.*223/);
+  assert.match(html, /1 \/ 1/);
 });
