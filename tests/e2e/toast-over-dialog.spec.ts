@@ -30,9 +30,9 @@ test('a toast shown while the export dialog is open is visible above the dialog 
     expect(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('[data-testid="info-toast"]'), { x: box.x + box.width / 2, y: box.y + box.height / 2 })).toBe(true);
     await toast.getByRole('button', { name: 'Zamknij komunikat' }).click({ trial: true });
 
-    // Still bottom-centre of the window.
+    // Bottom-left of the window (QA-Grok P2-3: stays clear of centered modals and contract clauses).
     const viewport = page.viewportSize()!;
-    expect(Math.abs(box.x + box.width / 2 - viewport.width / 2)).toBeLessThan(2);
+    expect(box.x).toBeLessThan(32);
     expect(box.y + box.height).toBeGreaterThan(viewport.height * 0.8);
 
     await toast.getByRole('button', { name: 'Zamknij komunikat' }).click();
