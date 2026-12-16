@@ -128,7 +128,7 @@ function getVisibleText(paragraph: ParagraphBlock): string {
   const parts: string[] = [];
   let pendingSeparator = false;
   for (const segment of paragraph.segments) {
-    if (segment.type === 'del') continue;
+    if (segment.type === 'del' || segment.hidden) continue;
     if (!segment.text) {
       if (segment.inlineElementName && SPACING_INLINE_ELEMENT_RE.test(segment.inlineElementName)) {
         pendingSeparator = true;
@@ -420,17 +420,27 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
   // never O(entries × definedTerms) (3 000 unique definitions used to take >10 s).
   type DefEntry = { term: string; stem: string; anchorId: string; locationLabel: string; count: number };
   const defsByFirstStem = new Map<string, DefEntry[]>();
+  const shortMultiWordDefs: Array<{ def: DefEntry; stemWords: string[] }> = [];
   const definedFirstStems = new Set<string>();
+  const definedMultiWordPairs = new Set<string>();
   const definedTermsLower = new Set<string>();
   for (const def of definedTerms.values()) {
-    const firstStem = def.stem.split(/\s+/)[0] ?? '';
+    const stemWords = def.stem.split(/\s+/).filter(Boolean);
+    const firstStem = stemWords[0] ?? '';
     definedTermsLower.add(def.term.toLowerCase());
+    if (stemWords.length >= 2) {
+      for (let i = 0; i < stemWords.length - 1; i += 1) {
+        definedMultiWordPairs.add(`${stemWords[i]} ${stemWords[i + 1]}`);
+      }
+    }
     if (firstStem) {
       definedFirstStems.add(firstStem);
       if (firstStem.length >= 4) {
         const bucket = defsByFirstStem.get(firstStem);
         if (bucket) bucket.push(def);
         else defsByFirstStem.set(firstStem, [def]);
+      } else if (stemWords.length >= 2) {
+        shortMultiWordDefs.push({ def, stemWords });
       }
     }
   }
@@ -460,6 +470,21 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
         const defs = defsByFirstStem.get(stem);
         if (defs) {
           for (const def of defs) def.count += 1;
+        }
+      }
+    }
+    if (shortMultiWordDefs.length > 0) {
+      const entryStems = Array.from(entry.text.matchAll(/\p{L}{2,}/gu), (wm) => normalizePolishStem(wm[0]));
+      for (const { def, stemWords } of shortMultiWordDefs) {
+        for (let i = 0; i <= entryStems.length - stemWords.length; i += 1) {
+          let allMatch = true;
+          for (let k = 0; k < stemWords.length; k += 1) {
+            if (entryStems[i + k] !== stemWords[k]) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (allMatch) def.count += 1;
         }
       }
     }
@@ -516,12 +541,15 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
         const words = candidate.split(/\s+/);
 
         if (words.length === 2) {
+          const w0Stem = normalizePolishStem(words[0]);
+          const w1Stem = normalizePolishStem(words[1]);
+          if (definedMultiWordPairs.has(`${w0Stem} ${w1Stem}`)) continue;
           const w0Known =
             IGNORED_CAPITALIZED_TERMS.has(words[0]) ||
-            definedFirstStems.has(normalizePolishStem(words[0]));
+            definedFirstStems.has(w0Stem);
           const w1Known =
             IGNORED_CAPITALIZED_TERMS.has(words[1]) ||
-            definedFirstStems.has(normalizePolishStem(words[1]));
+            definedFirstStems.has(w1Stem);
           if (w0Known && w1Known) continue;
           if (w0Known && !w1Known) candidate = words[1];
           else if (!w0Known && w1Known) candidate = words[0];
@@ -1993,12 +2021,12 @@ export function typographyUpdates(model: DocumentModel, scope: TypographyScope):
       plain = [];
     };
     for (const seg of para.segments) {
-      if (seg.type === 'text' && !seg.rawInlineXml && scope === 'full_clean_no_track_changes') {
+      if (seg.type === 'text' && !seg.rawInlineXml && !seg.hidden && scope === 'full_clean_no_track_changes') {
         plain.push(seg);
         continue;
       }
       flushPlain();
-      if (seg.type !== 'ins' || seg.rawRevisionXml || (seg.author && seg.author !== 'Asystent')) continue;
+      if (seg.type !== 'ins' || seg.hidden || seg.rawRevisionXml || (seg.author && seg.author !== 'Asystent')) continue;
       const sourceRuns = seg.revisionRuns ?? [seg];
       const texts = applyTypographyToRuns(sourceRuns.map((run) => run.text));
       const text = texts.join('');

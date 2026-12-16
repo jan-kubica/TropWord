@@ -1293,3 +1293,29 @@ test('M5 a pre-existing empty table cell does not block export after its revisio
     { message: 'Część word/document.xml: Komórka tabeli nie zawiera akapitu.' },
   );
 });
+
+test('DeepSeek QA P1-2: apply_typography in draft mode succeeds alongside hidden w:vanish runs and preserves them', async (t) => {
+  const dir = makeTempWorkspace();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const body =
+    '<w:p>' +
+    '<w:r><w:t xml:space="preserve">§ 2. Zdanie z </w:t></w:r>' +
+    '<w:r><w:rPr><w:vanish/></w:rPr><w:t>ukrytą - "tajemnicą"</w:t></w:r>' +
+    '<w:r><w:t xml:space="preserve"> oraz "cytat" - test.</w:t></w:r>' +
+    '</w:p>';
+  await writeSyntheticDocument(dir, 'Ukryty.docx', body);
+  const hub = new LexDocxHubService(dir, 'r.pr. Jan Kowalski');
+  const opened = await hub.openDocument('Ukryty.docx', 'draft');
+  const typo = await hub.executeMcpTool('apply_typography', {
+    docId: opened.docId,
+    scope: 'full_clean_no_track_changes',
+  }) as { status: string; updatedSegments: number; reason?: string };
+  assert.equal(typo.status, 'applied', typo.reason);
+  assert.equal(typo.updatedSegments, 2);
+
+  const zip = await JSZip.loadAsync(fs.readFileSync(opened.model.workingPath));
+  const xml = await zip.file('word/document.xml')!.async('string');
+  assert.ok(xml.includes('<w:vanish/>'), 'hidden marker must survive draft typography');
+  assert.ok(/ukrytą - (?:"|&quot;)tajemnicą(?:"|&quot;)/.test(xml), 'hidden run text must stay untouched');
+  assert.ok(xml.includes('„cytat” – test.'), 'visible run must receive Polish typography');
+});

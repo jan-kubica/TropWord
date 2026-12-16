@@ -3369,8 +3369,7 @@ export class FolioEngineSession implements EngineSession {
   /** Where a segment of the projection stands in folio's block: the block, and folio's offsets of [start, end). */
   private segmentPlace(para: ParagraphBlock, segment: TextSegment): { block: { id: string; text: string }; offsets: number[]; start: number; end: number } | string {
     const block = this.block(para.anchorId);
-    const text = getNormalizedParagraphText(para);
-    const offsets = block ? mapOffsets(text, block.text) : null;
+    const offsets = block ? mapParagraphOffsets(para, block.text) : null;
     if (!block || !offsets) return unpaired(para.anchorId);
     let start = 0;
     for (const seg of para.segments) {

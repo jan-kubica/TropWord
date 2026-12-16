@@ -86,6 +86,8 @@ export interface FolioDocumentViewHandle {
    * `doc:revision` (never over unsaved edits). Resolves true when a load started, false when the page was current.
    */
   syncToRevision(docRevision: number): Promise<boolean>;
+  /** Cancels any pending debounced autosave (used before "Zignoruj i zapisz jako kopię"). */
+  cancelPendingAutosave(): Promise<void>;
 }
 
 
@@ -771,6 +773,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
         || held.current.length > 0
         || unplacedRef.current.length > 0,
       syncToRevision: (docRevision: number) => syncRef.current.catchUp(docRevision),
+      cancelPendingAutosave: () => syncRef.current.cancelPendingAutosave(),
     };
   }, []);
 

@@ -88,9 +88,25 @@ test('R-WC3 passive watch banner appears without clicks and supports compare-dis
     expect(placed).toBe(true);
     await page.keyboard.type(` ${unsavedTyping}`);
 
+    const editorSave422s: number[] = [];
+    const onResponse = (res: { url: () => string; status: () => number }) => {
+      if (res.url().includes('/editor-save') && res.status() === 422) {
+        editorSave422s.push(res.status());
+      }
+    };
+    page.on('response', onResponse);
+
     await saveCopyBtn.click();
     await expect(page.getByText(/Zapisano kopię sesji: umowa-lo\.kopia-/)).toBeVisible({ timeout: 10_000 });
     await expect(banner).toBeHidden({ timeout: 10_000 });
+
+    // DeepSeek QA P1-1: debounced autosave must NOT fire a stale 422 and resurrect the external-change banner.
+    await page.waitForTimeout(1_500);
+    page.off('response', onResponse);
+    expect(editorSave422s).toEqual([]);
+    await expect(banner).toBeHidden();
+    await expect(page.getByText(/Zapisano kopię sesji: umowa-lo\.kopia-/)).toBeVisible();
+
     const copies = fs.readdirSync(workspace).filter((f) => /^umowa-lo\.kopia-\d{8}-\d{6}(?:-\d+)?\.docx$/.test(f));
     expect(copies.length).toBe(1);
     expect(Buffer.compare(fs.readFileSync(docPath), v1Bytes)).toBe(0);

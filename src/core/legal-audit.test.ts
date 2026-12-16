@@ -379,3 +379,37 @@ test('K8 a verified citation still matches after a non-breaking space, and a pro
     checks: [{ check: 'toString', status: Object.prototype.toString } as never],
   }), true);
 });
+
+test('DeepSeek QA P1-3 & P2-3: two-word Polish definitions (incl. 3-letter first word) match without false findings and hidden runs are ignored', () => {
+  const model = buildSampleItContractModel();
+  model.blocks = [
+    {
+      kind: 'paragraph',
+      anchorId: 'p_001',
+      style: 'Normal',
+      segments: [{
+        id: '1',
+        type: 'text',
+        text: '„Wykonawca” – oznacza stronę; „Kod Źródłowy” – oznacza kod dostarczony przez Wykonawcę; „Klucz Dostępowy” – oznacza token dostępu.',
+      }],
+    },
+    {
+      kind: 'paragraph',
+      anchorId: 'p_002',
+      style: 'Normal',
+      segments: [
+        { id: '2', type: 'text', text: 'Wykonawca przekaże Kod Źródłowy oraz Klucz Dostępowy w dniu 1 marca 2026 r.' },
+        { id: '3', type: 'text', text: ' Termin Ukryty - "cudzysłów" wynosi 7 dni.', hidden: true },
+      ],
+    },
+  ];
+  const report = runLegalAudit(model, ['definitions', 'pre_send']);
+  const defTitles = report.findings.filter((f) => f.category === 'definitions').map((f) => f.title);
+  assert.deepEqual(defTitles, [], `Unexpected definition findings: ${defTitles.join(', ')}`);
+  const preSendTitles = report.findings.filter((f) => f.category === 'pre_send').map((f) => f.title);
+  assert.equal(
+    preSendTitles.some((title) => /cudzysłów|półpauz/i.test(title)),
+    false,
+    `Hidden run leaked into pre_send typography audit: ${preSendTitles.join(', ')}`,
+  );
+});

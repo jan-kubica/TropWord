@@ -164,6 +164,7 @@ export class FolioSync {
   /** R3k/R3l: the last save that failed or got no answer (it may still reach the hub): its bytes and the content. */
   private timedOut: { bytes: ArrayBuffer; snap: unknown } | null = null;
   private timer: unknown = null;
+  private suppressedSnap: unknown = undefined;
   private saving: Promise<void> | null = null;
   /** Highest doc:revision that arrived while the window's own save was in flight. */
   private heldRevision = 0;
@@ -342,6 +343,11 @@ export class FolioSync {
 
   /** A change signal (folio's onChange or a DOM input event): status and autosave only; content decides. */
   onEdit(): void {
+    if (this.suppressedSnap !== undefined) {
+      const live = this.live();
+      if (live !== null && live !== undefined && this.editor?.same(live, this.suppressedSnap)) return;
+      this.suppressedSnap = undefined;
+    }
     this.status = 'dirty';
     this.publish();
     this.scheduleSave();
@@ -471,6 +477,7 @@ export class FolioSync {
       if (res.status === 'applied' || res.status === 'unchanged') {
         this.revision = res.docRevision;
         this.savedSnap = snap;
+        this.suppressedSnap = undefined;
         this.savedBytes = out;
         this.status = this.dirty() ? 'dirty' : 'saved';
         if (this.status === 'dirty') this.scheduleSave();
@@ -690,6 +697,29 @@ export class FolioSync {
       return await Promise.race([saved, timedOut]);
     } finally {
       this.timers.clear(timer);
+    }
+  }
+
+  /**
+   * Cancels any scheduled debounced autosave (and awaits an already-in-flight save) so an explicit
+   * "Zignoruj i zapisz jako kopię" recovery action is not immediately followed by a stale 422 autosave
+   * that resurrects the external-change banner.
+   */
+  async cancelPendingAutosave(): Promise<void> {
+    if (this.timer !== null) {
+      this.timers.clear(this.timer);
+      this.timer = null;
+    }
+    if (this.saving) {
+      await this.saving.catch(() => undefined);
+    }
+    if (this.timer !== null) {
+      this.timers.clear(this.timer);
+      this.timer = null;
+    }
+    const live = this.live();
+    if (live !== null && live !== undefined) {
+      this.suppressedSnap = live;
     }
   }
 

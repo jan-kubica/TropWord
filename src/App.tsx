@@ -1224,8 +1224,10 @@ export default function App() {
     if (!model || isSavingCopy) return;
     setIsSavingCopy(true);
     try {
+      await folioRef.current?.cancelPendingAutosave();
       const windowBytes = await captureWindowBytes();
       const saved = await hubClient.saveSessionAsCopy(model.docId, windowBytes);
+      await folioRef.current?.cancelPendingAutosave();
       if (saved.logs) setLogs(saved.logs);
       setExternalChange(null);
       notify(`Zapisano kopię sesji: ${saved.fileName}. Aby dalej zapisywać ten dokument, przeładuj z dysku lub otwórz zapisaną kopię.`);
@@ -1736,7 +1738,7 @@ export default function App() {
       {/* R-WC1 / R-WC3: external disk change to X.docx or X.asystent.docx with reload, compare-disk and save-copy */}
       {!redlinePreview && externalChange && (
         <div role="alert" data-testid="external-change-banner" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-2.5 border-b bg-danger-soft text-danger border-danger-strong">
-          <span className="min-w-0 flex-1">{externalChange.message}</span>
+          <span className="min-w-[260px] flex-1">{externalChange.message}</span>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
@@ -1771,7 +1773,7 @@ export default function App() {
       {/* QA P1-2: the restarted hub has no session of this document and the window holds unsaved edits (or reopening failed) */}
       {!redlinePreview && hubSessionLost && (
         <div role="alert" data-testid="hub-session-lost-banner" className="shrink-0 px-4 lg:px-6 py-2 text-label flex flex-wrap items-center gap-2.5 border-b bg-danger-soft text-danger border-danger-strong">
-          <span className="min-w-0 flex-1">{hubSessionLost.reason}</span>
+          <span className="min-w-[260px] flex-1">{hubSessionLost.reason}</span>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {windowReady && (
               <button

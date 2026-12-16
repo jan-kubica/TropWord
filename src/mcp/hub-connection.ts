@@ -172,7 +172,7 @@ async function startHub(options: McpOptions, timeoutMs = Number(process.env.LEX_
       '--workspace', options.workspace!, '--port', String(options.port ?? 0),
     ];
     if (options.author) args.push('--author', options.author);
-    if (options.noOpen) args.push('--no-open');
+    if (options.noOpen || options.printUrl) args.push('--no-open');
     // The hub's stdout goes to hub-start.log: it must not print the one-time URL there.
     args.push('--no-print-token');
     const hubEnv: NodeJS.ProcessEnv = { ...process.env, LEX_HUB_STATE_DIR: stateDir };

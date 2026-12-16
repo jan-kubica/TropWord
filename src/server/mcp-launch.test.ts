@@ -273,6 +273,37 @@ test('P1-8 --print-url without --no-open only prints a valid, unused one-time UR
   assert.equal((await exchange()).status, 401);
 });
 
+test('DeepSeek QA P1-4: --print-url --workspace cold-starting a Hub never opens a browser', async (t: TestContext) => {
+  if (process.platform === 'win32') return t.skip('fake opener uses a POSIX shell script');
+  const s = await setup(t);
+  const fakeBin = path.join(s.home, 'fake-bin-cold');
+  const marker = path.join(s.home, 'browser-opened-cold.txt');
+  await fs.mkdir(fakeBin);
+  for (const opener of ['open', 'xdg-open']) {
+    await fs.writeFile(path.join(fakeBin, opener), `#!/bin/sh\necho "$@" >> "${marker}"\n`, { mode: 0o755 });
+  }
+  const env = { ...s.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}` };
+  const printed = await new Promise<{ code: number | null; out: string; err: string }>((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ['--import', import.meta.resolve('tsx'), stdioEntry, '--print-url', '--workspace', s.workspace, '--port', String(s.port)],
+      { cwd: s.home, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    child.once('error', reject);
+    child.once('exit', (code) => resolve({ code, out, err }));
+  });
+  assert.equal(printed.code, 0, `${printed.out}\n${printed.err}`);
+  const match = printed.out.trim().match(new RegExp(`^http://127\\.0\\.0\\.1:${s.port}/#token=([a-f0-9]{64})$`));
+  assert.ok(match, `unexpected stdout: ${printed.out}`);
+
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  await assert.rejects(fs.access(marker), 'cold-starting Hub via --print-url must pass --no-open and never invoke browser opener');
+});
+
 test('D19b MCP SDK v2: serves both 2026-07-28 and 2025-era clients with deterministic tools/list order and additive outputSchema + structuredContent', async (t: TestContext) => {
   const s = await setup(t);
   const args = ['--workspace', s.workspace, '--port', String(s.port), '--author', 'r.pr. Ewa Testowa', '--no-open'];
