@@ -45,7 +45,7 @@ function ChangeCardImpl({
                         type="button"
                         disabled={!change.anchorId}
                         onClick={() => onJumpToAnchor(change.anchorId, change.changeId)}
-                        title={change.anchorId || undefined}
+                        title={change.anchorId ? humanLocationLabel(change.locationLabel, change.anchorId, anchorLabel) : undefined}
                         data-anchor-id={change.anchorId || undefined}
                         className="text-left group flex-1 min-w-0 rounded-ui"
                       >

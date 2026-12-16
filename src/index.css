@@ -445,10 +445,19 @@
     }
   }
 
-  /* Resizable right inspector pane + invisible 8px splitter handle (ported from trop-v2) */
+  /* Resizable right inspector pane + invisible 8px splitter handle (ported from trop-v2).
+     Keep side-by-side layout from 768px so half-screen split windows (e.g. 830px next to T3 Code)
+     keep the A4 page and change cards visible at the same time. */
   .inspector-pane {
     width: 100%;
     height: clamp(220px, 42%, 400px);
+  }
+
+  @media (min-width: 768px) {
+    .inspector-pane {
+      width: clamp(272px, 36vw, var(--inspector-width, 344px));
+      height: auto;
+    }
   }
 
   @media (min-width: 1024px) {
@@ -539,7 +548,8 @@
   min-width: 0;
 }
 
-/* Step 1 (§4.2 Option 1): Collapse Folio's formatting toolbar cleanly to 0px while keeping comments toggle mounted */
+/* Step 1 (§4.2 Option 1): Collapse Folio's formatting toolbar cleanly to 0px while keeping comments toggle mounted.
+   `visibility: hidden` prevents collapsed comboboxes (e.g. Styl akapitu) from projecting ghost hitboxes under TopBar. */
 .lexdocx-folio[data-formatting-open="false"] div:has(> [data-folio-toolbar="true"]),
 .lexdocx-folio[data-formatting-open="false"] [data-folio-toolbar="true"] {
   height: 0 !important;
@@ -549,6 +559,7 @@
   border: 0 !important;
   overflow: hidden !important;
   opacity: 0 !important;
+  visibility: hidden !important;
   pointer-events: none !important;
 }
 
@@ -597,9 +608,9 @@
   min-width: 0;
 }
 
-/* Polish style names ("Akapit z listą", "Nagłówek 1") need a little more room than the English ids. */
+/* Polish style names ("Akapit z listą", "Nagłówek 1") need enough room so labels never truncate to "Nagłówe…". */
 .lexdocx-folio [role="toolbar"] .folio-style-picker {
-  max-width: 112px;
+  max-width: 152px;
 }
 
 .lexdocx-folio [role="toolbar"] select {

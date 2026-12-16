@@ -74,7 +74,7 @@ export function CommentsSummary({
                           >
                             {comment.author}
                           </button>
-                          <span className="font-mono text-meta text-muted shrink-0" title={comment.anchorId} data-anchor-id={comment.anchorId}>
+                          <span className="font-mono text-meta text-muted shrink-0" title={humanAnchorLabel(comment.anchorId, anchorLabel)} data-anchor-id={comment.anchorId}>
                             {humanAnchorLabel(comment.anchorId, anchorLabel)}
                           </span>
                         </div>
@@ -154,9 +154,13 @@ export function CommentsSummary({
                             </div>
                           </form>
                         )}
-                        {comment.internal && (
+                        {comment.author === 'Asystent' ? (
+                          <p data-testid="assistant-comment-internal-note" className="text-meta text-check">
+                            Komentarz Asystenta — domyślnie wewnętrzny (nie trafi do wersji dla klienta, chyba że wybierzesz go przy eksporcie).
+                          </p>
+                        ) : comment.internal ? (
                           <p className="text-meta text-check">Komentarz wewnętrzny: nie trafi do wersji dla drugiej strony.</p>
-                        )}
+                        ) : null}
                         {(onDeleteAssistantThread && comment.author === 'Asystent') || (onSetCommentInternal && ((lawyerAuthor && comment.author === lawyerAuthor) || Boolean(confirmedAuthorAliases?.includes(comment.author)))) ? (
                           <div className="flex items-center gap-3 text-meta">
                             {onDeleteAssistantThread && comment.author === 'Asystent' && (

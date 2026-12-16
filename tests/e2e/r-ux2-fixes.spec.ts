@@ -311,7 +311,7 @@ test('R-UX2 #5: Footnote and header cards in folio mode are actionable, included
   }
 });
 
-test('R-UX2 #6: McpConnectModal suggests node <ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs instead of npx lex-docx-mcp', async ({ page }) => {
+test('R-UX2 #6 + QA-Grok P1-3/P1-4: McpConnectModal shows live hub port, real bin path, --no-open for all clients, and runs propose_batch on open doc', async ({ page }) => {
   const hub = await startHub(['umowa-lo']);
   try {
     await openAndWait(page, hub.launchUrl);
@@ -320,13 +320,21 @@ test('R-UX2 #6: McpConnectModal suggests node <ścieżka-do-TropWord>/bin/lex-do
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
 
+    // P1-3: dynamic presets match open document and include propose_batch (no hardcoded legacy sample contract references)
+    await expect(dialog).toContainText('propose_batch');
+    await expect(dialog).not.toContainText('tbl_0.r_1.c_3.p_0');
+    await expect(dialog).not.toContainText('65 000 zł');
+
     await dialog.getByRole('button', { name: /Konfiguracja: Claude Desktop/ }).click();
     const preBlocks = dialog.locator('pre');
     await expect(preBlocks).toHaveCount(3);
     const texts = await preBlocks.allTextContents();
     for (const block of texts) {
       expect(block).not.toContain('npx');
-      expect(block).toContain('<ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs');
+      expect(block).toContain('bin/lex-docx-mcp.mjs');
+      expect(block).not.toContain('<ścieżka-do-TropWord>');
+      expect(block).toContain(String(hub.port));
+      expect(block).toContain('--no-open');
       expect(block).toContain('node');
     }
   } finally {

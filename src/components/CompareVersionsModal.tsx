@@ -37,6 +37,47 @@ export interface CompareVersionsModalProps {
   onClose: () => void;
 }
 
+const OOXML_PART_LABELS: Array<[RegExp, string]> = [
+  [/^word\/document\.xml$/i, 'treść główna'],
+  [/^word\/header\d*\.xml$/i, 'nagłówki'],
+  [/^word\/footer\d*\.xml$/i, 'stopki'],
+  [/^word\/footnotes\.xml$/i, 'przypisy dolne'],
+  [/^word\/endnotes\.xml$/i, 'przypisy końcowe'],
+];
+
+function humanizeOoxmlPart(part: string): string {
+  for (const [pattern, label] of OOXML_PART_LABELS) {
+    if (pattern.test(part)) return label;
+  }
+  return 'elementy dokumentu';
+}
+
+/**
+ * Formats a comparison refusal into plain, actionable Polish for the lawyer without leaking raw OOXML
+ * archive paths (`word/document.xml`, `word/header4.xml`, etc.).
+ */
+export function formatCompareRefusalReason(refusal: Extract<CompareWorkspaceResult, { ok: false }>): string {
+  if (refusal.code === 'reversibility_mismatch') {
+    const rawParts = refusal.reason.match(/\bword\/[a-z0-9_.-]+\.xml\b/gi) ?? [];
+    const seen = new Set<string>();
+    const humanParts: string[] = [];
+    for (const part of rawParts) {
+      const label = humanizeOoxmlPart(part);
+      if (!seen.has(label)) {
+        seen.add(label);
+        humanParts.push(label);
+      }
+    }
+    const where = humanParts.length > 0 ? ` (rozbieżność w częściach: ${humanParts.join(', ')})` : '';
+    return (
+      `Nie udało się zbudować w pełni odwracalnego porównania tych dwóch plików${where}. ` +
+      'Zwykle dzieje się tak, gdy pliki zawierają otwarte zmiany śledzone albo pochodzą z dwóch różnych dokumentów. ' +
+      'Wybierz „przyjmij je” lub „odrzuć je” dla otwartych zmian i porównaj ponownie, albo upewnij się, że porównujesz dwie wersje tej samej umowy.'
+    );
+  }
+  return refusal.reason.replace(/\bword\/[a-z0-9_.-]+\.xml\b/gi, (part) => humanizeOoxmlPart(part));
+}
+
 const OPEN_CHANGE_CHOICES: Array<{ value: OpenChangesChoice; label: string }> = [
   { value: 'accept', label: 'przyjmij je' },
   { value: 'reject', label: 'odrzuć je' },
@@ -245,7 +286,7 @@ export function CompareVersionsModal({
                   className="p-4 bg-danger-soft border border-danger-strong rounded-ui flex items-start gap-2.5 text-label text-danger"
                 >
                   <AlertTriangle className="w-4 h-4 text-danger shrink-0 mt-0.5" aria-hidden="true" />
-                  <p>{refusal.reason}</p>
+                  <p>{formatCompareRefusalReason(refusal)}</p>
                 </div>
 
                 {showOpenChangesChoices && (

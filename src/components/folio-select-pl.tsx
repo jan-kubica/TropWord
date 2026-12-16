@@ -69,7 +69,7 @@ export const FOLIO_SELECT_PL: FolioSelect = {
   Value: ({ className, ...props }) => <Select.Value className={cn('folio-default-select-value', className)} {...props} />,
   Popup: ({ className, children, ...props }) => (
     <Select.Portal>
-      <Select.Positioner align="start" className="folio-default-select-positioner folio-root" side="bottom" sideOffset={4}>
+      <Select.Positioner align="start" alignItemWithTrigger={false} className="folio-default-select-positioner folio-root" side="bottom" sideOffset={4}>
         <Select.Popup className={cn('folio-default-select-popup', className)} {...props}>
           <Select.List>{children}</Select.List>
         </Select.Popup>

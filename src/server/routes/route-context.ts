@@ -12,6 +12,7 @@ export interface ServerRouteContext {
   defaultAuthor: string;
   sessionToken: string;
   getPort: () => number;
+  mcpBinPath: string;
   launchUrl: () => string;
   sessions: BrowserSessions;
   isAllowedOrigin: (value: string | undefined) => boolean;

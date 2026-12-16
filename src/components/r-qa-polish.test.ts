@@ -4,11 +4,16 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import JSZip from 'jszip';
 import { ExportClientModal } from './ExportClientModal';
-import { McpConnectModal } from './McpConnectModal';
+import { buildMcpConfigs, buildPresetCalls, McpConnectModal } from './McpConnectModal';
+import { formatCompareRefusalReason } from './CompareVersionsModal';
 import { RedlinePreviewPanel, redlineChangePlaceholder } from './RedlinePreviewPanel';
+import { ChangeCard } from './inspector/ChangeCard';
+import { CommentsSummary } from './inspector/CommentsSummary';
+import { NoticeHost } from './NoticeHost';
+import { pushNotice, resetNoticeStoreForTests } from '../app/notice-store';
 import { formatCompareEngineError } from '../core/compare-versions';
 import { generateSampleDocxBytes } from '../core/sample-contracts';
-import type { ExportPdfResult, TrackedChangeSummary } from '../core/types';
+import type { CommentThread, ExportPdfResult, SnapshotAnchor, TrackedChangeSummary } from '../core/types';
 
 const noop = () => undefined;
 
@@ -139,5 +144,157 @@ test('QA-7 McpConnectModal uses plain Polish headings without FIFO or EADDRINUSE
     assert.match(html, /Połączenie z asystentem AI \(MCP\)/);
     assert.doesNotMatch(html, /FIFO/);
     assert.doesNotMatch(html, /EADDRINUSE/);
+  }
+});
+
+test('QA-Grok P1-3: McpConnectModal presets dynamically target open document anchors and include propose_batch', () => {
+  const anchors: SnapshotAnchor[] = [
+    {
+      anchorId: 'p_001',
+      stableId: 'pid_10000001',
+      kind: 'paragraph',
+      style: 'Heading1',
+      locationLabel: 'p_001',
+      visibleText: 'UMOWA O ŚWIADCZENIE USŁUG',
+      hasTrackedChanges: false,
+    },
+    {
+      anchorId: 'p_002',
+      stableId: 'pid_10000002',
+      kind: 'paragraph',
+      style: 'Normal',
+      locationLabel: 'p_002',
+      visibleText: 'Strony ustalają, że Wykonawca wykona prace w terminie 14 dni.',
+      hasTrackedChanges: false,
+    },
+    {
+      anchorId: 'p_003',
+      stableId: 'pid_10000003',
+      kind: 'paragraph',
+      style: 'Normal',
+      locationLabel: 'p_003',
+      visibleText: 'Umowę sporządzono w dwóch jednobrzmiących egzemplarzach.',
+      hasTrackedChanges: false,
+    },
+  ];
+  const presets = buildPresetCalls({ anchors, trackedChanges: [], defaultAuthor: 'r.pr. Jan Kowalski', workMode: 'review' });
+  assert.ok(presets.some((p) => p.tool === 'inspect_document'), 'must include inspect_document');
+  assert.ok(presets.some((p) => p.tool === 'propose_batch'), 'must include propose_batch');
+  assert.ok(presets.some((p) => p.tool === 'run_legal_audit'), 'must include run_legal_audit');
+
+  const serialized = JSON.stringify(presets.map((p) => ({ label: p.label, description: p.description, args: p.args('doc_live') })));
+  assert.doesNotMatch(serialized, /tbl_0\.r_1\.c_3\.p_0|65 000 zł|Anna Nowak|265 000 zł/, 'must not hardcode legacy sample contract anchors');
+
+  const batch = presets.find((p) => p.tool === 'propose_batch')!;
+  const batchArgs = batch.args('doc_live') as { steps: Array<{ tool: string; args: Record<string, unknown> }> };
+  assert.equal(batchArgs.steps.length, 2);
+  assert.equal(batchArgs.steps[0]!.tool, 'propose_comment');
+  assert.equal(batchArgs.steps[0]!.args.anchorId, 'pid_10000001');
+  assert.equal(batchArgs.steps[1]!.tool, 'propose_insert_paragraph');
+  assert.equal(batchArgs.steps[1]!.args.afterAnchorId, 'pid_10000003');
+});
+
+test('QA-Grok P1-4: buildMcpConfigs uses live hubPort, real mcpBinPath, and --no-open in Claude Desktop, Codex, and T3 Code', () => {
+  const cfg = buildMcpConfigs({
+    workspaceDir: '/sprawy/2026',
+    defaultAuthor: 'r.pr. Jan Kowalski',
+    hubPort: 4512,
+    mcpBinPath: '/opt/tropword/bin/lex-docx-mcp.mjs',
+  });
+  assert.equal(cfg.port, '4512');
+  assert.equal(cfg.binPath, '/opt/tropword/bin/lex-docx-mcp.mjs');
+  for (const snippet of [cfg.claudeConfig, cfg.codexConfig, cfg.t3CodeCmd]) {
+    assert.ok(snippet.includes('/opt/tropword/bin/lex-docx-mcp.mjs'));
+    assert.ok(snippet.includes('4512'));
+    assert.ok(!snippet.includes('43123'));
+    assert.ok(snippet.includes('--no-open'));
+  }
+});
+
+test('QA-Grok P1-5: formatCompareRefusalReason translates reversibility_mismatch into lawyer Polish without raw word/*.xml paths', () => {
+  const formatted = formatCompareRefusalReason({
+    ok: false,
+    code: 'reversibility_mismatch',
+    reason:
+      'Odwracalność porównania nie zgadza się: odrzucenie zmian w word/document.xml nie zgadza się z Wersją A; ' +
+      'odrzucenie zmian w word/endnotes.xml nie zgadza się z Wersją A; ' +
+      'przyjęcie zmian w word/footer1.xml nie zgadza się z Wersją B; ' +
+      'przyjęcie zmian w word/header4.xml nie zgadza się z Wersją B.',
+  });
+  assert.doesNotMatch(formatted, /word\/[a-z0-9_.-]+\.xml/i);
+  assert.match(formatted, /treść główna/);
+  assert.match(formatted, /nagłówki/);
+  assert.match(formatted, /stopki/);
+  assert.match(formatted, /przypisy końcowe/);
+  assert.match(formatted, /przyjmij je/);
+});
+
+test('QA-Grok P2-1/P2-2/P2-3: human tooltips on change/comment cards, Assistant internal-by-default note, and bottom-left info toast', () => {
+  const change: TrackedChangeSummary = {
+    changeId: 'chg_1',
+    anchorId: 'p_013',
+    locationLabel: 'p_013',
+    author: 'Asystent',
+    date: '2026-12-16T09:00:00Z',
+    kind: 'edit',
+    oldText: 'stary',
+    newText: 'nowy',
+    reason: 'Powód.',
+    legalBasis: [],
+    needsVerification: false,
+    detectedCitations: [],
+    verifications: [],
+  };
+  const cardHtml = renderToStaticMarkup(
+    createElement(ChangeCard, {
+      change,
+      isSelected: false,
+      editorHasFocus: false,
+      onJumpToAnchor: noop,
+      onAcceptChange: noop,
+      onRejectChange: noop,
+    }),
+  );
+  assert.doesNotMatch(cardHtml, /title="p_013"/);
+  assert.match(cardHtml, /title="akapit 13"/);
+  assert.match(cardHtml, /data-anchor-id="p_013"/);
+
+  const assistantComment: CommentThread = {
+    id: 'c_1',
+    anchorId: 'p_011',
+    author: 'Asystent',
+    initials: 'AS',
+    date: '2026-12-16T09:00:00Z',
+    quote: 'Termin płatności',
+    body: 'Uwaga wewnętrzna.',
+    category: 'question',
+    resolved: false,
+    replies: [],
+    needsVerification: false,
+  };
+  const commentsHtml = renderToStaticMarkup(
+    createElement(CommentsSummary, {
+      comments: [assistantComment],
+      visibleComments: [assistantComment],
+      openCommentsCount: 1,
+      hasTextOrAuthorFilter: false,
+      scope: 'all',
+      lawyerAuthor: 'r.pr. Jan Kowalski',
+      onJumpToAnchor: noop,
+      onResolveComment: noop,
+    }),
+  );
+  assert.doesNotMatch(commentsHtml, /title="p_011"/);
+  assert.match(commentsHtml, /title="akapit 11"/);
+  assert.match(commentsHtml, /Komentarz Asystenta — domyślnie wewnętrzny/);
+
+  resetNoticeStoreForTests();
+  try {
+    pushNotice('Zapisano kopię roboczą.', 'info');
+    const toastHtml = renderToStaticMarkup(createElement(NoticeHost, { variant: 'toast' }));
+    assert.match(toastHtml, /bottom-3 left-3/);
+    assert.doesNotMatch(toastHtml, /left-1\/2/);
+  } finally {
+    resetNoticeStoreForTests();
   }
 });

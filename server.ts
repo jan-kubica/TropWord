@@ -140,8 +140,9 @@ export async function createServer({
 
   installAuthLoopbackGuard(app);
 
+  const mcpBinPath = path.join(packageRoot, 'bin', 'lex-docx-mcp.mjs');
   const routeContext: ServerRouteContext = {
-    app, hub, requireAuth, withStateStamp, defaultAuthor: DEFAULT_AUTHOR, sessionToken, getPort: () => PORT, launchUrl, sessions, isAllowedOrigin,
+    app, hub, requireAuth, withStateStamp, defaultAuthor: DEFAULT_AUTHOR, sessionToken, getPort: () => PORT, mcpBinPath, launchUrl, sessions, isAllowedOrigin,
   };
   registerAuthRoutes(routeContext);
   registerWorkspaceRoutes(routeContext);

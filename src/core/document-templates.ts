@@ -161,6 +161,7 @@ interface ParaSpec {
   spaceBefore?: number;
   spaceAfter?: number;
   keepNext?: boolean;
+  topBorder?: boolean;
   runs: RunSpec[];
 }
 
@@ -171,6 +172,9 @@ function renderPara(seq: ParaIdSeq, spec: ParaSpec): string {
     pPrParts.push(`<w:pStyle w:val="${spec.style}"/>`);
   }
   if (spec.keepNext) pPrParts.push('<w:keepNext/>');
+  if (spec.topBorder) {
+    pPrParts.push('<w:pBdr><w:top w:val="single" w:sz="4" w:space="6" w:color="808080"/></w:pBdr>');
+  }
   if (spec.spaceBefore !== undefined || spec.spaceAfter !== undefined) {
     const attrs: string[] = [];
     if (spec.spaceBefore !== undefined) attrs.push(`w:before="${spec.spaceBefore}"`);
@@ -414,7 +418,7 @@ function buildBodyBlocks(template: DocumentTemplateId, font: DocumentFontMeta, a
                 widthTwips: 4536,
                 paragraphs: [
                   { style: 'Normal', jc: 'left', spaceAfter: 40, runs: [{ text: 'Nadawca:', bold: true, color: '5D5D5D', sizeHalfPts: font.captionHalfPts }] },
-                  { style: 'Normal', jc: 'left', spaceAfter: 40, runs: [{ text: '[Nazwa kancelarii / Imię i nazwisko]', bold: true }] },
+                  { style: 'Normal', jc: 'left', spaceAfter: 40, runs: [{ text: '[Nazwa kancelarii / imię i nazwisko]', bold: true }] },
                   { style: 'Normal', jc: 'left', spaceAfter: 40, runs: [{ text: '[Ulica i numer, kod i miejscowość]' }] },
                   { style: 'Normal', jc: 'left', spaceAfter: 0, runs: [{ text: '[E-mail / telefon]' }] },
                 ],
@@ -423,7 +427,7 @@ function buildBodyBlocks(template: DocumentTemplateId, font: DocumentFontMeta, a
                 widthTwips: 4536,
                 paragraphs: [
                   { style: 'Normal', jc: 'left', spaceAfter: 40, runs: [{ text: 'Adresat:', bold: true, color: '5D5D5D', sizeHalfPts: font.captionHalfPts }] },
-                  { style: 'Normal', jc: 'left', spaceAfter: 40, runs: [{ text: '[Nazwa firmy / Imię i nazwisko]', bold: true }] },
+                  { style: 'Normal', jc: 'left', spaceAfter: 40, runs: [{ text: '[Nazwa firmy / imię i nazwisko]', bold: true }] },
                   { style: 'Normal', jc: 'left', spaceAfter: 40, runs: [{ text: '[Ulica i numer, kod i miejscowość]' }] },
                   { style: 'Normal', jc: 'left', spaceAfter: 0, runs: [{ text: '[KRS / NIP — opcjonalnie]' }] },
                 ],
@@ -492,15 +496,13 @@ function buildBodyBlocks(template: DocumentTemplateId, font: DocumentFontMeta, a
           {
             widthTwips: 4536,
             paragraphs: [
-              { style: 'Normal', jc: 'left', spaceBefore: 240, spaceAfter: 40, runs: [{ text: '______________________________', color: '808080' }] },
-              { style: 'Normal', jc: 'left', spaceAfter: 0, runs: [{ text: 'Zamawiający', bold: true }] },
+              { style: 'Normal', jc: 'left', spaceBefore: 360, spaceAfter: 0, topBorder: true, runs: [{ text: 'Zamawiający', bold: true }] },
             ],
           },
           {
             widthTwips: 4536,
             paragraphs: [
-              { style: 'Normal', jc: 'left', spaceBefore: 240, spaceAfter: 40, runs: [{ text: '______________________________', color: '808080' }] },
-              { style: 'Normal', jc: 'left', spaceAfter: 0, runs: [{ text: 'Wykonawca', bold: true }] },
+              { style: 'Normal', jc: 'left', spaceBefore: 360, spaceAfter: 0, topBorder: true, runs: [{ text: 'Wykonawca', bold: true }] },
             ],
           },
         ],
@@ -592,11 +594,11 @@ function buildBodyBlocks(template: DocumentTemplateId, font: DocumentFontMeta, a
 
   // Default: `contract_light` (Umowa B2B — Light Legal Design)
   const keyTermsRows: Array<[string, string]> = [
-    ['Strony', 'Zamawiający: [Nazwa]  |  Wykonawca: [Nazwa]'],
+    ['Strony', 'Zamawiający: [Nazwa] · Wykonawca: [Nazwa]'],
     ['Przedmiot', '[Krótki opis usług / wdrożenia w 1 zdaniu]'],
     ['Wynagrodzenie', '[Kwota] zł netto (rozliczenie etapowe wg § 2)'],
     ['Czas trwania', 'Od [dd.mm.rrrr] r. do [dd.mm.rrrr] r. (lub czas nieoznaczony)'],
-    ['Terminy płatności', '14 dni kalendarzowych od doręczenia faktury po odbiorze Etapu'],
+    ['Terminy płatności', '14 dni kalendarzowych od doręczenia faktury po odbiorze etapu'],
     ['Sąd właściwy', 'Sąd właściwy dla siedziby [miejscowość]'],
   ];
 
@@ -655,7 +657,7 @@ function buildBodyBlocks(template: DocumentTemplateId, font: DocumentFontMeta, a
           {
             widthTwips: 3000,
             shading: 'F5F5F5',
-            paragraphs: [{ style: 'Normal', jc: 'left', spaceAfter: 0, runs: [{ text: 'Termin / Wynagrodzenie', bold: true }] }],
+            paragraphs: [{ style: 'Normal', jc: 'left', spaceAfter: 0, runs: [{ text: 'Termin / wynagrodzenie', bold: true }] }],
           },
         ],
       },
@@ -697,7 +699,7 @@ function buildBodyBlocks(template: DocumentTemplateId, font: DocumentFontMeta, a
                 jc: 'left',
                 spaceAfter: 0,
                 runs: [{
-                  text: 'Każdy Etap kończy się krótkim protokołem odbioru potwierdzonym mailowo. Termin płatności biegnie od doręczenia faktury po odbiorze danego Etapu.',
+                  text: 'Każdy etap kończy się krótkim protokołem odbioru potwierdzonym mailowo. Termin płatności biegnie od doręczenia faktury po odbiorze danego etapu.',
                   italic: true,
                   color: '5D5D5D',
                   sizeHalfPts: font.captionHalfPts,
@@ -717,7 +719,7 @@ function buildBodyBlocks(template: DocumentTemplateId, font: DocumentFontMeta, a
     }),
     renderPara(seq, {
       style: 'Subtitle',
-      runs: [{ text: 'Umowa B2B · standard TropWord Light Legal Design' }],
+      runs: [{ text: 'Umowa B2B · układ przejrzysty (light legal design)' }],
     }),
     keyTermsTable,
     renderPara(seq, {
@@ -765,20 +767,20 @@ function buildBodyBlocks(template: DocumentTemplateId, font: DocumentFontMeta, a
     }),
     renderPara(seq, {
       style: 'ListParagraph',
-      runs: [
-        { text: '2. Zamawiający zgłasza uwagi do przekazanego Etapu w terminie ' },
-        { text: '5 dni roboczych', bold: true },
-        { text: ' od dnia doręczenia rezultatu na adres e-mail wskazany w § 3.' },
-      ],
-    }),
-    renderPara(seq, { style: 'Heading2', runs: [{ text: '§ 2. Harmonogram i Wynagrodzenie' }] }),
-    renderPara(seq, {
-      style: 'ListParagraph',
-      runs: [
-        { text: '1. Łączne wynagrodzenie ryczałtowe Wykonawcy wynosi ' },
-        { text: '[kwota] zł netto', bold: true },
-        { text: ' (słownie: [kwota słownie]), płatne w transzach po odbiorze poszczególnych Etapów:' },
-      ],
+        runs: [
+          { text: '2. Zamawiający zgłasza uwagi do przekazanego etapu w terminie ' },
+          { text: '5 dni roboczych', bold: true },
+          { text: ' od dnia doręczenia rezultatu na adres e-mail wskazany w § 3.' },
+        ],
+      }),
+      renderPara(seq, { style: 'Heading2', runs: [{ text: '§ 2. Harmonogram i wynagrodzenie' }] }),
+      renderPara(seq, {
+        style: 'ListParagraph',
+        runs: [
+          { text: '1. Łączne wynagrodzenie ryczałtowe Wykonawcy wynosi ' },
+          { text: '[kwota] zł netto', bold: true },
+          { text: ' (słownie: [kwota słownie]), płatne w transzach po odbiorze poszczególnych etapów:' },
+        ],
     }),
     scheduleTable,
     renderPara(seq, { style: 'Normal', spaceBefore: 100, spaceAfter: 80, runs: [{ text: '' }] }),

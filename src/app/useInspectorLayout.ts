@@ -36,7 +36,7 @@ function saveInspectorWidth(width: number): void {
 /** Right inspector (open state, width + drag resize), outline and formatting-bar toggles. */
 export function useInspectorLayout() {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    typeof window === 'undefined' ? true : window.innerWidth >= 1024,
+    typeof window === 'undefined' ? true : window.innerWidth >= 768,
   );
   const [inspectorWidth, setInspectorWidth] = useState<number>(() => readInspectorWidth());
   const [isResizingInspector, setIsResizingInspector] = useState(false);

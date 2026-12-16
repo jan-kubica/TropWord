@@ -1,19 +1,25 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { formatLocalDateTime } from './format-local-date';
+import { humanAnchorLabel, useAnchorLabeler } from './para-label';
 import { Check, Copy, Play, Terminal, X } from 'lucide-react';
-import type { SessionLogEntry } from '../core/types';
+import type { SessionLogEntry, SnapshotAnchor, TrackedChangeSummary, WorkMode } from '../core/types';
 
 interface McpConnectModalProps {
   docId: string;
   workspaceDir: string;
   defaultAuthor: string;
+  hubPort?: number;
+  mcpBinPath?: string;
+  anchors?: SnapshotAnchor[];
+  trackedChanges?: TrackedChangeSummary[];
+  workMode?: WorkMode;
   logs: SessionLogEntry[];
   onClose: () => void;
   onExecuteTool: (tool: string, args: Record<string, unknown>) => Promise<unknown>;
   initialTab?: 'runner' | 'config';
 }
 
-interface PresetCall {
+export interface PresetCall {
   id: string;
   label: string;
   description: string;
@@ -21,91 +27,192 @@ interface PresetCall {
   args: (docId: string) => Record<string, unknown>;
 }
 
-const PRESET_CALLS: PresetCall[] = [
-  {
-    id: 'table_edit',
-    label: 'propose_edit (komórka tabeli)',
-    description: 'Zmienia kwotę Etapu I w tabeli (tbl_0.r_1.c_3.p_0) na żywo w Track Changes',
-    tool: 'propose_edit',
-    args: (docId) => ({
-      docId,
-      anchorId: 'tbl_0.r_1.c_3.p_0',
-      oldText: '65 000 zł',
-      newText: '55 000 zł',
-      reason: 'Obniżenie transzy zaliczkowej Etapu I z 65 tys. do 55 tys. zł przed odbiorem architektury.',
-    }),
-  },
-  {
-    id: 'insert_clause',
-    label: 'propose_insert_paragraph (nowa klauzula)',
-    description: 'Wstawia nową klauzulę poufności po § 4 ust. 2 (p_012) z powołaniem na art. 353(1) k.c.',
-    tool: 'propose_insert_paragraph',
-    args: (docId) => ({
-      docId,
-      afterAnchorId: 'p_012',
-      style: 'ListParagraph',
-      text: '3. Odpowiedzialność Stron z tytułu utraconych korzyści zostaje wyłączona z zastrzeżeniem art. 473 § 2 k.c. (szkoda wyrządzona umyślnie).',
-      reason: 'Standardowe ograniczenie odpowiedzialności za lucrum cessans w kontraktach IT.',
-      legalBasis: ['art. 473 § 2 k.c.'],
-    }),
-  },
-  {
-    id: 'stale_anchor',
-    label: 'Test odrzucenia błędnej kotwicy',
-    description: 'Wysyła nieistniejący cytat oldText — walidator zwraca jawne „nie zastosowano”',
-    tool: 'propose_edit',
-    args: (docId) => ({
-      docId,
-      anchorId: 'p_014',
-      oldText: 'sąd polubowny w Genewie',
-      newText: 'sąd powszechny w Warszawie',
-      reason: 'Symulacja nieaktualnej kotwicy po ręcznej edycji prawnika.',
-    }),
-  },
-  {
-    id: 'foreign_track_change_guard',
-    label: 'Test blokady edycji cudzej zmiany',
-    description: 'Próbuje edytować fragment wewnątrz Track Change strony przeciwnej (p_007) — twarde odrzucenie',
-    tool: 'propose_edit',
-    args: (docId) => ({
-      docId,
-      anchorId: 'p_007',
-      oldText: '265 000 zł netto',
-      newText: '250 000 zł netto',
-      reason: 'Próba modyfikacji w obszarze otwartej zmiany mec. Anny Nowak.',
-    }),
-  },
-  {
-    id: 'typography_guard',
-    label: 'Test blokady typografii (Track Changes)',
-    description: 'Próbuje uruchomić typografię na całym dokumencie w trybie recenzji — blokada bezpieczeństwa',
-    tool: 'apply_typography',
-    args: (docId) => ({
-      docId,
-      scope: 'full_clean_no_track_changes',
-    }),
-  },
-];
+function pickQuoteSnippet(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 36) return trimmed;
+  const words = trimmed.split(/\s+/);
+  let out = words[0] ?? '';
+  for (let i = 1; i < words.length; i += 1) {
+    const candidate = `${out} ${words[i]}`;
+    if (candidate.length > 36) break;
+    out = candidate;
+    if (i >= 3) break;
+  }
+  return out;
+}
 
-export function McpConnectModal({
-  docId,
-  workspaceDir,
-  defaultAuthor,
-  logs,
-  onClose,
-  onExecuteTool,
-  initialTab = 'runner',
-}: McpConnectModalProps) {
-  const [tab, setTab] = useState<'runner' | 'config'>(initialTab);
-  // R4h B6: the newest entries first; the older ones are one click away, none is dropped.
-  const [showAllLogs, setShowAllLogs] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [runningId, setRunningId] = useState<string | null>(null);
-  const [lastOutput, setLastOutput] = useState<{ tool: string; result: unknown } | null>(null);
+export function buildPresetCalls(options: {
+  anchors?: SnapshotAnchor[];
+  trackedChanges?: TrackedChangeSummary[];
+  defaultAuthor?: string;
+  workMode?: WorkMode;
+  formatAnchor?: (anchorId: string) => string;
+}): PresetCall[] {
+  const anchors = options.anchors ?? [];
+  const trackedChanges = options.trackedChanges ?? [];
+  const ownAuthor = (options.defaultAuthor ?? '').trim();
+  const labelFor = options.formatAnchor ?? ((id: string) => humanAnchorLabel(id));
 
-  const binPath = '<ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs';
+  const bodyAnchors = anchors.filter((a) => a.kind === 'paragraph' && a.visibleText.trim().length > 0);
+  const cleanBodyAnchors = bodyAnchors.filter((a) => !a.hasTrackedChanges);
+  const commentTarget = cleanBodyAnchors.find((a) => a.visibleText.trim().length >= 12) ?? cleanBodyAnchors[0] ?? bodyAnchors[0];
+  const insertTarget =
+    cleanBodyAnchors.filter((a) => a.anchorId !== commentTarget?.anchorId).at(-1)
+    ?? bodyAnchors.filter((a) => a.anchorId !== commentTarget?.anchorId).at(-1)
+    ?? commentTarget;
 
-  const authorPlaceholder = defaultAuthor.trim() || 'Twoje imię i nazwisko';
+  const commentTargetId = commentTarget?.stableId || commentTarget?.anchorId || 'p_001';
+  const insertTargetId = insertTarget?.stableId || insertTarget?.anchorId || commentTargetId;
+  const commentQuote = commentTarget ? pickQuoteSnippet(commentTarget.visibleText) : '';
+  const commentPlace = commentTarget ? labelFor(commentTarget.anchorId) : 'otwartego akapitu';
+  const insertPlace = insertTarget ? labelFor(insertTarget.anchorId) : 'otwartego akapitu';
+
+  const batchSteps: Array<Record<string, unknown>> = [];
+  if (commentTarget && commentQuote && insertTarget && insertTarget.anchorId !== commentTarget.anchorId) {
+    batchSteps.push({
+      stepId: 's1',
+      tool: 'propose_comment',
+      args: {
+        anchorId: commentTargetId,
+        quote: commentQuote,
+        body: 'Testowy komentarz z wywołania propose_batch — do przeglądu w panelu zmian.',
+        category: 'question',
+      },
+    });
+    batchSteps.push({
+      stepId: 's2',
+      tool: 'propose_insert_paragraph',
+      args: {
+        afterAnchorId: insertTargetId,
+        style: 'Normal',
+        text: 'Odpowiedzialność Stron z tytułu szkody wyrządzonej umyślnie nie podlega wyłączeniu (art. 473 § 2 k.c.).',
+        reason: 'Standardowe zastrzeżenie granic wyłączenia odpowiedzialności.',
+        legalBasis: ['art. 473 § 2 k.c.'],
+      },
+    });
+  } else {
+    batchSteps.push({
+      stepId: 's1',
+      tool: 'propose_insert_paragraph',
+      args: {
+        afterAnchorId: insertTargetId,
+        style: 'Normal',
+        text: 'Odpowiedzialność Stron z tytułu szkody wyrządzonej umyślnie nie podlega wyłączeniu (art. 473 § 2 k.c.).',
+        reason: 'Standardowe zastrzeżenie granic wyłączenia odpowiedzialności.',
+        legalBasis: ['art. 473 § 2 k.c.'],
+      },
+    });
+  }
+
+  const batchDesc =
+    batchSteps.length === 2
+      ? `Wysyła pakiet 2 kroków na bieżącym dokumencie: komentarz (${commentPlace}) i klauzulę po ${insertPlace} z flagą „do sprawdzenia”.`
+      : `Wstawia nową klauzulę po ${insertPlace} z podstawą prawną art. 473 § 2 k.c. i flagą „do sprawdzenia”.`;
+
+  const staleAnchor = bodyAnchors[0] ?? anchors[0];
+  const staleAnchorId = staleAnchor?.stableId || staleAnchor?.anchorId || 'p_001';
+  const stalePlace = staleAnchor ? labelFor(staleAnchor.anchorId) : 'pierwszego akapitu';
+
+  const foreignChange = trackedChanges.find(
+    (c) =>
+      c.author !== 'Asystent'
+      && (!ownAuthor || c.author !== ownAuthor)
+      && Boolean(c.anchorId)
+      && Boolean((c.newText || c.oldText || '').trim()),
+  );
+
+  const presets: PresetCall[] = [
+    {
+      id: 'inspect_doc',
+      label: 'inspect_document (odczyt struktury)',
+      description: 'Zwraca aktualne akapity bieżącego dokumentu wraz ze stałymi identyfikatorami stableId (pid_*).',
+      tool: 'inspect_document',
+      args: (docId) => ({ docId }),
+    },
+    {
+      id: 'propose_batch_live',
+      label: 'propose_batch (pakiet zmian na żywo)',
+      description: batchDesc,
+      tool: 'propose_batch',
+      args: (docId) => ({
+        docId,
+        steps: batchSteps,
+      }),
+    },
+    {
+      id: 'run_audit',
+      label: 'run_legal_audit (audyt prawniczy)',
+      description: 'Uruchamia deterministyczny lokalny audyt definicji, odesłań §, cytowań i kontroli przed wysłaniem.',
+      tool: 'run_legal_audit',
+      args: (docId) => ({ docId }),
+    },
+    {
+      id: 'stale_anchor',
+      label: 'Test odrzucenia błędnej kotwicy',
+      description: `Wysyła nieistniejący cytat oldText do ${stalePlace} — walidator zwraca jawne „nie zastosowano”.`,
+      tool: 'propose_edit',
+      args: (docId) => ({
+        docId,
+        anchorId: staleAnchorId,
+        oldText: 'nieistniejący fragment testowy',
+        newText: 'zastąpiony fragment testowy',
+        reason: 'Symulacja nieaktualnej kotwicy po ręcznej edycji prawnika.',
+      }),
+    },
+  ];
+
+  if (foreignChange) {
+    const foreignQuote = pickQuoteSnippet(foreignChange.newText || foreignChange.oldText);
+    const foreignPlace = labelFor(foreignChange.anchorId);
+    presets.push({
+      id: 'foreign_track_change_guard',
+      label: 'Test blokady edycji cudzej zmiany',
+      description: `Próbuje edytować fragment wewnątrz otwartej zmiany autora ${foreignChange.author} (${foreignPlace}) — twarde odrzucenie.`,
+      tool: 'propose_edit',
+      args: (docId) => ({
+        docId,
+        anchorId: foreignChange.anchorId,
+        oldText: foreignQuote,
+        newText: `${foreignQuote} (korekta)`,
+        reason: `Test ochrony otwartej zmiany autora ${foreignChange.author}.`,
+      }),
+    });
+  } else if (options.workMode === 'draft') {
+    presets.push({
+      id: 'save_working_copy',
+      label: 'save_working_copy (zapis kopii roboczej)',
+      description: 'Zapisuje kopię roboczą (.asystent.docx) i sesję bez naruszania pliku oryginalnego.',
+      tool: 'save_working_copy',
+      args: (docId) => ({ docId }),
+    });
+  } else {
+    presets.push({
+      id: 'typography_guard',
+      label: 'Test blokady typografii (Track Changes)',
+      description: 'Próbuje uruchomić typografię na całym dokumencie w trybie recenzji — blokada bezpieczeństwa.',
+      tool: 'apply_typography',
+      args: (docId) => ({
+        docId,
+        scope: 'full_clean_no_track_changes',
+      }),
+    });
+  }
+
+  return presets;
+}
+
+export function buildMcpConfigs(options: {
+  workspaceDir: string;
+  defaultAuthor: string;
+  hubPort?: number;
+  mcpBinPath?: string;
+}): { claudeConfig: string; codexConfig: string; t3CodeCmd: string; port: string; binPath: string } {
+  const binPath = options.mcpBinPath?.trim() || '<ścieżka-do-TropWord>/bin/lex-docx-mcp.mjs';
+  const workspace = options.workspaceDir || '/sciezka/do/akt-sprawy';
+  const port = String(options.hubPort && Number.isInteger(options.hubPort) && options.hubPort > 0 ? options.hubPort : 43123);
+  const authorPlaceholder = options.defaultAuthor.trim() || 'Twoje imię i nazwisko';
+
   const claudeConfig = JSON.stringify(
     {
       mcpServers: {
@@ -114,9 +221,10 @@ export function McpConnectModal({
           args: [
             binPath,
             '--workspace',
-            workspaceDir || '/sciezka/do/akt-sprawy',
+            workspace,
             '--port',
-            '43123',
+            port,
+            '--no-open',
             '--author',
             authorPlaceholder,
           ],
@@ -131,13 +239,55 @@ export function McpConnectModal({
 command = "node"
 args = [
   "${binPath}",
-  "--workspace", "${workspaceDir || '/sciezka/do/akt-sprawy'}",
-  "--port", "43123",
+  "--workspace", "${workspace}",
+  "--port", "${port}",
   "--no-open",
   "--author", "${authorPlaceholder}"
 ]`;
 
-  const t3CodeCmd = `node ${binPath} --workspace "${workspaceDir || '/sciezka/do/akt-sprawy'}" --port 43123 --no-open --author "${authorPlaceholder}"`;
+  const t3CodeCmd = `node ${binPath} --workspace "${workspace}" --port ${port} --no-open --author "${authorPlaceholder}"`;
+
+  return { claudeConfig, codexConfig, t3CodeCmd, port, binPath };
+}
+
+export function McpConnectModal({
+  docId,
+  workspaceDir,
+  defaultAuthor,
+  hubPort,
+  mcpBinPath,
+  anchors,
+  trackedChanges,
+  workMode,
+  logs,
+  onClose,
+  onExecuteTool,
+  initialTab = 'runner',
+}: McpConnectModalProps) {
+  const anchorLabel = useAnchorLabeler();
+  const [tab, setTab] = useState<'runner' | 'config'>(initialTab);
+  // R4h B6: the newest entries first; the older ones are one click away, none is dropped.
+  const [showAllLogs, setShowAllLogs] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [lastOutput, setLastOutput] = useState<{ tool: string; result: unknown } | null>(null);
+
+  const presetCalls = useMemo(
+    () =>
+      buildPresetCalls({
+        anchors,
+        trackedChanges,
+        defaultAuthor,
+        workMode,
+        formatAnchor: (id) => humanAnchorLabel(id, anchorLabel),
+      }),
+    [anchors, trackedChanges, defaultAuthor, workMode, anchorLabel],
+  );
+
+  const { claudeConfig, codexConfig, t3CodeCmd } = useMemo(
+    () => buildMcpConfigs({ workspaceDir, defaultAuthor, hubPort, mcpBinPath }),
+    [workspaceDir, defaultAuthor, hubPort, mcpBinPath],
+  );
 
   const copyText = async (id: string, text: string) => {
     try {
@@ -222,7 +372,7 @@ args = [
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {PRESET_CALLS.map((preset) => (
+                {presetCalls.map((preset) => (
                   <div
                     key={preset.id}
                     className="p-3.5 border border-rule rounded-ui bg-surface flex flex-col justify-between gap-3"

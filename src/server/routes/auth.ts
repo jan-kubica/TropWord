@@ -1,7 +1,7 @@
 import type express from 'express';
 import type { ServerRouteContext } from './route-context';
 
-export function registerAuthRoutes({ app, hub, requireAuth, sessionToken, getPort, launchUrl, sessions, isAllowedOrigin }: ServerRouteContext): void {
+export function registerAuthRoutes({ app, hub, requireAuth, sessionToken, getPort, mcpBinPath, launchUrl, sessions, isAllowedOrigin }: ServerRouteContext): void {
   const currentAuthor = () => (hub.isAuthorConfigured() ? hub.defaultAuthor : '');
 
   app.post('/api/auth/exchange', (req, res) => {
@@ -20,6 +20,7 @@ export function registerAuthRoutes({ app, hub, requireAuth, sessionToken, getPor
       authorConfigured: hub.isAuthorConfigured(),
       workspaceDir: hub.realWorkspaceDir,
       hubPort: getPort(),
+      mcpBinPath,
     });
   });
 
@@ -44,6 +45,7 @@ export function registerAuthRoutes({ app, hub, requireAuth, sessionToken, getPor
       authorConfigured: hub.isAuthorConfigured(),
       workspaceDir: hub.realWorkspaceDir,
       hubPort: getPort(),
+      mcpBinPath,
     });
   };
   app.get('/api/auth/bootstrap', bootstrap);

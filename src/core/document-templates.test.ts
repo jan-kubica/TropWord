@@ -185,3 +185,30 @@ test('Legal Design v0: pre_send audit flags emojis in document body while allowi
   assert.equal(emojiFindings[0]!.severity, 'warning');
   assert.equal(emojiFindings[0]!.anchorId, 'p_002');
 });
+
+test('QA-Grok P2-4: fresh Legal Design templates produce zero undefined-term, double-space, or underscore-line audit false alarms', async () => {
+  const { parseDocxBuffer } = await import('./docx-model');
+  const { runLegalAudit } = await import('./legal-audit');
+
+  for (const tpl of DOCUMENT_TEMPLATES) {
+    const bytes = await generateTemplateDocxBuffer({ template: tpl.id, fontPreset: 'calibri', author: lawyer });
+    const model = await parseDocxBuffer(bytes, { fileName: `${tpl.id}.docx`, mode: 'draft' });
+    const report = runLegalAudit(model);
+
+    assert.equal(
+      report.summary.definitions,
+      0,
+      `template=${tpl.id} should have 0 undefined-term findings, got: ${JSON.stringify(report.findings.filter((f) => f.category === 'definitions'))}`,
+    );
+    assert.equal(
+      report.findings.filter((f) => f.ruleId === 'typography_double_space').length,
+      0,
+      `template=${tpl.id} should have 0 double-space findings`,
+    );
+    assert.equal(
+      report.findings.filter((f) => f.ruleId === 'placeholder' && /_{3,}/.test(f.title)).length,
+      0,
+      `template=${tpl.id} should draw signature rules with paragraph borders instead of underscores`,
+    );
+  }
+});

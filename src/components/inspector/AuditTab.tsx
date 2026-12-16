@@ -164,7 +164,7 @@ export function AuditTab({
                         <span className="text-control" aria-hidden="true">
                           ·
                         </span>
-                        <span className="font-mono text-muted truncate" title={finding.anchorId} data-anchor-id={finding.anchorId}>
+                        <span className="font-mono text-muted truncate" title={humanLocationLabel(finding.locationLabel, finding.anchorId, anchorLabel)} data-anchor-id={finding.anchorId}>
                           {humanLocationLabel(finding.locationLabel, finding.anchorId, anchorLabel)}
                         </span>
                       </div>

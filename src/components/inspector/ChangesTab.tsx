@@ -304,7 +304,7 @@ export function ChangesTab({
                         <div className="flex items-center justify-between gap-2 text-meta">
                           <span className="inline-flex items-center gap-1.5 min-w-0">
                             <span className={`trop-dot ${dotClass}`} aria-hidden="true" />
-                            <span className="font-mono text-muted truncate" title={finding.anchorId} data-anchor-id={finding.anchorId}>{humanLocationLabel(finding.locationLabel, finding.anchorId, anchorLabel)}</span>
+                            <span className="font-mono text-muted truncate" title={humanLocationLabel(finding.locationLabel, finding.anchorId, anchorLabel)} data-anchor-id={finding.anchorId}>{humanLocationLabel(finding.locationLabel, finding.anchorId, anchorLabel)}</span>
                           </span>
                           <ArrowUpRight className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
                         </div>

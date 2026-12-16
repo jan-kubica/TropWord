@@ -358,7 +358,7 @@ function InspectorPanelImpl({
       aria-label="Panel zmian i audytu prawniczego"
       data-testid="inspector-panel"
       style={width ? ({ '--inspector-width': `${width}px` } as CSSProperties) : undefined}
-      className="inspector-pane shrink-0 bg-bar border-t lg:border-t-0 lg:border-l border-rule flex flex-col overflow-hidden"
+      className="inspector-pane shrink-0 bg-bar border-t md:border-t-0 md:border-l border-rule flex flex-col overflow-hidden"
     >
       <InspectorTabsHeader
         activeTab={activeTab}

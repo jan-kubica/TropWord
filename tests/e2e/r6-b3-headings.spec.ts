@@ -45,10 +45,15 @@ test('R6 B3 window offers Heading 1/2/3 on a file without heading styles and sav
     }, 'Umowę sporządzono');
     expect(placed).toBe(true);
 
+    // QA-Grok P1-1: while Formatuj is collapsed, the style picker is hidden (no ghost hitbox under TopBar).
+    const styleTrigger = page.locator('button.folio-style-picker').first();
+    await expect(styleTrigger).toBeHidden();
+
     // Open formatting toolbar, then open Folio's style dropdown and assert all three heading levels are offered.
     await page.getByTestId('toggle-formatting-btn').click();
-    const styleTrigger = page.locator('button.folio-style-picker').first();
     await expect(styleTrigger).toBeVisible({ timeout: 10_000 });
+    const triggerBox = await styleTrigger.boundingBox();
+    expect(triggerBox && triggerBox.y >= 48).toBe(true);
     await styleTrigger.click();
 
     const h1 = page.getByRole('option', { name: /^Nagłówek 1$/ });
@@ -57,6 +62,9 @@ test('R6 B3 window offers Heading 1/2/3 on a file without heading styles and sav
     await expect(h1).toBeVisible({ timeout: 5_000 });
     await expect(h2).toBeVisible({ timeout: 5_000 });
     await expect(h3).toBeVisible({ timeout: 5_000 });
+    // Dropdown opens cleanly below the trigger (never overlapping TopBar or clipping Nagłówek 1 off the top).
+    const h1Box = await h1.boundingBox();
+    expect(h1Box && triggerBox && h1Box.y >= triggerBox.y + triggerBox.height).toBe(true);
     // Polish labels only: no English style names in the list, and the font-size picker is untouched.
     await expect(page.getByRole('option', { name: /^heading \d$/i })).toHaveCount(0);
     await expect(page.getByRole('option', { name: /^(normal|list paragraph)$/i })).toHaveCount(0);

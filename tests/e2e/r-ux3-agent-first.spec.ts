@@ -59,12 +59,19 @@ test('R-UX3: calm default layout, progressive disclosure, Canvas Micro-Pill, Com
     const logoNaturalWidth = await visibleLogo.evaluate((img) => (img as HTMLImageElement).naturalWidth);
     expect(logoNaturalWidth).toBeGreaterThan(0);
 
-    // Zero horizontal overflow in TopBar even at 1024px
+    // Zero horizontal overflow in TopBar even at 1024px, and at 830×900 narrow split-screen the inspector stays to the right of the A4 page (QA-Grok P1-2)
     await page.setViewportSize({ width: 1024, height: 800 });
     const headerOverflow1024 = await page.locator('header').evaluate(
       (el) => el.scrollWidth > el.clientWidth,
     );
     expect(headerOverflow1024).toBe(false);
+
+    await page.setViewportSize({ width: 830, height: 900 });
+    const folioBox830 = await page.getByTestId('folio-view').boundingBox();
+    const inspectorBox830 = await page.getByTestId('inspector-panel').boundingBox();
+    expect(folioBox830 && inspectorBox830).toBeTruthy();
+    expect(inspectorBox830!.x).toBeGreaterThanOrEqual(folioBox830!.x + folioBox830!.width - 2);
+    expect(Math.abs(inspectorBox830!.y - folioBox830!.y)).toBeLessThan(4);
     await page.setViewportSize({ width: 1280, height: 800 });
 
     // 2. Outline & Formatting toolbar are collapsed by default (0px toolbar height, bullet hint hidden)

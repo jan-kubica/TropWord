@@ -146,6 +146,12 @@ export default function App() {
   const shownDocId = useRef<string | null>(null);
 
   const { workspaceDir, setWorkspaceDir, workspaceFiles, setWorkspaceFiles, redlineFiles, setRedlineFiles, sentFiles, setSentFiles, refreshWorkspaceList } = useWorkspaceFiles();
+  const [hubPort, setHubPort] = useState<number | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    const p = Number(window.location.port);
+    return Number.isInteger(p) && p > 0 ? p : undefined;
+  });
+  const [mcpBinPath, setMcpBinPath] = useState<string | undefined>(undefined);
   const [defaultAuthor, setDefaultAuthor] = useState('');
   const [authorConfigured, setAuthorConfigured] = useState(false);
 
@@ -361,6 +367,8 @@ export default function App() {
       if (freshBoot) {
         setDefaultAuthor(freshBoot.author || '');
         setAuthorConfigured(freshBoot.authorConfigured ?? Boolean(freshBoot.author?.trim()));
+        if (freshBoot.hubPort) setHubPort(freshBoot.hubPort);
+        if (freshBoot.mcpBinPath) setMcpBinPath(freshBoot.mcpBinPath);
       }
     }
     const view = windowReady ? folioRef.current : null;
@@ -479,6 +487,8 @@ export default function App() {
         if (!active) return;
         setDefaultAuthor(boot.author || '');
         setAuthorConfigured(boot.authorConfigured ?? Boolean(boot.author?.trim()));
+        if (boot.hubPort) setHubPort(boot.hubPort);
+        if (boot.mcpBinPath) setMcpBinPath(boot.mcpBinPath);
         // PR5: the Folio window never reads model.blocks/comments, so it asks for slim models before the first one.
         hubClient.setSlimModel(true);
         setWindowReady(true);
@@ -1229,6 +1239,7 @@ export default function App() {
   const handleToggleFormatting = useCallback(() => setFormattingOpen((v) => !v), []);
   const handleOpenMcpModal = openMcpModal;
   const handleOpenCompareModalClick = useStableHandler(() => {
+    dismissNoticeIf((notice) => notice.kind === 'info');
     void handleOpenCompareModal();
   });
   const handleOpenCommandPalette = openCommandPalette;
@@ -1709,7 +1720,7 @@ export default function App() {
       />
 
       {/* Main Split Workbench: A4 Document Canvas + Collapsible Right Inspector (isolated at z-10 so TopBar z-40 menus always paint above Folio's internal z-50 toolbar, while modals stay z-50 above TopBar) */}
-      <div className="relative z-10 isolate flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+      <div className="relative z-10 isolate flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
         <div className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
           {redlinePreview ? (
             <Suspense fallback={<div className="flex-1 p-6 text-label text-muted">Wczytywanie podglądu porównania…</div>}>
@@ -1759,7 +1770,7 @@ export default function App() {
               tabIndex={0}
               data-dragging={isResizingInspector ? 'true' : 'false'}
               title="Przeciągnij, aby zmienić szerokość panelu (podwójne kliknięcie przywraca domyślną)"
-              className="hidden lg:block inspector-split"
+              className="hidden md:block inspector-split"
               onPointerDown={(e) => {
                 if (e.button !== 0) return;
                 e.preventDefault();
@@ -1909,6 +1920,11 @@ export default function App() {
           docId={model.docId}
           workspaceDir={workspaceDir}
           defaultAuthor={defaultAuthor}
+          hubPort={hubPort}
+          mcpBinPath={mcpBinPath}
+          anchors={snapshot.anchors}
+          trackedChanges={snapshot.trackedChanges}
+          workMode={model.mode}
           logs={logs}
           onClose={() => setShowMcpModal(false)}
           onExecuteTool={handleExecuteMcpTool}

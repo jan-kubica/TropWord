@@ -95,6 +95,7 @@ export interface BootstrapInfo {
   authorConfigured?: boolean;
   workspaceDir: string;
   hubPort?: number;
+  mcpBinPath?: string;
 }
 
 export interface HubWsEvent extends StateStamp {

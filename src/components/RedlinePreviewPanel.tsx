@@ -1,4 +1,4 @@
-import { humanLocationLabel } from './para-label';
+import { humanAnchorLabel, humanLocationLabel } from './para-label';
 /**
  * R6: Read-only right sidebar panel for `.redline.docx` preview.
  * Lists differences (tracked changes) and comments with click-to-jump and J/K navigation,
@@ -120,7 +120,7 @@ export function RedlinePreviewPanel({
       aria-label={`Różnice w porównaniu ${fileName}`}
       data-testid="redline-preview-panel"
       style={width ? ({ '--inspector-width': `${width}px` } as CSSProperties) : undefined}
-      className="inspector-pane shrink-0 bg-paper border-t lg:border-t-0 lg:border-l border-rule flex flex-col min-h-0 overflow-hidden"
+      className="inspector-pane shrink-0 bg-paper border-t md:border-t-0 md:border-l border-rule flex flex-col min-h-0 overflow-hidden"
     >
       <div className="px-4 py-3 border-b border-rule space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
@@ -241,7 +241,7 @@ export function RedlinePreviewPanel({
               >
                 <div className="flex items-center justify-between gap-2 text-meta text-muted">
                   <span className="font-medium text-ink truncate">{change.author || 'Porównanie'}</span>
-                  <span className="font-mono shrink-0" title={change.anchorId} data-anchor-id={change.anchorId}>{humanLocationLabel(change.locationLabel, change.anchorId)}</span>
+                  <span className="font-mono shrink-0" title={humanLocationLabel(change.locationLabel, change.anchorId)} data-anchor-id={change.anchorId}>{humanLocationLabel(change.locationLabel, change.anchorId)}</span>
                 </div>
                 {change.oldText && (
                   <div className="text-label text-danger line-through break-words bg-danger-soft/60 px-2 py-1 rounded-ui">
@@ -276,7 +276,7 @@ export function RedlinePreviewPanel({
               >
                 <div className="flex items-center justify-between gap-2 text-meta text-muted">
                   <span className="font-medium text-ink truncate">{cm.author}</span>
-                  <span className="font-mono shrink-0">{cm.anchorId}</span>
+                  <span className="font-mono shrink-0" title={humanAnchorLabel(cm.anchorId)} data-anchor-id={cm.anchorId}>{humanAnchorLabel(cm.anchorId)}</span>
                 </div>
                 <p className="text-label text-ink break-words">{cm.body}</p>
               </button>

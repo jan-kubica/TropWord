@@ -1,4 +1,7 @@
 import { useCallback, useState } from 'react';
+import { dismissNoticeIf } from './notice-store';
+
+const dismissStaleInfoToast = () => dismissNoticeIf((notice) => notice.kind === 'info');
 
 /** Visibility flags of the app-level modals with stable open/close callbacks. (The compare modal lives in useCompareFlow.) */
 export function useModalFlags() {
@@ -8,15 +11,30 @@ export function useModalFlags() {
   const [showNewDocModal, setShowNewDocModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
 
-  const openExportModal = useCallback(() => setShowExportModal(true), []);
+  const openExportModal = useCallback(() => {
+    dismissStaleInfoToast();
+    setShowExportModal(true);
+  }, []);
   const closeExportModal = useCallback(() => setShowExportModal(false), []);
-  const openMcpModal = useCallback(() => setShowMcpModal(true), []);
+  const openMcpModal = useCallback(() => {
+    dismissStaleInfoToast();
+    setShowMcpModal(true);
+  }, []);
   const closeMcpModal = useCallback(() => setShowMcpModal(false), []);
-  const openDocPicker = useCallback(() => setShowDocPicker(true), []);
+  const openDocPicker = useCallback(() => {
+    dismissStaleInfoToast();
+    setShowDocPicker(true);
+  }, []);
   const closeDocPicker = useCallback(() => setShowDocPicker(false), []);
-  const openNewDocModal = useCallback(() => setShowNewDocModal(true), []);
+  const openNewDocModal = useCallback(() => {
+    dismissStaleInfoToast();
+    setShowNewDocModal(true);
+  }, []);
   const closeNewDocModal = useCallback(() => setShowNewDocModal(false), []);
-  const openCommandPalette = useCallback(() => setShowCommandPalette(true), []);
+  const openCommandPalette = useCallback(() => {
+    dismissStaleInfoToast();
+    setShowCommandPalette(true);
+  }, []);
   const closeCommandPalette = useCallback(() => setShowCommandPalette(false), []);
 
   return {
