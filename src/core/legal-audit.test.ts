@@ -496,3 +496,81 @@ test('Polish odmiana & real definition styles: dual aliases, unquoted glossary, 
     `Expected only 1 deduplicated undefined term, got: ${defTitles.join(', ')}`,
   );
 });
+
+test('cross-ref audit recognises dotless § headings (standalone "§ 1" and short title "§1 Definicje") without treating sentences as headings', () => {
+  const model = buildSampleItContractModel();
+  const para = (id: string, text: string) => ({
+    kind: 'paragraph' as const,
+    anchorId: id,
+    style: 'Normal' as const,
+    segments: [{ id, type: 'text' as const, text }],
+  });
+  model.blocks = [
+    para('p_001', '§1 Definicje'),
+    para('p_002', '1. Terminy użyte w umowie mają znaczenie ustalone poniżej.'),
+    para('p_003', '§ 2'),
+    para('p_004', '1. Strony realizują umowę zgodnie z § 1 ust. 1 oraz § 2 ust. 1.'),
+    para('p_005', '§ 1 stosuje się również do spraw opisanych w § 99.'),
+  ];
+  const { crossRefSummary, findings } = runLegalAudit(model, ['cross_refs']);
+  // § 1 ust. 1 (checked), § 2 ust. 1 (checked), § 1 at start of sentence p_005 (checked), § 99 (broken)
+  assert.equal(crossRefSummary.totalReferencesFound, 4);
+  assert.equal(crossRefSummary.checkedReferences, 4);
+  assert.equal(crossRefSummary.brokenReferences, 1);
+  assert.equal(crossRefSummary.uncheckedReferences, 0);
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].title, /§ 99/);
+});
+
+test('detectLegalCitations preserves full statute title without mid-word truncation and strips trailing clause connectors', () => {
+  const text =
+    'Na podstawie ustawy z dnia 25 sierpnia 2006 r. o bezpieczeństwie żywności i żywienia wraz z przepisami wykonawczymi.';
+  const cites = detectLegalCitations(text);
+  assert.deepEqual(cites, ['ustawy z dnia 25 sierpnia 2006 r. o bezpieczeństwie żywności i żywienia']);
+});
+
+test('pre_send placeholder audit skips pure signature lines above party labels while still catching real blank fields', () => {
+  const model = buildSampleItContractModel();
+  model.blocks = [
+    {
+      kind: 'paragraph',
+      anchorId: 'p_001',
+      style: 'Normal',
+      segments: [{ id: '1', type: 'text', text: 'Umowę zawarto w dniu _____________ w Łodzi i wpisano do Krajowego Rejestru Sądowego.' }],
+    },
+    {
+      kind: 'table',
+      tableId: 'tbl_1',
+      rows: [
+        {
+          rowIndex: 0,
+          cells: [
+            {
+              anchorId: 'tbl_1_r0_c0',
+              rowIndex: 0,
+              colIndex: 0,
+              paragraphs: [
+                { kind: 'paragraph', anchorId: 'p_sig_1', style: 'Normal', segments: [{ id: 's1', type: 'text', text: '_______________________' }] },
+                { kind: 'paragraph', anchorId: 'p_sig_2', style: 'Normal', segments: [{ id: 's2', type: 'text', text: 'Zleceniodawca' }] },
+              ],
+            },
+            {
+              anchorId: 'tbl_1_r0_c1',
+              rowIndex: 0,
+              colIndex: 1,
+              paragraphs: [
+                { kind: 'paragraph', anchorId: 'p_sig_3', style: 'Normal', segments: [{ id: 's3', type: 'text', text: '_______________________' }] },
+                { kind: 'paragraph', anchorId: 'p_sig_4', style: 'Normal', segments: [{ id: 's4', type: 'text', text: 'Zleceniobiorca' }] },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  const report = runLegalAudit(model, ['pre_send', 'definitions']);
+  const placeholders = report.findings.filter((f) => f.ruleId === 'placeholder');
+  assert.deepEqual(placeholders.map((f) => f.anchorId), ['p_001']);
+  const undefDefs = report.findings.filter((f) => f.category === 'definitions');
+  assert.equal(undefDefs.length, 0, `Expected Łódź & Krajowy Rejestr Sądowy ignored, got: ${undefDefs.map((d) => d.title).join(', ')}`);
+});

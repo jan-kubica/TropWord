@@ -38,7 +38,7 @@ export function AuditTab({
         <div role="tabpanel" className="flex-1 flex flex-col overflow-hidden">
           {/* Slim Row 2: All 5 category pills always visible (clean 2-row wrap, zero off-screen clipping) + inline options */}
           <div className="shrink-0 px-3 py-2 bg-bar border-b border-rule space-y-1.5">
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
               {[
                 { key: 'all', label: 'Wszystkie', count: audit?.summary.total ?? 0 },
                 { key: 'definitions', label: 'Definicje', count: audit?.summary.definitions ?? 0 },
@@ -57,7 +57,7 @@ export function AuditTab({
                   type="button"
                   data-testid={`audit-filter-${tab.key}`}
                   onClick={() => onChangeAuditFilter(tab.key as 'all' | AuditCheckType)}
-                  className={`px-2 py-0.5 text-[11px] leading-4 font-medium rounded-full border transition-colors tabular-nums whitespace-nowrap ${
+                  className={`px-2 py-0.5 text-[11px] leading-4 font-medium rounded-full border transition-colors tabular-nums whitespace-nowrap focus-visible:outline-[1.5px] focus-visible:outline-offset-1 ${
                     auditFilter === tab.key
                       ? 'bg-primary text-on-primary border-primary'
                       : 'bg-paper text-muted border-rule hover:bg-surface hover:text-ink'

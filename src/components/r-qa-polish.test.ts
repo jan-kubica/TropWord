@@ -9,7 +9,8 @@ import { formatCompareRefusalReason } from './CompareVersionsModal';
 import { RedlinePreviewPanel, redlineChangePlaceholder } from './RedlinePreviewPanel';
 import { ChangeCard } from './inspector/ChangeCard';
 import { CommentsSummary } from './inspector/CommentsSummary';
-import { ScopeFilterRow } from './inspector/InspectorTabsHeader';
+import { InspectorTabsHeader, ScopeFilterRow } from './inspector/InspectorTabsHeader';
+import { AuditTab } from './inspector/AuditTab';
 import { NoticeHost } from './NoticeHost';
 import { pushNotice, resetNoticeStoreForTests } from '../app/notice-store';
 import { formatCompareEngineError } from '../core/compare-versions';
@@ -343,4 +344,52 @@ test('ScopeFilterRow wraps cleanly so 3-digit change counts never overlap the < 
   assert.match(html, /ml-auto/);
   assert.match(html, /Wszystkie.*223/);
   assert.match(html, /1 \/ 1/);
+});
+
+test('InspectorTabsHeader keeps Audit refresh compact on narrow widths so Audyt (N) never overlaps Odśwież', () => {
+  const html = renderToStaticMarkup(
+    createElement(InspectorTabsHeader, {
+      activeTab: 'audit',
+      trackedChangesCount: 223,
+      auditTotalCount: 81,
+      isFilterDrawerOpen: false,
+      hasTextOrAuthorFilter: false,
+      onToggleFilterDrawer: noop,
+      onRefreshAudit: noop,
+      isAuditing: false,
+      panelMenuRef: { current: null },
+      panelMenuOpen: false,
+      onTogglePanelMenu: noop,
+      autoAdvance: true,
+      onChangeAutoAdvance: noop,
+      onClosePanelMenu: noop,
+      onClearFilters: noop,
+      onCloseFilterDrawer: noop,
+      onChangeTab: noop,
+    }),
+  );
+  assert.match(html, /overflow-hidden/);
+  assert.match(html, /hidden xl:inline[^>]*>Odśwież<\/span>/);
+  assert.match(html, /w-7 h-7 xl:w-auto/);
+});
+
+test('AuditTab filter pills use clean focus offset and gap so active pill focus rings never collide', () => {
+  const html = renderToStaticMarkup(
+    createElement(AuditTab, {
+      audit: null,
+      allAuditFindings: [],
+      visibleFindings: [],
+      attentionAuditCount: 0,
+      auditFilter: 'cross_refs',
+      onChangeAuditFilter: noop,
+      auditOnlyNeedsAttention: false,
+      onChangeAuditOnlyNeedsAttention: noop,
+      auditIncludeOrphanSpaces: false,
+      onChangeAuditIncludeOrphanSpaces: noop,
+      onRunAudit: noop,
+      onJumpToAnchor: noop,
+    }),
+  );
+  assert.match(html, /flex flex-wrap items-center gap-1\.5/);
+  assert.match(html, /focus-visible:outline-\[1\.5px\] focus-visible:outline-offset-1/);
 });

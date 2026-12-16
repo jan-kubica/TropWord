@@ -55,11 +55,11 @@ export function InspectorTabsHeader({
   onChangeTab,
 }: InspectorTabsHeaderProps) {
   return (
-      <div className="h-10 shrink-0 bg-bar border-b border-rule px-3 flex items-center justify-between gap-2">
+      <div className="h-10 shrink-0 bg-bar border-b border-rule px-2.5 xl:px-3 flex items-center justify-between gap-1.5 xl:gap-2">
         <div
           role="tablist"
           aria-label="Zakładki inspektora"
-          className="flex items-center gap-3.5 h-full min-w-0"
+          className="flex items-center gap-2.5 xl:gap-3.5 h-full min-w-0 overflow-hidden"
         >
           <button
             type="button"
@@ -131,13 +131,13 @@ export function InspectorTabsHeader({
               disabled={isAuditing}
               aria-label="Uruchom audyt"
               title="Uruchom ponownie lokalny audyt deterministyczny"
-              className="inline-flex items-center gap-1 h-7 px-2 text-meta font-medium action-ghost transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1 w-7 h-7 xl:w-auto xl:px-2 text-meta font-medium action-ghost transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw
-                className={`w-3 h-3 ${isAuditing ? 'animate-spin' : ''}`}
+                className={`w-3.5 h-3.5 xl:w-3 xl:h-3 shrink-0 ${isAuditing ? 'animate-spin' : ''}`}
                 aria-hidden="true"
               />
-              <span>Odśwież</span>
+              <span className="hidden xl:inline">Odśwież</span>
             </button>
           )}
 

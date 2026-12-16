@@ -185,7 +185,7 @@ export function detectLegalCitations(text: string): string[] {
   const patterns: RegExp[] = [
     /\bart\.?\s*\d+[a-z]?(?:\s*§\s*\d+[a-z]?)?(?:\s*ust\.?\s*\d+)?(?:\s*pkt\s*\d+)?(?:\s*lit\.?\s*[a-z]\)?)?\s+(?:k\.c\.|k\.p\.c\.|k\.s\.h\.|k\.p\.|k\.k\.|k\.p\.a\.|p\.z\.p\.|u\.p\.a\.p\.p\.|RODO|Kodeksu\s+(?:postępowania\s+(?:cywilnego|karnego|administracyjnego)|spółek\s+handlowych|karnego\s+(?:skarbowego|wykonawczego)|rodzinnego\s+i\s+opiekuńczego|cywilnego|karnego|pracy|wykroczeń|wyborczego|morskiego))/giu,
     /\b(?:motyw|motywu)\s+\d+\s+RODO/giu,
-    /\bustaw[aąey]\s+z\s+dnia\s+\d{1,2}\s+\p{L}+\s+\d{4}\s*r\.?(?:\s+o\s+[\p{L}\s-]{3,60})?/giu,
+    /\bustaw[aąey]\s+z\s+dnia\s+\d{1,2}\s+\p{L}+\s+\d{4}\s*r\.?(?:\s+o(?:\s+[\p{L}-]+){1,10})?/giu,
     /\bDz\.?\s*U\.?\s+z\s+\d{4}\s*r\.?\s*(?:poz\.?\s*\d+|Nr\s+\d+)/giu,
     new RegExp(
       `\\b(?:(?:uchwał\\p{L}{1,4}|wyrok\\p{L}{0,3}|postanowieni\\p{L}{1,3})\\s+(?:NSA|WSA(?:\\s+w\\s+\\p{Lu}\\p{L}{2,20})?|SN|TK)\\s+(?:z\\s+dnia|z)\\s+\\d{1,2}\\s+\\p{L}{3,12}\\s+\\d{4}\\s{0,2}r\\.?,?\\s{0,2})?(?:sygn\\.?\\s*akt\\s+)?${COURT_SIGNATURE_SOURCE}\\b`,
@@ -198,7 +198,10 @@ export function detectLegalCitations(text: string): string[] {
   for (const regex of patterns) {
     let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {
-      const cleaned = match[0].replace(/[,;:\s]+$/, '').trim();
+      const cleaned = match[0]
+        .replace(/\s+(?:wraz\s+z|w\s+brzmieniu|z\s+późn|zwan\p{L}+)\b.*$/iu, '')
+        .replace(/[,;:\s]+$/, '')
+        .trim();
       if (cleaned.length >= 6) {
         found.add(cleaned);
       }
@@ -218,20 +221,88 @@ const IGNORED_CAPITALIZED_TERMS = new Set([
   'Warszawy',
   'Kraków',
   'Krakowie',
+  'Krakowa',
   'Gdańsk',
+  'Gdańsku',
+  'Gdańska',
   'Wrocław',
+  'Wrocławiu',
+  'Wrocławia',
   'Poznań',
+  'Poznaniu',
+  'Poznania',
   'Katowice',
+  'Katowicach',
+  'Katowic',
+  'Łódź',
+  'Łodzi',
+  'Łodzią',
+  'Szczecin',
+  'Szczecinie',
+  'Szczecina',
+  'Lublin',
+  'Lublinie',
+  'Lublina',
+  'Bydgoszcz',
+  'Bydgoszczy',
+  'Białystok',
+  'Białymstoku',
+  'Rzeszów',
+  'Rzeszowie',
+  'Toruń',
+  'Toruniu',
+  'Kielce',
+  'Kielcach',
+  'Olsztyn',
+  'Olsztynie',
+  'Opole',
+  'Opolu',
+  'Gdynia',
+  'Gdyni',
+  'Sopot',
+  'Sopocie',
   'KRS',
   'NIP',
   'REGON',
   'PESEL',
+  'CEIDG',
+  'ZUS',
+  'GUS',
+  'NBP',
+  'UOKiK',
+  'UODO',
+  'PUODO',
+  'KNF',
   'VAT',
   'PLN',
   'EUR',
   'USD',
   'RODO',
   'UE',
+  'Krajowy',
+  'Krajowego',
+  'Krajowym',
+  'Rejestr',
+  'Rejestru',
+  'Rejestrze',
+  'Sądowy',
+  'Sądowego',
+  'Sądowym',
+  'Przedsiębiorców',
+  'Dziennik',
+  'Dzienniku',
+  'Dziennika',
+  'Monitor',
+  'Monitorze',
+  'Urząd',
+  'Urzędu',
+  'Urzędzie',
+  'Skarbowy',
+  'Skarbowego',
+  'Skarbowym',
+  'Zakład',
+  'Ubezpieczeń',
+  'Społecznych',
   'Sp',
   'Spółka',
   'Spółki',
@@ -870,9 +941,16 @@ function auditCrossReferences(entries: FlatParagraphEntry[]): {
   let currentSectionList: { numId: string; level: number } | undefined;
 
   for (const { text, anchorId, paragraph } of entries) {
-    // A reference used as the subject of a sentence need not be a heading.
-    const heading = text.match(/^\s*(§\s*(\d+[a-z]?))(?=\.(?!\d))/i) ??
-      (paragraph.style.startsWith('Heading') ? text.match(/^\s*(§\s*(\d+[a-z]?))\b/i) : null);
+    // A reference used as the subject of a sentence need not be a heading ("§ 1 stosuje się odpowiednio.").
+    // Accept standard "§ 1.", Word Heading* styles, standalone "§ 1", and short dotless titles ("§1 Definicje").
+    const trimmed = text.trim();
+    const heading =
+      text.match(/^\s*(§\s*(\d+[a-z]?))(?=\.(?!\d))/i) ??
+      (paragraph.style.startsWith('Heading') ? text.match(/^\s*(§\s*(\d+[a-z]?))\b/i) : null) ??
+      text.match(/^\s*(§\s*(\d+[a-z]?))\s*$/i) ??
+      (trimmed.length <= 90 && !/[.?!;]$/.test(trimmed)
+        ? text.match(/^\s*(§\s*(\d+[a-z]?))(?=\s+(?:[–—:-]\s*)?[A-ZĄĆĘŁŃÓŚŹŻ])/i)
+        : null);
     const annexEntries = [...text.matchAll(/Załącznik\s+nr\s+(\d+)\s*[–—:-]/gi)];
     const automatic = Boolean(paragraph.hasAutoNumbering && /^\s*§\s*%\d/.test(paragraph.numberingLevelText ?? ''));
     if (automatic) {
@@ -1134,13 +1212,30 @@ function makeExcerpt(text: string, offset: number, length: number): string {
 
 const MAX_PLACEHOLDER_HITS_PER_PARAGRAPH = 200;
 
+const PURE_SIGNATURE_LINE_RE = /^[_\u2026.\s-]{5,}$/;
+const SIGNATURE_LABEL_RE =
+  /^(?:za\s+|w\s+imieniu\s+|podpis|pieczęć|data\s+i\s+podpis|zamawiając|wykonawc|zleceniodawc|zleceniobiorc|usługodawc|usługobiorc|najemc|wynajmując|kupując|sprzedając|dostawc|klient|strona|spółka)/iu;
+
+function isSignatureBlockLine(entries: FlatParagraphEntry[], index: number): boolean {
+  const trimmed = entries[index].text.trim();
+  if (!PURE_SIGNATURE_LINE_RE.test(trimmed)) return false;
+  for (let next = index + 1; next < entries.length && next <= index + 2; next += 1) {
+    const nextTrimmed = entries[next].text.trim();
+    if (!nextTrimmed) continue;
+    return SIGNATURE_LABEL_RE.test(nextTrimmed);
+  }
+  return false;
+}
+
 function auditPlaceholders(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
   const findings: LegalAuditFinding[] = [];
   let idx = 1;
 
-  for (const entry of entries) {
+  for (let entryIdx = 0; entryIdx < entries.length; entryIdx += 1) {
+    const entry = entries[entryIdx];
     const text = entry.text;
     if (!text.trim()) continue;
+    if (isSignatureBlockLine(entries, entryIdx)) continue;
     const masked = maskUrls(text);
 
     const hits: Array<{ start: number; end: number; token: string }> = [];
