@@ -447,7 +447,75 @@ function maskCompanyNames(text: string): string {
       for (let i = start; i < (anchor.index ?? 0); i += 1) out[i] = ' ';
     }
   }
-  return out ? out.join('') : text;
+  const finalOut = out as string[] | null;
+  return finalOut ? finalOut.join('') : text;
+}
+
+const STREET_PREFIX_RE = /\b(?:ul|al|pl|os)\./giu;
+const POSTAL_CODE_RE = /\b\d{2}-\d{3}\b/gu;
+const REPRESENTATIVE_ANCHOR_RE =
+  /\b(?:reprezentowan\p{L}{1,3}\s{1,3}przez|działając\p{L}{1,3}\s{1,3}przez|w\s{1,3}imieniu\s{1,3}któr\p{L}{1,3}\s{1,3}działa(?:ją)?)\b/giu;
+const CAP_WORD_RE = /^[A-ZĄĆĘŁŃÓŚŹŻ][\p{L}-]{1,40}$/u;
+
+/**
+ * Blanks out Polish street names (`ul. ...`, `al. ...`, `pl. ...`, `os. ...`), city names right after a
+ * Polish postal code (`02-222 ...`), and personal names of party representatives (`reprezentowaną przez ...`)
+ * before the undefined-term audit runs. Linear O(n) scanner, preserving string length.
+ */
+function maskPolishAddressesAndRepresentatives(text: string): string {
+  if (!text) return text;
+  let out: string[] | null = null;
+  const blank = (from: number, to: number) => {
+    const buf = out ?? (out = text.split(''));
+    for (let i = from; i < to; i += 1) buf[i] = ' ';
+  };
+
+  // Scan forward from `start` over capitalized tokens (up to `maxTokens`), optionally bridging Polish
+  // connectors (`i`, `oraz`, `,`) when `allowConnectors` is true (for multiple party representatives).
+  const maskCapitalizedRun = (start: number, maxTokens: number, allowConnectors: boolean) => {
+    let pos = start;
+    let maskedTokens = 0;
+    while (pos < text.length && maskedTokens < maxTokens) {
+      while (pos < text.length && /\s/u.test(text[pos])) pos += 1;
+      if (pos >= text.length) break;
+      if (allowConnectors && text[pos] === ',') {
+        pos += 1;
+        continue;
+      }
+      const tokenStart = pos;
+      while (pos < text.length && /[\p{L}-]/u.test(text[pos])) pos += 1;
+      if (pos === tokenStart) break;
+      const token = text.slice(tokenStart, pos);
+      if (allowConnectors && (token === 'i' || token === 'oraz')) {
+        continue;
+      }
+      if (!CAP_WORD_RE.test(token)) break;
+      blank(tokenStart, pos);
+      maskedTokens += 1;
+    }
+  };
+
+  if (text.includes('.')) {
+    for (const m of text.matchAll(STREET_PREFIX_RE)) {
+      const end = (m.index ?? 0) + m[0].length;
+      maskCapitalizedRun(end, 4, false);
+    }
+  }
+  if (text.includes('-')) {
+    for (const m of text.matchAll(POSTAL_CODE_RE)) {
+      const end = (m.index ?? 0) + m[0].length;
+      maskCapitalizedRun(end, 2, false);
+    }
+  }
+  if (/przez|imieniu/i.test(text)) {
+    for (const m of text.matchAll(REPRESENTATIVE_ANCHOR_RE)) {
+      const end = (m.index ?? 0) + m[0].length;
+      maskCapitalizedRun(end, 8, true);
+    }
+  }
+
+  const finalOut = out as string[] | null;
+  return finalOut ? finalOut.join('') : text;
 }
 
 function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
@@ -614,8 +682,8 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
       continue;
     }
 
-    // Mask company names before splitting into sentences so "Alfa Sp. z o.o." is not split at "Sp. ".
-    const maskedParagraph = maskCompanyNames(entry.text);
+    // Mask company names, street addresses, and party representative names before sentence splitting.
+    const maskedParagraph = maskPolishAddressesAndRepresentatives(maskCompanyNames(entry.text));
     const sentences = maskedParagraph.split(/(?<=[.!?;:])\s+/);
     const rawSentences = entry.text.split(/(?<=[.!?;:])\s+/);
     for (let sIdx = 0; sIdx < sentences.length; sIdx += 1) {

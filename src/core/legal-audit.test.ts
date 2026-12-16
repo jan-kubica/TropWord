@@ -424,7 +424,7 @@ test('Polish odmiana & real definition styles: dual aliases, unquoted glossary, 
       segments: [{
         id: '1',
         type: 'text',
-        text: '1. Alfa Beta Polska sp. z o.o. z siedzibą w Warszawie, XIII Wydział Gospodarczy KRS (dalej „Spółka” lub „Zamawiający”) oraz Gamma Delta sp z o.o. (dalej lub „Wykonawca”).',
+        text: '1. Alfa Beta Polska sp. z o.o. z siedzibą w Warszawie, ul. Aleje Testowe 181B, 05-800 Pruszków, XIII Wydział Gospodarczy KRS, reprezentowaną przez Ewę Marię Testową (dalej „Spółka” lub „Zamawiający”) oraz Gamma Delta sp z o.o., ul. Jana Pawła Próbnego 33C/59, reprezentowaną przez Tomasza Adama Próbnego oraz Pawła Karola Przykładowego (dalej lub „Wykonawca”).',
       }],
     },
     {
