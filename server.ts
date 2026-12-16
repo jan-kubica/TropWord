@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import express from 'express';
+import express, { type ErrorRequestHandler } from 'express';
 import { readSavedAuthor, removeHubDescriptor, writeHubDescriptor, writeSavedAuthor, hubStateDir } from './src/hub/discovery';
 import { openInBrowser } from './src/hub/open-browser';
 import { findPackageRoot, isServerBundleFile } from './src/hub/prebuilt.mjs';
@@ -129,7 +129,7 @@ export async function createServer({
 
   const app = express();
   installApiGuards(app, guards);
-  app.use(express.json({ limit: '12mb' }));
+  app.use('/api', express.json({ limit: '12mb' }));
 
   const sessions = createBrowserSessions({
     stateDir, getPort: () => PORT, realWorkspaceDir: hub.realWorkspaceDir, persistBrowserSessions, browserSessionTtlMs, launchTokenTtlMs, sessionToken,
@@ -231,6 +231,36 @@ export async function createServer({
   } else if (vite) {
     app.use(vite.middlewares);
   }
+
+  // Return localized JSON errors (never raw Express HTML stack traces) for body-parser / API errors.
+  const apiErrorHandler: ErrorRequestHandler = (err, req, res, _next) => {
+    if (res.headersSent) return;
+    const errObj = err as { type?: string; status?: number; statusCode?: number };
+    const status = typeof errObj?.status === 'number'
+      ? errObj.status
+      : typeof errObj?.statusCode === 'number'
+        ? errObj.statusCode
+        : 500;
+    const isApi = req.path.startsWith('/api/') || req.path === '/api';
+    if (errObj?.type === 'entity.too.large' || status === 413) {
+      const msg = req.path === '/api/workspace/upload'
+        ? 'Plik przekracza maksymalny rozmiar 25 MB i nie został zapisany.'
+        : 'Żądanie przekracza dopuszczalny rozmiar.';
+      res.status(413).json({ error: msg });
+      return;
+    }
+    if (errObj?.type === 'entity.parse.failed' || (err instanceof SyntaxError && 'body' in err)) {
+      res.status(400).json({ error: 'Nieprawidłowy format żądania JSON.' });
+      return;
+    }
+    const safeStatus = status >= 400 && status < 600 ? status : 500;
+    if (isApi) {
+      res.status(safeStatus).json({ error: 'Wewnętrzny błąd lokalnego Huba TropWord.' });
+      return;
+    }
+    res.status(safeStatus).type('text/plain; charset=utf-8').send('Błąd żądania.');
+  };
+  app.use(apiErrorHandler);
 
   // WebSocket live sync: /ws upgrade auth, subscriptions, broadcast, R3 flush gate, R3o S5 session expiry.
   const liveSync = attachLiveSync({

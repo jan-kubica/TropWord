@@ -782,12 +782,22 @@ export class LexDocxHubService {
       );
     }
     const target = this.resolveSandboxPath(safeName, true);
+    const existed = fs.existsSync(target);
     try {
       await assertSafeDocxZipSize(buffer);
       await this.openSession(buffer, { docId: 'upload', fileName: safeName });
       await assertWellFormedDocxXml(buffer);
     } catch (error) {
-      throw unreadableFile(target, error);
+      if (existed) {
+        throw unreadableFile(target, error);
+      }
+      if (error instanceof Error && /^(?:Plik \.docx |Część .+ przekracza dozwolony rozmiar)/.test(error.message)) {
+        throw new Error(`Pliku „${path.basename(target)}” nie zapisano: ${error.message}`, { cause: error });
+      }
+      throw new Error(
+        `Pliku „${path.basename(target)}” nie udało się odczytać i nie został zapisany. Sprawdź, czy to prawidłowy plik .docx.`,
+        { cause: error },
+      );
     }
     if (!options.overwrite && fs.existsSync(target)) {
       const existing = fs.statSync(target);

@@ -121,12 +121,14 @@ import {
 } from './app/useInspectorLayout';
 import { useModalFlags } from './app/useModalFlags';
 import { AnchorLabelContext, makeAnchorLabeler } from './components/para-label';
+import { EmptyWorkspaceView } from './components/EmptyWorkspaceView';
 import { useWorkspaceFiles } from './app/useWorkspaceFiles';
 
 
 export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [emptyWorkspaceError, setEmptyWorkspaceError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [connectionState, setConnectionState] = useState<HubConnectionState>('reconnecting');
   /** True once the hub has answered the boot request: the editing window is listening and the input guard below hands over to it. */
@@ -507,11 +509,19 @@ export default function App() {
           setLogs(session.logs ?? []);
           setExternalChange(session.externalChange ?? null);
         } else if (ws.files.length > 0) {
-          const opened = await hubClient.openDocument(ws.files[0].relativePath, 'review');
-          if (!active) return;
-          applyDocState(opened);
-          setLogs(opened.logs ?? []);
-          setExternalChange(opened.externalChange ?? null);
+          try {
+            const opened = await hubClient.openDocument(ws.files[0].relativePath, 'review');
+            if (!active) return;
+            applyDocState(opened);
+            setLogs(opened.logs ?? []);
+            setExternalChange(opened.externalChange ?? null);
+          } catch (openErr) {
+            if (active) {
+              setEmptyWorkspaceError(
+                openErr instanceof Error ? openErr.message : 'Nie udało się otworzyć dokumentu w katalogu roboczym.'
+              );
+            }
+          }
         }
       } catch (err) {
         if (active) {
@@ -670,7 +680,7 @@ export default function App() {
   // QA R4 round 3: the agent opened another document over MCP: the window follows it (saving the lawyer's edits first,
   // exactly like choosing a document in the list); a preview of a comparison is left as it is.
   const handleAgentOpenedDocument = useStableHandler((docId: string, relativePath: string, fileName: string) => {
-    if (!model || model.docId === docId || redlinePreview) return;
+    if (model?.docId === docId || redlinePreview) return;
     void switchDocument(() => hubClient.openDocument(relativePath, 'review'), (opened) => {
       setExternalChange(opened.externalChange ?? null);
       applyDocState(opened);
@@ -1484,13 +1494,13 @@ export default function App() {
     );
   }
 
-  if (loadError || !model || !snapshot) {
+  if (loadError) {
     return (
       <div className="h-screen flex items-center justify-center bg-chrome p-6">
         <div className="max-w-md w-full bg-card border border-rule rounded-[12px] shadow-dialog p-6 space-y-3">
           <h1 className="text-dialog-title font-medium text-heading">Nie można uruchomić sesji</h1>
           <p className="text-ui text-muted">
-            {loadError || 'Brak otwartego dokumentu w katalogu roboczym.'}
+            {loadError}
           </p>
           <button
             type="button"
@@ -1501,6 +1511,83 @@ export default function App() {
           </button>
         </div>
       </div>
+    );
+  }
+
+  if (!model || !snapshot) {
+    return (
+      <>
+        <EmptyWorkspaceView
+          workspaceDir={workspaceDir}
+          files={workspaceFiles}
+          initialError={emptyWorkspaceError}
+          onNewDocument={() => setShowNewDocModal(true)}
+          onUploadFile={(file) => switchDocument(() => hubClient.uploadDocx(file), (uploaded) => {
+            redlineSeq.current += 1;
+            setRedlinePreview(null);
+            setRedlineActiveChangeId(null);
+            setExternalChange(null);
+            setEmptyWorkspaceError(null);
+            applyDocState(uploaded);
+            setLogs(uploaded.logs ?? []);
+            setActiveChangeId(null);
+            void refreshWorkspaceList();
+            notify(`Wgrano i otwarto plik: ${uploaded.model.fileName}`);
+          })}
+          onOpenFile={(relPath) => switchDocument(() => hubClient.openDocument(relPath, 'review'), (opened) => {
+            redlineSeq.current += 1;
+            setRedlinePreview(null);
+            setRedlineActiveChangeId(null);
+            setExternalChange(opened.externalChange ?? null);
+            setEmptyWorkspaceError(null);
+            applyDocState(opened);
+            setLogs(opened.logs ?? []);
+            setActiveChangeId(null);
+            notify(`Otwarto dokument: ${opened.model.fileName}`);
+          })}
+          onRefresh={async () => {
+            const ws = await hubClient.listWorkspaceFiles();
+            setWorkspaceFiles(ws.files);
+            setRedlineFiles(ws.redlineFiles ?? []);
+            setSentFiles(ws.sentFiles ?? []);
+            if (ws.files.length > 0) {
+              await switchDocument(() => hubClient.openDocument(ws.files[0].relativePath, 'review'), (opened) => {
+                redlineSeq.current += 1;
+                setRedlinePreview(null);
+                setRedlineActiveChangeId(null);
+                setExternalChange(opened.externalChange ?? null);
+                setEmptyWorkspaceError(null);
+                applyDocState(opened);
+                setLogs(opened.logs ?? []);
+                setActiveChangeId(null);
+                notify(`Otwarto dokument: ${opened.model.fileName}`);
+              });
+            }
+          }}
+        />
+        <Suspense fallback={null}>
+          {showNewDocModal && (
+            <NewDocumentModal
+              existingFileNames={workspaceFiles.map((f) => f.fileName)}
+              onClose={() => setShowNewDocModal(false)}
+              onCreate={(input) => switchDocument(() => hubClient.createDocument(input), (created) => {
+                redlineSeq.current += 1;
+                setShowNewDocModal(false);
+                setRedlinePreview(null);
+                setRedlineActiveChangeId(null);
+                setExternalChange(null);
+                setEmptyWorkspaceError(null);
+                applyDocState(created);
+                setLogs(created.logs ?? []);
+                setActiveChangeId(null);
+                setFormattingOpen(true);
+                void refreshWorkspaceList();
+                notify(`Utworzono i otwarto w trybie Własny projekt: ${created.model.fileName}`);
+              })}
+            />
+          )}
+        </Suspense>
+      </>
     );
   }
 

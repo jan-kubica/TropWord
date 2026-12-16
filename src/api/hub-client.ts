@@ -516,8 +516,13 @@ class HubApiClient {
       credentials: 'same-origin',
       body: buf,
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(hubErrorText(data.error) || 'Nie udało się wgrać pliku .docx.');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const fallback = res.status === 413
+        ? 'Plik przekracza maksymalny rozmiar 25 MB i nie został zapisany.'
+        : 'Nie udało się wgrać pliku .docx.';
+      throw new Error(hubErrorText(data.error) || fallback);
+    }
     return data;
   }
 

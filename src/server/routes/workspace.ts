@@ -50,7 +50,13 @@ export function registerWorkspaceRoutes({ app, hub, requireAuth, withStateStamp 
     async (req, res) => {
       try {
         const rawName = String(req.headers['x-file-name'] || 'dokument.docx');
-        const decodedName = decodeURIComponent(rawName);
+        let decodedName: string;
+        try {
+          decodedName = decodeURIComponent(rawName);
+        } catch {
+          res.status(400).json({ error: 'Nieprawidłowe kodowanie nazwy pliku w nagłówku X-File-Name.' });
+          return;
+        }
         const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
         const overwrite = req.headers['x-lexdocx-overwrite'] === 'yes';
         const saved = await hub.saveUploadedDocx(decodedName, buffer, { overwrite });

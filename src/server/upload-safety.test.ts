@@ -109,3 +109,77 @@ test('RH10 Windows device names are refused as upload names (also with a further
   assert.deepEqual(await fs.readdir(workspace), []);
   assert.equal((await hub.saveUploadedDocx('Console.docx', a)).fileName, 'Console.docx');
 });
+
+test('Red-team fixes: malformed JSON, >25MB upload, bad X-File-Name, and fresh broken upload return localized JSON without stack traces', async (t: TestContext) => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'lexdocx-rt-http-'));
+  t.after(() => fs.rm(workspace, { recursive: true, force: true }));
+  const hub = await createServer({ workspace, token: TOKEN, port: 0, serveUi: false });
+  t.after(hub.close);
+  const address = hub.server.address();
+  assert.ok(address && typeof address !== 'string');
+  const origin = `http://127.0.0.1:${address.port}`;
+
+  // 1. Malformed JSON must return 400 JSON, never an Express HTML stack trace.
+  const badJson = await fetch(origin + '/api/documents/open', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: '{"filePath":"\\x"}',
+  });
+  assert.equal(badJson.status, 400);
+  assert.match(badJson.headers.get('content-type') ?? '', /application\/json/i);
+  const badJsonBody = await badJson.text();
+  assert.doesNotMatch(badJsonBody, /<html|SyntaxError|node_modules/i);
+  assert.deepEqual(JSON.parse(badJsonBody), { error: 'Nieprawidłowy format żądania JSON.' });
+
+  // 2. Malformed percent-encoding in X-File-Name must return clean 400 JSON.
+  const badName = await fetch(origin + '/api/workspace/upload', {
+    method: 'POST',
+    headers: {
+      Origin: origin,
+      'X-LexDocx-Token': TOKEN,
+      'Content-Type': 'application/octet-stream',
+      'X-File-Name': 'bad%ZZname.docx',
+    },
+    body: new Uint8Array([1, 2, 3]),
+  });
+  assert.equal(badName.status, 400);
+  assert.deepEqual(await badName.json(), {
+    error: 'Nieprawidłowe kodowanie nazwy pliku w nagłówku X-File-Name.',
+  });
+
+  // 3. Fresh broken .docx upload uses "nie został zapisany" (not "nie został nadpisany").
+  const brokenFresh = await fetch(origin + '/api/workspace/upload', {
+    method: 'POST',
+    headers: {
+      Origin: origin,
+      'X-LexDocx-Token': TOKEN,
+      'Content-Type': 'application/octet-stream',
+      'X-File-Name': encodeURIComponent('Uszkodzony.docx'),
+    },
+    body: new Uint8Array(Buffer.from('to nie jest zip')),
+  });
+  assert.equal(brokenFresh.status, 400);
+  assert.deepEqual(await brokenFresh.json(), {
+    error: 'Pliku „Uszkodzony.docx” nie udało się odczytać i nie został zapisany. Sprawdź, czy to prawidłowy plik .docx.',
+  });
+
+  // 4. Upload exceeding 25 MB returns 413 JSON, never an Express HTML stack trace.
+  const tooBig = await fetch(origin + '/api/workspace/upload', {
+    method: 'POST',
+    headers: {
+      Origin: origin,
+      'X-LexDocx-Token': TOKEN,
+      'Content-Type': 'application/octet-stream',
+      'X-File-Name': encodeURIComponent('Wielki.docx'),
+    },
+    body: new Uint8Array(26 * 1024 * 1024),
+  });
+  assert.equal(tooBig.status, 413);
+  assert.match(tooBig.headers.get('content-type') ?? '', /application\/json/i);
+  const tooBigText = await tooBig.text();
+  assert.doesNotMatch(tooBigText, /<html|PayloadTooLargeError|node_modules/i);
+  assert.deepEqual(JSON.parse(tooBigText), {
+    error: 'Plik przekracza maksymalny rozmiar 25 MB i nie został zapisany.',
+  });
+  assert.deepEqual(await fs.readdir(workspace), []);
+});
