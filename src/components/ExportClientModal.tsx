@@ -222,13 +222,25 @@ export function ExportClientModal({
   // comments of the assistant) hides it at once and drops it; the link is gone, so the old file cannot be downloaded under new choices.
   const choicesKey = JSON.stringify([mode, lawyerAuthor.trim(), includeAssistantComments, selection.chosen, selection.fingerprints, hiddenDecision, confirmedFlags, confirmedAuthorAliases ?? []]);
   const [resultKey, setResultKey] = useState<string | undefined>(undefined);
-  const resultMatchesChoices = resultKey === undefined || resultKey === choicesKey;
+  // Hydrogen QA P1-1: first-run export without --author remembers the name and auto-adds "Prawnik" to
+  // confirmedAuthorAliases over WebSocket; preserve the just-returned result banner instead of wiping it.
+  const autoPromotedPrawnikKeyRef = useRef<string | null>(null);
+  const resultMatchesChoices =
+    resultKey === undefined
+    || resultKey === choicesKey
+    || autoPromotedPrawnikKeyRef.current === choicesKey;
   const docxExistsMatchesChoices = docxExistsKey === undefined || docxExistsKey === choicesKey;
   const pdfResultMatchesChoices = pdfResultKey === undefined || pdfResultKey === choicesKey;
   useEffect(() => {
     if (resultKey !== undefined && resultKey !== choicesKey) {
-      setResult(null);
-      setResultKey(undefined);
+      if (autoPromotedPrawnikKeyRef.current === choicesKey) {
+        autoPromotedPrawnikKeyRef.current = null;
+        setResultKey(choicesKey);
+      } else {
+        autoPromotedPrawnikKeyRef.current = null;
+        setResult(null);
+        setResultKey(undefined);
+      }
     }
     if (docxExistsKey !== undefined && docxExistsKey !== choicesKey) {
       setDocxExists(null);
@@ -349,6 +361,10 @@ export function ExportClientModal({
       const options = exportOptionsWithConfirmation({
         mode, includeAssistantComments, includeThreadIds: chosenThreads, includeThreadFingerprints: selection.fingerprints, hiddenText: hiddenDecision ?? undefined, flagged: flaggedNow, confirmation: confirmedFlags ? confirmation : null,
       });
+      autoPromotedPrawnikKeyRef.current =
+        !authorConfigured && !(confirmedAuthorAliases ?? []).includes('Prawnik')
+          ? JSON.stringify([mode, trimmedAuthor, includeAssistantComments, selection.chosen, selection.fingerprints, hiddenDecision, confirmedFlags, [...(confirmedAuthorAliases ?? []), 'Prawnik']])
+          : null;
       const res = await onExport(mode, trimmedAuthor, {
         ...options,
         ...(Boolean(docxExistsResult) && docxOverwrite ? { overwrite: true } : {}),
@@ -360,10 +376,13 @@ export function ExportClientModal({
       setDocxExistsKey(undefined);
       setDocxOverwrite(false);
     } catch (err) {
+      autoPromotedPrawnikKeyRef.current = null;
       const code = (err as { code?: string } | null)?.code;
       const outputFileName = (err as { outputFileName?: string } | null)?.outputFileName;
       const message = err instanceof Error ? err.message : 'Nie udało się wyeksportować pliku.';
       if (code === 'output_exists') {
+        setResult(null);
+        setResultKey(undefined);
         setDocxExists({ mode, reason: message, outputFileName });
         setDocxExistsKey(choicesKey);
         setDocxExistsRevision(docRevision);

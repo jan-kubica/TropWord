@@ -5390,12 +5390,12 @@ export class LexDocxHubService {
       if (change === null) return;
       throw new ExportOutputExistsError(
         outputFileName,
-        `Plik „${outputFileName}” już istnieje w katalogu roboczym i zmienił się na dysku poza TropWord od ostatniego eksportu (sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku); nie nadpisano go. Potwierdź nadpisanie (overwrite: true), aby zapisać nowy plik.`,
+        `Plik „${outputFileName}” już istnieje w katalogu roboczym i zmienił się na dysku poza TropWord od ostatniego eksportu (sprawdzono rozmiar, czas modyfikacji i sumę sha256 pliku); nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowy plik.`,
       );
     }
     throw new ExportOutputExistsError(
       outputFileName,
-      `Plik „${outputFileName}” już istnieje w katalogu roboczym i nie został utworzony w bieżącej sesji Huba (sprawdzono obecność pliku na dysku przez lstat); nie nadpisano go. Potwierdź nadpisanie (overwrite: true), aby zapisać nowy plik.`,
+      `Plik „${outputFileName}” już istnieje w katalogu roboczym i nie został utworzony w bieżącej sesji Huba (sprawdzono obecność pliku na dysku przez lstat); nie nadpisano go. Potwierdź nadpisanie, aby zapisać nowy plik.`,
     );
   }
 

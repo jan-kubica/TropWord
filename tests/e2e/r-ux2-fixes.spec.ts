@@ -203,10 +203,11 @@ test('R-UX2 #4: Przywróć oryginał immediately refreshes the Folio view', asyn
     await expect(page.getByText('99 dni').locator('visible=true').first()).toBeVisible({ timeout: 20_000 });
     await expect(page.locator('[data-change-id]')).toHaveCount(1);
 
-    // Open DocumentPickerModal and click „Przywróć oryginał”
+    // Open DocumentPickerModal and click „Przywróć oryginał” (confirm discard dialog)
     await page.getByRole('button', { name: /umowa-lo\.docx/ }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
+    page.once('dialog', (d) => void d.accept());
     await dialog.getByRole('button', { name: 'Przywróć oryginał' }).click();
     await expect(dialog).toBeHidden({ timeout: 15_000 });
 

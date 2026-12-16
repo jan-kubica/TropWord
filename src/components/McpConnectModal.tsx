@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatLocalDateTime } from './format-local-date';
 import { humanAnchorLabel, useAnchorLabeler } from './para-label';
 import { Check, Copy, Play, Terminal, X } from 'lucide-react';
@@ -117,7 +117,7 @@ export function buildPresetCalls(options: {
   const foreignChange = trackedChanges.find(
     (c) =>
       c.author !== 'Asystent'
-      && (!ownAuthor || c.author !== ownAuthor)
+      && (ownAuthor ? c.author !== ownAuthor : c.author !== 'Prawnik')
       && Boolean(c.anchorId)
       && Boolean((c.newText || c.oldText || '').trim()),
   );
@@ -271,17 +271,37 @@ export function McpConnectModal({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [lastOutput, setLastOutput] = useState<{ tool: string; result: unknown } | null>(null);
+  // Hydrogen QA P1-2: Folio uses slim snapshots (`anchors: []`), so hydrate full anchors once when opening the modal.
+  const [fetchedAnchors, setFetchedAnchors] = useState<SnapshotAnchor[] | null>(null);
+  const onExecuteRef = useRef(onExecuteTool);
+  onExecuteRef.current = onExecuteTool;
+  const hasPropAnchors = Boolean(anchors && anchors.length > 0);
+  useEffect(() => {
+    setFetchedAnchors(null);
+    if (hasPropAnchors || !docId) return;
+    let alive = true;
+    void onExecuteRef.current('inspect_document', { docId })
+      .then((res) => {
+        if (!alive) return;
+        const list = (res as { anchors?: SnapshotAnchor[] } | null)?.anchors;
+        if (Array.isArray(list) && list.length > 0) setFetchedAnchors(list);
+      })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [docId, hasPropAnchors]);
+
+  const effectiveAnchors = hasPropAnchors ? anchors : (fetchedAnchors ?? anchors);
 
   const presetCalls = useMemo(
     () =>
       buildPresetCalls({
-        anchors,
+        anchors: effectiveAnchors,
         trackedChanges,
         defaultAuthor,
         workMode,
         formatAnchor: (id) => humanAnchorLabel(id, anchorLabel),
       }),
-    [anchors, trackedChanges, defaultAuthor, workMode, anchorLabel],
+    [effectiveAnchors, trackedChanges, defaultAuthor, workMode, anchorLabel],
   );
 
   const { claudeConfig, codexConfig, t3CodeCmd } = useMemo(

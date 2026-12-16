@@ -141,6 +141,7 @@ export default function App() {
   const [isOpeningRedline, setIsOpeningRedline] = useState(false);
   /** R3g: every committed switch gets a number; only the newest one may change the document shown. */
   const switchSeq = useRef(0);
+  const pendingAgentSwitchDocId = useRef<string | null>(null);
   const [switchDropped, setSwitchDropped] = useState(0);
   /** R3h item 5: input before the window's choke point listens (connecting screen, editor chunk loading). */
   const [inputGuarded, setInputGuarded] = useState(false);
@@ -677,16 +678,23 @@ export default function App() {
     apply(out);
   };
 
-  // QA R4 round 3: the agent opened another document over MCP: the window follows it (saving the lawyer's edits first,
-  // exactly like choosing a document in the list); a preview of a comparison is left as it is.
+  // QA R4 round 3 + Hydrogen QA P1-1: the agent opened another document over MCP: the window follows it (saving the
+  // lawyer's edits first, exactly like choosing a document in the list). Track in-flight target so rapid A→B→A
+  // ping-pong does not drop the return to A while A→B is still flushing.
   const handleAgentOpenedDocument = useStableHandler((docId: string, relativePath: string, fileName: string) => {
-    if (model?.docId === docId || redlinePreview) return;
+    if (redlinePreview) return;
+    if (model?.docId === docId && !pendingAgentSwitchDocId.current) return;
+    if (pendingAgentSwitchDocId.current === docId) return;
+    pendingAgentSwitchDocId.current = docId;
     void switchDocument(() => hubClient.openDocument(relativePath, 'review'), (opened) => {
+      if (pendingAgentSwitchDocId.current === docId) pendingAgentSwitchDocId.current = null;
       setExternalChange(opened.externalChange ?? null);
       applyDocState(opened);
       setLogs(opened.logs ?? []);
       setActiveChangeId(null);
       notify(`Asystent otworzył dokument: ${fileName}`);
+    }).catch(() => {
+      if (pendingAgentSwitchDocId.current === docId) pendingAgentSwitchDocId.current = null;
     });
   });
 

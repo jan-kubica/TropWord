@@ -216,6 +216,9 @@ export function DocumentPickerModal({
               type="button"
               disabled={busy}
               onClick={async () => {
+                if (!window.confirm('Przywrócić dokument do stanu z pliku oryginalnego? Wszystkie niezapisane poprawki, propozycje Asystenta i decyzje w tej sesji zostaną odrzucone.')) {
+                  return;
+                }
                 setBusy(true);
                 try {
                   await onResetCurrent();

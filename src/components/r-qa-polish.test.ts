@@ -298,3 +298,29 @@ test('QA-Grok P2-1/P2-2/P2-3: human tooltips on change/comment cards, Assistant 
     resetNoticeStoreForTests();
   }
 });
+
+test('Hydrogen QA P2-3: McpConnectModal does not treat placeholder Prawnik edit as foreign when author is unconfigured', () => {
+  const prawnikChange: TrackedChangeSummary = {
+    changeId: 'chg_prawnik_1',
+    kind: 'edit',
+    anchorId: 'p_002',
+    locationLabel: 'p_002',
+    author: 'Prawnik',
+    date: '2026-12-16T12:00:00Z',
+    oldText: '14 dni',
+    newText: '21 dni',
+    reason: '',
+    legalBasis: [],
+    needsVerification: false,
+    detectedCitations: [],
+    verifications: [],
+  };
+  const presets = buildPresetCalls({
+    anchors: [],
+    trackedChanges: [prawnikChange],
+    defaultAuthor: '',
+    workMode: 'review',
+  });
+  assert.equal(presets.some((p) => p.id === 'foreign_track_change_guard'), false);
+  assert.equal(presets.some((p) => p.id === 'typography_guard'), true);
+});
