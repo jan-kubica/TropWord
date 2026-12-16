@@ -81,8 +81,8 @@
   - `Esc` — zamyka otwarte okno, menu lub szufladę filtrów.
 - **Wyszukiwanie i filtry w panelu (`🔍` lub `/`):**
   - pole **„Szukaj w zmianach i komentarzach…”** przeszukuje treść zmian, uzasadnień, cytowań oraz komentarzy i odpowiedzi;
-  - lista **„Wszyscy autorzy”** filtruje zmiany i komentarze do wybranego autora (szufladę można zwinąć z zachowaniem aktywnego filtra — sygnalizuje go niebieska kropka na ikonie `🔍`);
-  - zakładka zakresu **„Uwaga”** (*Do sprawdzenia*) skupia w jednym miejscu pozycje wymagające uwagi prawnika: otwarte propozycje Asystenta (oraz zmiany z otwartą flagą weryfikacji), otwarte komentarze Asystenta/do sprawdzenia oraz nierozstrzygnięte uwagi audytu prawniczego (ten sam filtr „Tylko do sprawdzenia” działa również w zakładce „Audyt”).
+  - lista **„Wszyscy autorzy”** filtruje zmiany i komentarze do wybranego autora albo zbiorczo do drugiej strony (**„Inni autorzy (druga strona)”**); szufladę można zwinąć z zachowaniem aktywnego filtra — sygnalizuje go niebieska kropka na ikonie `🔍`;
+  - zakładka zakresu **„Uwaga”** (*Do sprawdzenia*) skupia wyłącznie zmiany i komentarze z otwartą flagą weryfikacji („do sprawdzenia”) albo blokadą decyzji — czyli dokładnie ten sam zbiór, który sprawdza eksport. Uwagi audytu nie mieszają się ze zmianami i mają własną zakładkę **Audyt (N)** (z liczbą błędów i uwag do oceny oraz zwiniętą sekcją **„Informacyjne i typografia”** u dołu).
 
 ## Kontrola przed wysłaniem (zakładka „Audyt prawniczy”)
 

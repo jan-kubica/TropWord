@@ -112,11 +112,12 @@ test('P1-6e: the orphan-space checkbox follows the audit report and hides orphan
   const orphan = finding('o1', 'typography_orphans');
   const other = finding('x1', 'typography_dash');
 
-  // Report with orphan findings (e.g. after remount): checkbox is on, both info items counted in accordion & filter chip.
+  // Report with orphan findings (e.g. after remount): checkbox is on, both info items counted in accordion while actionable pills stay at (0).
   const onHtml = renderInspector({ activeTab: 'audit', trackedChanges: [], audit: audit([orphan, other], true) });
   assert.match(onHtml, /data-testid="audit-orphan-spaces-toggle"[^>]*checked|checked=""[^>]*data-testid="audit-orphan-spaces-toggle"/);
-  assert.ok(onHtml.includes('Wszystkie (2)'), onHtml);
+  assert.ok(onHtml.includes('Wszystkie (0)'), onHtml);
   assert.ok(onHtml.includes('Informacyjne i typografia (2)'), onHtml);
+  assert.ok(onHtml.includes('audit-typo-group-typography_orphans'), onHtml);
 
   // Same findings without the flag recorded: still inferred as on (old Hub).
   const inferred = renderInspector({ activeTab: 'audit', trackedChanges: [], audit: audit([orphan, other]) });
@@ -125,9 +126,9 @@ test('P1-6e: the orphan-space checkbox follows the audit report and hides orphan
 
   // Report says the check was off: orphan findings are not shown as active and counters agree.
   const offHtml = renderInspector({ activeTab: 'audit', trackedChanges: [], audit: audit([orphan, other], false) });
-  assert.ok(!offHtml.includes('Uwaga o1'), 'orphan finding must be hidden when the check is off');
+  assert.ok(!offHtml.includes('audit-typo-group-typography_orphans'), 'orphan finding must be hidden when the check is off');
   assert.ok(!/data-testid="audit-orphan-spaces-toggle"[^>]*checked/.test(offHtml));
-  assert.ok(offHtml.includes('Wszystkie (1)'), offHtml);
+  assert.ok(offHtml.includes('Wszystkie (0)'), offHtml);
   assert.ok(offHtml.includes('Informacyjne i typografia (1)'), offHtml);
 
   const trimmed = withOrphanSpaceVisibility(audit([orphan, other], false), false);

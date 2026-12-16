@@ -130,7 +130,6 @@ function InspectorPanelImpl({
   const [uncontrolledSearch, setUncontrolledSearch] = useState<string>('');
   const [uncontrolledAutoAdvance, setUncontrolledAutoAdvance] = useState<boolean>(true);
   const [auditFilter, setAuditFilter] = useState<'all' | AuditCheckType>('all');
-  const [auditOnlyNeedsAttention, setAuditOnlyNeedsAttention] = useState<boolean>(false);
   // null = follow the Hub report (it records whether the orphan-space check ran); boolean = user's pending choice.
   const [orphanSpacesChoice, setOrphanSpacesChoice] = useState<boolean | null>(null);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState<boolean>(
@@ -315,10 +314,10 @@ function InspectorPanelImpl({
       auditFilter === 'all' ? true : f.category === auditFilter,
     );
     return filterAuditFindings(byCategory, {
-      onlyNeedsAttention: auditOnlyNeedsAttention,
+      onlyNeedsAttention: false,
       query: search,
     });
-  }, [allAuditFindings, auditFilter, auditOnlyNeedsAttention, search]);
+  }, [allAuditFindings, auditFilter, search]);
 
   const auditErrorCount = allAuditFindings.filter((f) => f.severity === 'error').length;
   const auditWarningCount = allAuditFindings.filter((f) => f.severity === 'warning').length;
@@ -455,11 +454,8 @@ function InspectorPanelImpl({
           audit={auditView}
           allAuditFindings={allAuditFindings}
           visibleFindings={visibleFindings}
-          attentionAuditCount={attentionAuditAll.length}
           auditFilter={auditFilter}
           onChangeAuditFilter={setAuditFilter}
-          auditOnlyNeedsAttention={auditOnlyNeedsAttention}
-          onChangeAuditOnlyNeedsAttention={setAuditOnlyNeedsAttention}
           auditIncludeOrphanSpaces={auditIncludeOrphanSpaces}
           onChangeAuditIncludeOrphanSpaces={setOrphanSpacesChoice}
           onRunAudit={onRunAudit}

@@ -15,11 +15,8 @@ interface AuditTabProps {
   audit: LegalAuditReport | null;
   allAuditFindings: LegalAuditFinding[];
   visibleFindings: LegalAuditFinding[];
-  attentionAuditCount: number;
   auditFilter: 'all' | AuditCheckType;
   onChangeAuditFilter: (filter: 'all' | AuditCheckType) => void;
-  auditOnlyNeedsAttention: boolean;
-  onChangeAuditOnlyNeedsAttention: (value: boolean) => void;
   auditIncludeOrphanSpaces: boolean;
   onChangeAuditIncludeOrphanSpaces: (value: boolean) => void;
   onRunAudit: (options?: LegalAuditOptions) => void;
@@ -50,11 +47,8 @@ export function AuditTab({
   audit,
   allAuditFindings,
   visibleFindings,
-  attentionAuditCount,
   auditFilter,
   onChangeAuditFilter,
-  auditOnlyNeedsAttention,
-  onChangeAuditOnlyNeedsAttention,
   auditIncludeOrphanSpaces,
   onChangeAuditIncludeOrphanSpaces,
   onRunAudit,
@@ -63,6 +57,17 @@ export function AuditTab({
   const anchorLabel = useAnchorLabeler();
   const [infoExpanded, setInfoExpanded] = useState(false);
   const [expandedTypoRules, setExpandedTypoRules] = useState<Record<string, boolean>>({});
+
+  const categoryCounts = useMemo(() => {
+    const actionable = { all: 0, definitions: 0, cross_refs: 0, citations: 0, pre_send: 0 };
+    const info = { all: 0, definitions: 0, cross_refs: 0, citations: 0, pre_send: 0 };
+    for (const f of allAuditFindings) {
+      const bucket = isActionableAuditFinding(f) ? actionable : info;
+      bucket.all += 1;
+      bucket[f.category] += 1;
+    }
+    return { actionable, info };
+  }, [allAuditFindings]);
 
   const { actionableFindings, infoFindings, groupedTypography, regularInfoFindings } = useMemo(() => {
     const actionable: LegalAuditFinding[] = [];
@@ -183,53 +188,44 @@ export function AuditTab({
 
   return (
         <div role="tabpanel" className="flex-1 flex flex-col overflow-hidden">
-          {/* Slim Row 2: All 5 category pills always visible + inline options */}
+          {/* Slim Row 2: All 5 category pills (actionable counts matching Audyt badge) + orphan option */}
           <div className="shrink-0 px-3 py-2 bg-bar border-b border-rule space-y-1.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                { key: 'all', label: 'Wszystkie', count: audit?.summary.total ?? 0 },
-                { key: 'definitions', label: 'Definicje', count: audit?.summary.definitions ?? 0 },
-                { key: 'cross_refs', label: 'Odesłania', count: audit?.summary.crossRefs ?? 0 },
-                { key: 'citations', label: 'Cytowania', count: audit?.summary.citations ?? 0 },
-                {
-                  key: 'pre_send',
-                  label: 'Przed wysłaniem',
-                  count:
-                    audit?.summary.preSend ??
-                    allAuditFindings.filter((f) => f.category === 'pre_send').length,
-                },
-              ].map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  data-testid={`audit-filter-${tab.key}`}
-                  onClick={() => onChangeAuditFilter(tab.key as 'all' | AuditCheckType)}
-                  className={`px-2 py-0.5 text-[11px] leading-4 font-medium rounded-full border transition-colors tabular-nums whitespace-nowrap focus-visible:outline-[1.5px] focus-visible:outline-offset-1 ${
-                    auditFilter === tab.key
-                      ? 'bg-primary text-on-primary border-primary'
-                      : 'bg-paper text-muted border-rule hover:bg-surface hover:text-ink'
-                  }`}
-                >
-                  {tab.label} ({tab.count})
-                </button>
-              ))}
+              {(
+                [
+                  { key: 'all', label: 'Wszystkie' },
+                  { key: 'definitions', label: 'Definicje' },
+                  { key: 'cross_refs', label: 'Odesłania' },
+                  { key: 'citations', label: 'Cytowania' },
+                  { key: 'pre_send', label: 'Przed wysłaniem' },
+                ] as const
+              ).map((tab) => {
+                const count = categoryCounts.actionable[tab.key];
+                const infoCount = categoryCounts.info[tab.key];
+                const title =
+                  infoCount > 0
+                    ? `${tab.label}: ${count} do sprawdzenia, ${infoCount} informacyjnych (zwinięte na dole)`
+                    : `${tab.label}: ${count} do sprawdzenia`;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    data-testid={`audit-filter-${tab.key}`}
+                    title={title}
+                    onClick={() => onChangeAuditFilter(tab.key)}
+                    className={`px-2 py-0.5 text-[11px] leading-4 font-medium rounded-full border transition-colors tabular-nums whitespace-nowrap focus-visible:outline-[1.5px] focus-visible:outline-offset-1 ${
+                      auditFilter === tab.key
+                        ? 'bg-primary text-on-primary border-primary'
+                        : 'bg-paper text-muted border-rule hover:bg-surface hover:text-ink'
+                    }`}
+                  >
+                    {tab.label} ({count})
+                  </button>
+                );
+              })}
             </div>
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-              <label
-                className="inline-flex items-center gap-1.5 cursor-pointer select-none"
-                title="Pokaż wyłącznie błędy i uwagi do oceny; ukryj informacje i kosmetykę."
-              >
-                <input
-                  type="checkbox"
-                  checked={auditOnlyNeedsAttention}
-                  onChange={(e) => onChangeAuditOnlyNeedsAttention(e.target.checked)}
-                  data-testid="audit-needs-attention-toggle"
-                  className="w-3.5 h-3.5 rounded-ui accent-[var(--primary)] shrink-0"
-                />
-                <span>Tylko do sprawdzenia ({attentionAuditCount})</span>
-              </label>
-
               <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -286,7 +282,7 @@ export function AuditTab({
             )}
 
             {/* Collapsed advisory & grouped typography drawer */}
-            {!auditOnlyNeedsAttention && infoFindings.length > 0 && (
+            {infoFindings.length > 0 && (
               <details
                 data-testid="audit-info-accordion"
                 open={infoExpanded}

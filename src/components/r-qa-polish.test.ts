@@ -373,17 +373,32 @@ test('InspectorTabsHeader keeps Audit refresh compact on narrow widths so Audyt 
   assert.match(html, /w-7 h-7 xl:w-auto/);
 });
 
-test('AuditTab filter pills use clean focus offset and gap so active pill focus rings never collide', () => {
+test('AuditTab filter pills use clean focus offset, gap, and actionable counts summing to Audyt badge', () => {
+  const sampleFindings = [
+    {
+      id: 'f1', category: 'definitions' as const, severity: 'warning' as const, ruleId: 'def_variant' as const,
+      title: 'Niespójne role', description: 'Opis', anchorId: 'p_001', locationLabel: 'akapit 1', excerpt: '…',
+    },
+    {
+      id: 'f2', category: 'definitions' as const, severity: 'info' as const, ruleId: 'def_undefined' as const,
+      title: 'Niezdefiniowany termin', description: 'Opis', anchorId: 'p_002', locationLabel: 'akapit 2', excerpt: '…',
+    },
+    {
+      id: 'f3', category: 'cross_refs' as const, severity: 'info' as const, ruleId: 'xref_unchecked' as const,
+      title: 'Odesłanie niesprawdzone', description: 'Opis', anchorId: 'p_003', locationLabel: 'akapit 3', excerpt: '…',
+    },
+    {
+      id: 'f4', category: 'pre_send' as const, severity: 'warning' as const, ruleId: 'placeholder' as const,
+      title: 'Puste pole', description: 'Opis', anchorId: 'p_004', locationLabel: 'akapit 4', excerpt: '…',
+    },
+  ];
   const html = renderToStaticMarkup(
     createElement(AuditTab, {
       audit: null,
-      allAuditFindings: [],
-      visibleFindings: [],
-      attentionAuditCount: 0,
+      allAuditFindings: sampleFindings,
+      visibleFindings: sampleFindings,
       auditFilter: 'cross_refs',
       onChangeAuditFilter: noop,
-      auditOnlyNeedsAttention: false,
-      onChangeAuditOnlyNeedsAttention: noop,
       auditIncludeOrphanSpaces: false,
       onChangeAuditIncludeOrphanSpaces: noop,
       onRunAudit: noop,
@@ -392,4 +407,10 @@ test('AuditTab filter pills use clean focus offset and gap so active pill focus 
   );
   assert.match(html, /flex flex-wrap items-center gap-1\.5/);
   assert.match(html, /focus-visible:outline-\[1\.5px\] focus-visible:outline-offset-1/);
+  // Actionable counts match top Audyt badge: 1 + 0 + 0 + 1 = 2 (info items stay in collapsed Informacyjne i typografia drawer)
+  assert.match(html, /Wszystkie \(2\)/);
+  assert.match(html, /Definicje \(1\)/);
+  assert.match(html, /Odesłania \(0\)/);
+  assert.match(html, /Przed wysłaniem \(1\)/);
+  assert.match(html, /Informacyjne i typografia \(2\)/);
 });
