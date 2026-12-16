@@ -413,3 +413,86 @@ test('DeepSeek QA P1-3 & P2-3: two-word Polish definitions (incl. 3-letter first
     `Hidden run leaked into pre_send typography audit: ${preSendTitles.join(', ')}`,
   );
 });
+
+test('Polish odmiana & real definition styles: dual aliases, unquoted glossary, -ej/-ym/-ość/-cja stems, and lowercase sp. z o.o.', () => {
+  const model = buildSampleItContractModel();
+  model.blocks = [
+    {
+      kind: 'paragraph',
+      anchorId: 'p_001',
+      style: 'Normal',
+      segments: [{
+        id: '1',
+        type: 'text',
+        text: '1. Alfa Beta Polska sp. z o.o. z siedzibą w Warszawie, XIII Wydział Gospodarczy KRS (dalej „Spółka” lub „Zamawiający”) oraz Gamma Delta sp z o.o. (dalej lub „Wykonawca”).',
+      }],
+    },
+    {
+      kind: 'paragraph',
+      anchorId: 'p_002',
+      style: 'Normal',
+      segments: [{
+        id: '2',
+        type: 'text',
+        text: 'Wcześniej Strony zawarły umowę (“Umowa Usługowa”), a teraz opisują zasady dla Spółki i każdej ze Stron.',
+      }],
+    },
+    {
+      kind: 'paragraph',
+      anchorId: 'p_003',
+      style: 'Normal',
+      segments: [{
+        id: '3',
+        type: 'text',
+        text: 'Usługi – łącznie czynności realizowane przez Wykonawcę.',
+      }],
+    },
+    {
+      kind: 'paragraph',
+      anchorId: 'p_004',
+      style: 'Normal',
+      segments: [{
+        id: '4',
+        type: 'text',
+        text: 'Promocja – akcja marketingowa objęta regulaminem.',
+      }],
+    },
+    {
+      kind: 'paragraph',
+      anchorId: 'p_005',
+      style: 'Normal',
+      segments: [{
+        id: '5',
+        type: 'text',
+        text: 'Gwarancja Satysfakcji – wydłużona możliwość testowania produktu.',
+      }],
+    },
+    {
+      kind: 'paragraph',
+      anchorId: 'p_006',
+      style: 'Normal',
+      segments: [{
+        id: '6',
+        type: 'text',
+        text: 'Zobowiązania z Umowy Usługowej dotyczą Usług Wykonawcy, Zamawiającego, Promocji oraz Gwarancji Satysfakcji dla Spółki; w sprawach nieuregulowanych stosuje się przepisy o Kodeksie Cywilnym, a każda ze stron chroni drugą Stronę.',
+      }],
+    },
+    {
+      kind: 'paragraph',
+      anchorId: 'p_007',
+      style: 'Normal',
+      segments: [{
+        id: '7',
+        type: 'text',
+        text: 'Niezdefiniowany termin Aktywnej Kampanii i Aktywnych Kampanii powinien zgłosić się tylko raz.',
+      }],
+    },
+  ];
+  const report = runLegalAudit(model, ['definitions']);
+  const defTitles = report.findings.filter((f) => f.category === 'definitions').map((f) => f.title);
+  assert.deepEqual(
+    defTitles,
+    ['Niezdefiniowany termin: „Aktywnej Kampanii”'],
+    `Expected only 1 deduplicated undefined term, got: ${defTitles.join(', ')}`,
+  );
+});

@@ -234,29 +234,90 @@ const IGNORED_CAPITALIZED_TERMS = new Set([
   'UE',
   'Sp',
   'Spółka',
+  'Spółki',
+  'Spółce',
+  'Spółkę',
+  'Spółką',
+  'Spółek',
   'Kodeks',
   'Kodeksu',
+  'Kodeksie',
+  'Kodeksem',
+  'Kodeksowi',
+  'Cywilny',
+  'Cywilnego',
+  'Cywilnym',
+  'Cywilnemu',
+  'Karny',
+  'Karnego',
+  'Pracy',
+  'Handlowych',
   'Sąd',
   'Sądu',
   'Sądowi',
+  'Sądem',
+  'Sądzie',
   'Rejonowy',
   'Okręgowy',
   'Najwyższy',
+  'Wydział',
+  'Wydziału',
+  'Wydziale',
+  'Gospodarczy',
+  'Gospodarczego',
+  'Gospodarczym',
   'Załącznik',
   'Załącznika',
   'Załączniku',
   'Załączniki',
+  'Załącznikiem',
+  'Załączników',
+  'Załącznikach',
+  'Załącznikami',
   'Umowa',
   'Umowy',
   'Umowie',
   'Umowę',
   'Umową',
+  'Umów',
+  'Umowach',
+  'Umowami',
   'Strona',
   'Strony',
+  'Stronę',
+  'Stroną',
   'Stronom',
   'Stronami',
   'Stronie',
   'Stron',
+  'Członek',
+  'Członka',
+  'Członków',
+  'Zarząd',
+  'Zarządu',
+  'Zarządem',
+  'Zarządzie',
+  'Prezes',
+  'Prezesa',
+  'Prokurent',
+  'Prokurenta',
+  'Każda',
+  'Każdy',
+  'Każde',
+  'Każdej',
+  'Każdego',
+  'Wszystkie',
+  'Wszystkich',
+  'Niniejsza',
+  'Niniejszej',
+  'Niniejszą',
+  'Niniejszym',
+  'Internet',
+  'Internecie',
+  'Internetu',
+  'Internetowych',
+  'Internetowej',
+  'Internetowego',
   'Państwo',
   'Państwa',
   'Państwu',
@@ -272,8 +333,14 @@ const IGNORED_CAPITALIZED_TERMS = new Set([
   'Dniach',
   'Ustawa',
   'Ustawy',
+  'Ustawie',
+  'Ustawę',
+  'Ustawą',
+  'Ustaw',
   'Rozporządzenie',
   'Rozporządzenia',
+  'Rozporządzeniu',
+  'Rozporządzeniem',
   'Prawa',
   'Prawo',
   'Specyfikacja',
@@ -327,15 +394,21 @@ function normalizePolishStem(word: string): string {
   // Participial roles ("Zamawiający", "Zamawiającego", "Zamawiającą") collapse to one stem...
   const participle = clean.replace(/jąc(?:ego|emu|ych|ymi|ym|ą|y|a|e)$/u, 'ją');
   if (participle !== clean) return participle;
+  // Polish abstract nouns in "-ość" ("Własność" / "Własności" / "Własnością") collapse to one stem.
+  const osc = clean.replace(/ości(?:ach|ami|om|ą|i)?$/u, 'ość');
+  if (osc !== clean) return osc;
+  // Feminine/neuter "-cja" / "-sja" / "-zja" ("Promocja" / "Promocji" / "Promocję" / "Promocjach").
+  const cja = clean.replace(/([csz])j(?:ach|ami|om|ę|ą|i|e|a|o)$/u, '$1j');
+  if (cja !== clean) return cja;
   // ...while nouns ("Wykonawca", "Wykonawcą", "Wykonawcy") must keep the stem-final "c".
   return clean.replace(
-    /(ego|emu|ych|ymi|ach|ami|ów|om|em|ie|iu|ia|ią|ę|ą|y|i|a|u|e)$/u,
+    /(ego|emu|ych|ymi|ich|imi|ach|ami|ów|om|em|ej|ym|im|ie|iu|ia|ią|ę|ą|y|i|a|u|e)$/u,
     ''
   );
 }
 
 
-const LEGAL_FORM_ANCHOR_RE = /S\.A\.|Sp\.\s{0,3}z\s{0,3}o\.o\.|sp\.\s{0,3}j\.|sp\.\s{0,3}k\./gu;
+const LEGAL_FORM_ANCHOR_RE = /S\.A\.|[Ss]p\.?\s{0,3}[Zz]\s{0,3}o\.o\.|[Ss]p\.\s{0,3}j\.|[Ss]p\.\s{0,3}k\./gu;
 const COMPANY_TOKEN_CHAR_RE = /[\p{L}0-9-]/u;
 const MAX_COMPANY_TOKEN_LENGTH = 60;
 const MAX_COMPANY_TOKENS = 4;
@@ -387,32 +460,62 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
 
   const defPatterns: RegExp[] = [
     // QA R3 P0: bounded non-overlapping whitespace (\s{1,4}) prevents quadratic backtracking on "dalej" + 60k spaces.
-    /(?:zwan\p{L}{0,4}\s{1,4}dalej|dalej(?:\s{1,4}jako:?)?)\s{1,4}[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]/gu,
-    /\(\s{0,4}(?:dalej:?\s{0,4})?[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s{0,4}\)/gu,
-    /[„"«]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s{0,4}(?:[–—-]\s{0,4})?(?:oznacza|należy\s{1,4}rozumieć|rozumie\s{1,4}się|Strony\s{1,4}rozumieją|stanowi)/gu,
+    /(?:zwan\p{L}{0,4}\s{1,4}dalej|dalej(?:\s{1,4}(?:jako:?|lub))?)\s{1,4}[„"«“]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]/gu,
+    // Parenthetical standalone definitions: („Umowa”) / (“Umowa Usługowa”) / (dalej: „Umowa”)
+    /\(\s{0,4}(?:dalej:?\s{0,4})?[„"«“]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s{0,4}\)/gu,
+    // Quoted definition with explicit verb: „Term” – oznacza ...
+    /[„"«“]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]\s{0,4}(?:[–—-]\s{0,4})?(?:oznacza|należy\s{1,4}rozumieć|rozumie\s{1,4}się|Strony\s{1,4}rozumieją|stanowi)/gu,
   ];
+  // Dual aliases: „Spółka” lub „Zamawiający” (only scanned when "lub"/"albo" appears)
+  const dualAliasRx =
+    /[„"«“][A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45}[”"»]\s{1,4}(?:lub|albo)\s{1,4}[„"«“]([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}\s-]{2,45})[”"»]/gu;
+  // Unquoted Polish glossary line: "Usługi – łącznie czynności..." / "Gwarancja Satysfakcji – wydłużona..."
+  // Checked only against the first 120 chars of a paragraph (O(1), never scans huge letter runs).
+  const unquotedGlossaryRx =
+    /^(?:\d+[.)]\s{1,3}|[a-z][.)]\s{1,3}|[•–—-]\s{1,3})?([A-ZĄĆĘŁŃÓŚŹŻ][\p{L}-]{2,25}(?:\s{1,2}[A-ZĄĆĘŁŃÓŚŹŻ][\p{L}-]{2,25}){0,2})\s{1,3}[–—-]\s{1,3}[\p{Ll}]/u;
+
+  const registerDef = (rawTerm: string, entry: FlatParagraphEntry) => {
+    const term = rawTerm.trim();
+    const termWords = term.split(/\s+/).filter(Boolean);
+    if (
+      !termWords.length
+      || IGNORED_CAPITALIZED_TERMS.has(term)
+      || termWords.every((w) => IGNORED_CAPITALIZED_TERMS.has(w))
+    ) {
+      return;
+    }
+    const key = term.toLowerCase();
+    if (!definedTerms.has(key)) {
+      definedTerms.set(key, {
+        term,
+        stem: termWords.map(normalizePolishStem).join(' '),
+        anchorId: entry.anchorId,
+        locationLabel: entry.locationLabel,
+        count: 0,
+      });
+    }
+  };
 
   for (const entry of entries) {
-    for (const rx of defPatterns) {
-      rx.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = rx.exec(entry.text)) !== null) {
-        const term = m[1].trim();
-        const firstWord = term.split(/\s+/)[0];
-        if (IGNORED_CAPITALIZED_TERMS.has(term) || IGNORED_CAPITALIZED_TERMS.has(firstWord)) {
-          continue;
-        }
-        const key = term.toLowerCase();
-        if (!definedTerms.has(key)) {
-          definedTerms.set(key, {
-            term,
-            stem: term.split(/\s+/).map(normalizePolishStem).join(' '),
-            anchorId: entry.anchorId,
-            locationLabel: entry.locationLabel,
-            count: 0,
-          });
+    if (/[„"«“]/.test(entry.text)) {
+      for (const rx of defPatterns) {
+        rx.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = rx.exec(entry.text)) !== null) {
+          registerDef(m[1], entry);
         }
       }
+      if (entry.text.includes('lub') || entry.text.includes('albo')) {
+        dualAliasRx.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = dualAliasRx.exec(entry.text)) !== null) {
+          registerDef(m[1], entry);
+        }
+      }
+    }
+    const headMatch = unquotedGlossaryRx.exec(entry.text.slice(0, 120));
+    if (headMatch) {
+      registerDef(headMatch[1], entry);
     }
   }
 
@@ -518,7 +621,14 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
     for (let sIdx = 0; sIdx < sentences.length; sIdx += 1) {
       const sentence = sentences[sIdx]!;
       const rawSentence = rawSentences[sIdx] ?? sentence;
-      const masked = sentence.replace(/[„"«][^”"»]{1,60}[”"»]/g, (m) => ' '.repeat(m.length));
+      let masked = sentence.replace(/[„"«“][^”"»]{1,60}[”"»]/g, (m) => ' '.repeat(m.length));
+      if (sIdx === 0) {
+        const glossHead = unquotedGlossaryRx.exec(masked.slice(0, 120));
+        if (glossHead) {
+          const headEnd = glossHead[0].length - 1;
+          masked = ' '.repeat(headEnd) + masked.slice(headEnd);
+        }
+      }
 
       const phraseRx =
         /(?<=[\s(,–—-])([A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,}(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,})?)(?=[\s.,;:)!?–—-]|$)/gu;
