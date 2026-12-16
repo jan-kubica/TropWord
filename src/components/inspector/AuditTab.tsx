@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronRight, Scale } from 'lucide-react';
 import { humanLocationLabel, useAnchorLabeler } from '../para-label';
 import { isActionableAuditFinding } from '../../core/legal-audit';
+import { polishCount } from '../../core/polish';
 import type {
   AuditCheckType,
   LegalAuditFinding,
@@ -261,7 +262,14 @@ export function AuditTab({
                   data-testid="audit-review-suppressed-note"
                   className="px-3 py-1.5 bg-surface/70 border border-rule rounded-ui text-[11px] text-muted leading-relaxed"
                 >
-                  Tryb „Recenzja umowy”: pominięto {reviewSuppressed} uwag typograficznych w tekście drugiej strony (program sprawdza tylko Twoje propozycje).
+                  Tryb „Recenzja umowy”: pominięto{' '}
+                  {polishCount(
+                    reviewSuppressed,
+                    'uwagę typograficzną',
+                    'uwagi typograficzne',
+                    'uwag typograficznych',
+                  )}{' '}
+                  w tekście drugiej strony (program sprawdza tylko Twoje propozycje).
                 </p>
               )}
 

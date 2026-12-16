@@ -11,13 +11,13 @@ import {
 import {
   collapseCompanionParagraphMarks,
   collectReviewAuthors,
-  filterAuditFindings,
   filterCommentThreads,
   filterTrackedChanges,
   isAuditFindingNeedsAttention,
   isChangeNeedsAttention,
   isCommentNeedsAttention,
   normalizeSearchQuery,
+  orderChangesForVisualReview,
   type ReviewScope,
 } from './review-flow';
 import { AuditTab } from './inspector/AuditTab';
@@ -272,7 +272,7 @@ function InspectorPanelImpl({
   );
 
   const visibleChanges = useMemo(
-    () => filterTrackedChanges(trackedChanges, filterOpts),
+    () => orderChangesForVisualReview(filterTrackedChanges(trackedChanges, filterOpts)),
     [trackedChanges, filterOpts],
   );
   const visibleComments = useMemo(
@@ -309,15 +309,13 @@ function InspectorPanelImpl({
     }
   }, [activeChangeId, activeTab, scope]);
 
-  const visibleFindings = useMemo(() => {
-    const byCategory = allAuditFindings.filter((f) =>
-      auditFilter === 'all' ? true : f.category === auditFilter,
-    );
-    return filterAuditFindings(byCategory, {
-      onlyNeedsAttention: false,
-      query: search,
-    });
-  }, [allAuditFindings, auditFilter, search]);
+  const visibleFindings = useMemo(
+    () =>
+      allAuditFindings.filter((f) =>
+        auditFilter === 'all' ? true : f.category === auditFilter,
+      ),
+    [allAuditFindings, auditFilter],
+  );
 
   const auditErrorCount = allAuditFindings.filter((f) => f.severity === 'error').length;
   const auditWarningCount = allAuditFindings.filter((f) => f.severity === 'warning').length;

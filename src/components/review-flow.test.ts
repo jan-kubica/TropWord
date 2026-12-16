@@ -15,6 +15,7 @@ import {
   groupChangesByParagraph,
   isAuditFindingNeedsAttention,
   isEditableTarget,
+  orderChangesForVisualReview,
   pickDefaultReviewScope,
   pickNextChangeAfterDecision,
   readAutoAdvancePref,
@@ -387,4 +388,52 @@ test('InspectorPanel keeps Uwaga strictly free of Audyt leakage and shows action
   assert.ok(filteredHtml.includes('data-testid="review-search-input"'));
   assert.ok(filteredHtml.includes('data-testid="review-author-filter"'));
   assert.ok(filteredHtml.includes('data-testid="inspector-filter-active-dot"'));
+
+  // Grok P1-1: Zmiany search query NEVER secretly empties Audyt cards while search bar is hidden on Audyt tab
+  const auditWithZmianySearch = renderToStaticMarkup(
+    createElement(InspectorPanel, { ...baseProps, activeTab: 'audit', reviewSearch: 'qqqxqznomatch' }),
+  );
+  assert.ok(auditWithZmianySearch.includes('data-audit-finding-id="f1"'), 'Audyt finding must remain visible');
+
+  // Grok P1-2: orderChangesForVisualReview keeps substantive edits first, technical edits at tail (monotonic J/K)
+  const ordered = orderChangesForVisualReview([
+    makeChange('s1', { author: 'Kontrahent', oldText: '14 dni', newText: '7 dni', reason: '' }),
+    makeChange('t1', { author: 'Kontrahent', oldText: 'a  b', newText: 'a b', reason: '' }),
+    makeChange('s2', { author: 'Kontrahent', oldText: 'może', newText: 'musi', reason: '' }),
+    makeChange('t2', { author: 'Kontrahent', oldText: '', newText: '', reason: '' }),
+  ]);
+  assert.deepEqual(ordered.map((c) => c.changeId), ['s1', 's2', 't1', 't2']);
+
+  // Grok P1-3: Asystent scope comment header shows visible subset (1 z 2), never total open count across foreign threads
+  const assistantCommentsHtml = renderToStaticMarkup(
+    createElement(InspectorPanel, {
+      ...baseProps,
+      reviewScope: 'assistant',
+      comments: [
+        makeComment('cm_ai', { author: 'Asystent', body: 'Uwaga AI' }),
+        makeComment('cm_other', { author: 'Kontrahent', body: 'Uwaga drugiej strony' }),
+      ],
+    }),
+  );
+  assert.ok(assistantCommentsHtml.includes('Komentarze (1 z 2)'), assistantCommentsHtml);
+
+  // Grok P2-1: Polish pluralization in review-mode typography note (2 uwagi, 1 uwagę, 5 uwag)
+  for (const [count, expected] of [
+    [1, '1 uwagę typograficzną'],
+    [2, '2 uwagi typograficzne'],
+    [5, '5 uwag typograficznych'],
+  ] as const) {
+    const noteHtml = renderToStaticMarkup(
+      createElement(InspectorPanel, {
+        ...baseProps,
+        activeTab: 'audit',
+        audit: {
+          ...baseProps.audit,
+          mode: 'review',
+          summary: { ...baseProps.audit.summary, reviewSuppressed: count },
+        },
+      }),
+    );
+    assert.ok(noteHtml.includes(expected), `expected "${expected}" for reviewSuppressed=${count}`);
+  }
 });

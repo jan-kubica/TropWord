@@ -1971,7 +1971,13 @@ export class LexDocxHubService {
       const blocked = await this.commitSession(session, []);
       if (blocked) throw new ForeignInvariantError(blocked);
       const snapshot = await this.snapshotOf(session);
-      const audit = this.auditFor(docId, model);
+      const prevOrphanOpt = this.audits.get(docId)?.includeOrphanSpaces === true;
+      const audit = this.auditFor(
+        docId,
+        model,
+        undefined,
+        prevOrphanOpt ? { includeOrphanSpaces: true } : undefined,
+      );
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
       return model;
@@ -2035,7 +2041,13 @@ export class LexDocxHubService {
       }
 
       const snapshot = await this.snapshotOf(session);
-      const audit = this.auditFor(docId, model);
+      const prevOrphanOpt = this.audits.get(docId)?.includeOrphanSpaces === true;
+      const audit = this.auditFor(
+        docId,
+        model,
+        undefined,
+        prevOrphanOpt ? { includeOrphanSpaces: true } : undefined,
+      );
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
       const place = targetChange?.locationLabel;
@@ -2345,7 +2357,13 @@ export class LexDocxHubService {
       const result = outcome.result;
       const decision = outcome.ok ? outcome.decision : undefined;
       const snapshot = await this.snapshotOf(session);
-      const audit = this.auditFor(docId, model);
+      const prevOrphanOpt = this.audits.get(docId)?.includeOrphanSpaces === true;
+      const audit = this.auditFor(
+        docId,
+        model,
+        undefined,
+        prevOrphanOpt ? { includeOrphanSpaces: true } : undefined,
+      );
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
       const decisionMessage = decision
@@ -2404,7 +2422,13 @@ export class LexDocxHubService {
         if (mutated) this.persistSession(session);
       }
       const snapshot = await this.snapshotOf(session);
-      const audit = this.auditFor(docId, model);
+      const prevOrphanOpt = this.audits.get(docId)?.includeOrphanSpaces === true;
+      const audit = this.auditFor(
+        docId,
+        model,
+        undefined,
+        prevOrphanOpt ? { includeOrphanSpaces: true } : undefined,
+      );
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
       const decisionMessage = stoppedAt
@@ -2531,7 +2555,13 @@ export class LexDocxHubService {
       }
 
       const snapshot = await this.snapshotOf(session);
-      const audit = this.auditFor(docId, model);
+      const prevOrphanOpt = this.audits.get(docId)?.includeOrphanSpaces === true;
+      const audit = this.auditFor(
+        docId,
+        model,
+        undefined,
+        prevOrphanOpt ? { includeOrphanSpaces: true } : undefined,
+      );
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
       const anchorIds = snapshot.anchors.map((anchor) => anchor.anchorId);
@@ -2556,7 +2586,13 @@ export class LexDocxHubService {
         if (blocked) throw new ForeignInvariantError(blocked);
       }
       const snapshot = await this.snapshotOf(session);
-      const audit = this.auditFor(docId, model);
+      const prevOrphanOpt = this.audits.get(docId)?.includeOrphanSpaces === true;
+      const audit = this.auditFor(
+        docId,
+        model,
+        undefined,
+        prevOrphanOpt ? { includeOrphanSpaces: true } : undefined,
+      );
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
       return { model, snapshot, audit };
@@ -2758,7 +2794,13 @@ export class LexDocxHubService {
       });
       this.persistSession(session);
       const snapshot = await this.snapshotOf(session);
-      const audit = this.auditFor(docId, model);
+      const prevOrphanOpt = this.audits.get(docId)?.includeOrphanSpaces === true;
+      const audit = this.auditFor(
+        docId,
+        model,
+        undefined,
+        prevOrphanOpt ? { includeOrphanSpaces: true } : undefined,
+      );
       this.audits.set(docId, audit);
       this.emitState(docId, model, snapshot, audit);
       return { model, snapshot, audit };

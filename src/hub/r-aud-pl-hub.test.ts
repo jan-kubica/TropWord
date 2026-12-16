@@ -57,6 +57,12 @@ test('R-AUD-PL Hub/MCP: run_legal_audit supports pre_send, includeOrphanSpaces, 
     'includeOrphanSpaces: true via MCP should enable grouped orphan space findings in draft mode'
   );
 
+  // Grok P2-2: switching mode preserves the user's includeOrphanSpaces opt-in
+  await hub.setWorkMode(openedPre.docId, 'review');
+  const backToReviewAudit = hub.getAudit(openedPre.docId)!;
+  assert.equal(backToReviewAudit.mode, 'review');
+  assert.equal(backToReviewAudit.includeOrphanSpaces, true);
+
   // 3. InspectorPanel SSR renders the "Przed wysłaniem" category chip, orphan toggle, and "Dlaczego:" line
   const html = renderToStaticMarkup(
     React.createElement(InspectorPanel, {

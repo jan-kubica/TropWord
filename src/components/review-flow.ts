@@ -486,6 +486,25 @@ export function filterCommentThreads(
   });
 }
 
+/**
+ * Orders visible changes to match their rendered top-to-bottom visual order in ChangesTab:
+ * substantive edits first, followed by purely technical edits (whitespace / empty marks)
+ * when both buckets are non-empty. Keeps J/K navigation and the < 1 / N > stepper monotonic.
+ */
+export function orderChangesForVisualReview(
+  changes: readonly TrackedChangeSummary[],
+): TrackedChangeSummary[] {
+  if (changes.length <= 1) return [...changes];
+  const substantive: TrackedChangeSummary[] = [];
+  const technical: TrackedChangeSummary[] = [];
+  for (const change of changes) {
+    if (classifyChangeSignal(change).visualKind === 'technical') technical.push(change);
+    else substantive.push(change);
+  }
+  if (substantive.length === 0 || technical.length === 0) return [...changes];
+  return [...substantive, ...technical];
+}
+
 export function filterAuditFindings(
   findings: readonly LegalAuditFinding[],
   options: { onlyNeedsAttention: boolean; query: string },

@@ -39,15 +39,20 @@ export function CommentsSummary({
   const anchorLabel = useAnchorLabeler();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sendingId, setSendingId] = useState<string | null>(null);
+  const openVisibleCommentsCount = visibleComments.filter((c) => !c.resolved).length;
+  const isCommentSubset =
+    hasTextOrAuthorFilter ||
+    scope === 'needs_attention' ||
+    (scope === 'assistant' && visibleComments.length !== comments.length);
   return (
               <div data-testid="comments-section" className="pt-2 space-y-2">
                 <div className="px-1 flex items-center justify-between gap-2">
                   <span className="text-meta font-medium text-heading flex items-center gap-1.5">
                     <MessageSquare className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
                     <span>
-                      {hasTextOrAuthorFilter || scope === 'needs_attention'
+                      {isCommentSubset
                         ? `Komentarze (${visibleComments.length} z ${comments.length})`
-                        : `Komentarze (${polishCount(openCommentsCount, 'otwarty', 'otwarte', 'otwartych')})`}
+                        : `Komentarze (${polishCount(openVisibleCommentsCount || openCommentsCount, 'otwarty', 'otwarte', 'otwartych')})`}
                     </span>
                   </span>
                 </div>

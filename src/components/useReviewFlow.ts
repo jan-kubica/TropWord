@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isChangeActionAvailable, type CommentThread, type TrackedChangeSummary } from '../core/types';
 import {
   filterTrackedChanges,
+  orderChangesForVisualReview,
   pickDefaultReviewScope,
   pickNextChangeAfterDecision,
   readAutoAdvancePref,
@@ -63,12 +64,14 @@ export function useReviewFlow({
 
   const visibleChanges = useMemo(
     () =>
-      filterTrackedChanges(trackedChanges, {
-        scope: reviewScope,
-        author: reviewAuthor,
-        query: reviewSearch,
-        ownAuthors,
-      }),
+      orderChangesForVisualReview(
+        filterTrackedChanges(trackedChanges, {
+          scope: reviewScope,
+          author: reviewAuthor,
+          query: reviewSearch,
+          ownAuthors,
+        }),
+      ),
     [trackedChanges, reviewScope, reviewAuthor, reviewSearch, ownAuthors],
   );
 
@@ -157,12 +160,14 @@ export function useReviewFlow({
         }
         return;
       }
-      const afterVisible = filterTrackedChanges(updatedAllChanges, {
-        scope: reviewScope,
-        author: reviewAuthor,
-        query: reviewSearch,
-        ownAuthors,
-      });
+      const afterVisible = orderChangesForVisualReview(
+        filterTrackedChanges(updatedAllChanges, {
+          scope: reviewScope,
+          author: reviewAuthor,
+          query: reviewSearch,
+          ownAuthors,
+        }),
+      );
       const next = pickNextChangeAfterDecision(beforeVisible, decidedChangeId, afterVisible);
       handleSelectChange(next, { silent: true });
     },
