@@ -4,8 +4,11 @@ interface HandoffStepsProps {
   trackedChangesCount: number;
   /** How many of the remaining changes belong to the lawyer (author or confirmed alias); defaults to 0. */
   ownChangesCount?: number;
-  auditTotalCount: number;
-  auditPreSendCount: number;
+  /** Actionable audit findings (`error + warning`) driving the headline count. */
+  auditActionableCount: number;
+  auditErrorCount?: number;
+  auditWarningCount?: number;
+  auditInfoCount?: number;
   exportInfo?: ReviewHandoffExportInfo;
   handoffExportNotices: readonly string[];
   onShowAll: () => void;
@@ -17,8 +20,10 @@ interface HandoffStepsProps {
 export function HandoffSteps({
   trackedChangesCount,
   ownChangesCount = 0,
-  auditTotalCount,
-  auditPreSendCount,
+  auditActionableCount,
+  auditErrorCount = 0,
+  auditWarningCount = 0,
+  auditInfoCount = 0,
   exportInfo,
   handoffExportNotices,
   onShowAll,
@@ -27,6 +32,14 @@ export function HandoffSteps({
 }: HandoffStepsProps) {
   const own = Math.min(ownChangesCount, trackedChangesCount);
   const remaining = describeRemainingChanges({ own, foreign: trackedChangesCount - own });
+  const breakdown =
+    auditErrorCount > 0 && auditWarningCount > 0
+      ? `błędy: ${auditErrorCount} · do oceny: ${auditWarningCount}`
+      : auditErrorCount > 0
+        ? `błędy: ${auditErrorCount}`
+        : auditWarningCount > 0
+          ? `do oceny: ${auditWarningCount}`
+          : '';
   return (
                 <div
                   data-testid="review-handoff-card"
@@ -67,11 +80,13 @@ export function HandoffSteps({
                     <div className="min-w-0 space-y-0.5">
                       <p className="font-medium text-heading">Audyt przed wysłaniem</p>
                       <p className="text-meta text-muted tabular-nums">
-                        {auditTotalCount === 0
-                          ? 'Uwagi audytu: 0'
-                          : auditPreSendCount > 0
-                            ? `Uwagi audytu: ${auditTotalCount} (przed wysłaniem: ${auditPreSendCount})`
-                            : `Uwagi audytu: ${auditTotalCount}`}
+                        {auditActionableCount === 0
+                          ? auditInfoCount > 0
+                            ? `Brak błędów i uwag do oceny · informacyjne: ${auditInfoCount}`
+                            : 'Brak błędów i uwag do oceny'
+                          : breakdown
+                            ? `Do sprawdzenia w audycie: ${auditActionableCount} (${breakdown})`
+                            : `Do sprawdzenia w audycie: ${auditActionableCount}`}
                       </p>
                     </div>
                     <button

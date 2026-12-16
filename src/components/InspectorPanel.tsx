@@ -229,9 +229,14 @@ function InspectorPanelImpl({
     }
   };
 
+  const ownAuthors = useMemo(
+    () => new Set(['Asystent', ...(lawyerAuthor ? [lawyerAuthor] : []), ...(confirmedAuthorAliases ?? [])]),
+    [lawyerAuthor, confirmedAuthorAliases],
+  );
+
   const filterOpts = useMemo(
-    () => ({ scope, author, query: search }),
-    [scope, author, search],
+    () => ({ scope, author, query: search, ownAuthors }),
+    [scope, author, search, ownAuthors],
   );
 
   const assistantChanges = trackedChanges.filter((c) => c.author === 'Asystent' && !c.approved);
@@ -255,11 +260,16 @@ function InspectorPanelImpl({
   const attentionChangesCount = trackedChanges.filter(isChangeNeedsAttention).length;
   const attentionCommentsCount = comments.filter(isCommentNeedsAttention).length;
   const attentionAuditAll = allAuditFindings.filter(isAuditFindingNeedsAttention);
-  const attentionTotalCount = attentionChangesCount + attentionCommentsCount + attentionAuditAll.length;
+  const attentionTotalCount =
+    attentionChangesCount + attentionCommentsCount + (lostInternalMarks?.length ?? 0);
 
   const availableAuthors = useMemo(
     () => collectReviewAuthors(trackedChanges, comments),
     [trackedChanges, comments],
+  );
+  const hasForeignAuthors = useMemo(
+    () => availableAuthors.some((name) => !ownAuthors.has(name)),
+    [availableAuthors, ownAuthors],
   );
 
   const visibleChanges = useMemo(
@@ -269,13 +279,6 @@ function InspectorPanelImpl({
   const visibleComments = useMemo(
     () => filterCommentThreads(comments, filterOpts),
     [comments, filterOpts],
-  );
-  const visibleAttentionAuditFindings = useMemo(
-    () =>
-      scope === 'needs_attention' && !author
-        ? filterAuditFindings(allAuditFindings, { onlyNeedsAttention: true, query: search })
-        : [],
-    [scope, author, allAuditFindings, search],
   );
 
   const openComments = comments.filter((c) => !c.resolved);
@@ -317,15 +320,12 @@ function InspectorPanelImpl({
     });
   }, [allAuditFindings, auditFilter, auditOnlyNeedsAttention, search]);
 
-  const auditTotalCount = auditView?.summary.total ?? 0;
-  const auditPreSendCount =
-    auditView?.summary.preSend ??
-    allAuditFindings.filter((f) => f.category === 'pre_send').length;
+  const auditErrorCount = allAuditFindings.filter((f) => f.severity === 'error').length;
+  const auditWarningCount = allAuditFindings.filter((f) => f.severity === 'warning').length;
+  const auditActionableCount = attentionAuditAll.length;
+  const auditInfoCount = Math.max(0, allAuditFindings.length - auditActionableCount);
+  const actionablePreSendCount = attentionAuditAll.filter((f) => f.category === 'pre_send').length;
 
-  const ownAuthors = useMemo(
-    () => new Set(['Asystent', ...(lawyerAuthor ? [lawyerAuthor] : []), ...(confirmedAuthorAliases ?? [])]),
-    [lawyerAuthor, confirmedAuthorAliases],
-  );
   // Remaining open changes of the lawyer's own (author or confirmed alias) are named honestly,
   // never as "changes of other authors".
   const remainingChangeOwnership = useMemo(() => {
@@ -363,7 +363,8 @@ function InspectorPanelImpl({
       <InspectorTabsHeader
         activeTab={activeTab}
         trackedChangesCount={trackedChanges.length}
-        auditTotalCount={auditTotalCount}
+        auditTotalCount={auditActionableCount}
+        auditErrorCount={auditErrorCount}
         isFilterDrawerOpen={isFilterDrawerOpen}
         hasTextOrAuthorFilter={hasTextOrAuthorFilter}
         onToggleFilterDrawer={() => {
@@ -404,12 +405,13 @@ function InspectorPanelImpl({
           comments={comments}
           visibleComments={visibleComments}
           openCommentsCount={openComments.length}
-          visibleAttentionAuditFindings={visibleAttentionAuditFindings}
           hasTextOrAuthorFilter={hasTextOrAuthorFilter}
           isFilterDrawerOpen={isFilterDrawerOpen}
           isAcceptingAllAi={isAcceptingAllAi}
-          auditTotalCount={auditTotalCount}
-          auditPreSendCount={auditPreSendCount}
+          auditActionableCount={auditActionableCount}
+          auditErrorCount={auditErrorCount}
+          auditWarningCount={auditWarningCount}
+          auditInfoCount={auditInfoCount}
           exportInfo={exportInfo}
           handoffExportNotices={handoffExportNotices}
           lostInternalMarks={lostInternalMarks}
@@ -426,16 +428,16 @@ function InspectorPanelImpl({
           onToggleAuthorMenu={() => setAuthorMenuOpen((open) => !open)}
           onCloseAuthorMenu={() => setAuthorMenuOpen(false)}
           availableAuthors={availableAuthors}
+          hasForeignAuthors={hasForeignAuthors}
           onSetAuthor={setAuthor}
           onClearFilters={clearFilters}
           onSetScope={setScope}
           onOpenAuditFromHandoff={() => {
-            setAuditFilter(auditPreSendCount > 0 ? 'pre_send' : 'all');
+            setAuditFilter(actionablePreSendCount > 0 ? 'pre_send' : 'all');
             onChangeTab('audit');
           }}
           onOpenExportModal={onOpenExportModal}
           onStepChange={onStepChange}
-          onChangeTab={onChangeTab}
           onJumpToAnchor={onJumpToAnchor}
           onAcceptChange={onAcceptChange}
           onRejectChange={onRejectChange}

@@ -54,6 +54,30 @@ function makeComment(id: string, author: string, body: string, fingerprint = `fp
 }
 
 function makeAudit(total: number, preSend: number, openVerificationFlags = 0): LegalAuditReport {
+  const findings = [
+    ...Array.from({ length: preSend }, (_, idx) => ({
+      id: `ps_${idx + 1}`,
+      category: 'pre_send' as const,
+      severity: 'warning' as const,
+      ruleId: 'placeholder' as const,
+      title: `Puste pole ${idx + 1}`,
+      description: 'Uzupełnij.',
+      anchorId: `p_${idx + 1}`,
+      locationLabel: `p_${idx + 1}`,
+      excerpt: '[…]',
+    })),
+    ...Array.from({ length: Math.max(0, total - preSend) }, (_, idx) => ({
+      id: `def_${idx + 1}`,
+      category: 'definitions' as const,
+      severity: 'info' as const,
+      ruleId: 'def_undefined' as const,
+      title: `Termin ${idx + 1}`,
+      description: 'Informacja.',
+      anchorId: `p_${preSend + idx + 1}`,
+      locationLabel: `p_${preSend + idx + 1}`,
+      excerpt: 'Termin',
+    })),
+  ];
   return {
     docId: 'doc_1',
     docRevision: 1,
@@ -74,8 +98,12 @@ function makeAudit(total: number, preSend: number, openVerificationFlags = 0): L
       citations: 0,
       preSend,
       openVerificationFlags,
+      errors: 0,
+      warnings: preSend,
+      info: Math.max(0, total - preSend),
+      actionable: preSend,
     },
-    findings: [],
+    findings,
   };
 }
 
@@ -234,7 +262,7 @@ test('Stage 3 #3 & #1b: InspectorPanel renders calm review-handoff-card only for
   assert.ok(doneHtml.includes('data-testid="review-handoff-card"'));
   assert.ok(doneHtml.includes('Brak otwartych propozycji zmian'));
   assert.ok(doneHtml.includes('Wszystkie zmiany zostały rozstrzygnięte.'));
-  assert.ok(doneHtml.includes('Uwagi audytu: 4 (przed wysłaniem: 2)'));
+  assert.ok(doneHtml.includes('Do sprawdzenia w audycie: 2 (do oceny: 2)'));
   assert.ok(doneHtml.includes('Otwórz audyt'));
   assert.ok(doneHtml.includes('Eksportuj dla klienta'));
   assert.ok(doneHtml.includes('Gotowe do wygenerowania pliku .klient.docx lub .final.docx.'));
@@ -283,7 +311,18 @@ test('Stage 3 #3 & #1b: InspectorPanel renders calm review-handoff-card only for
       reviewScope: 'all',
     }),
   );
-  assert.equal(allScopeHtml.includes('data-testid="review-handoff-card"'), false);
+  assert.equal(allScopeHtml.includes('data-testid="review-handoff-card"'), true);
+
+  const needsAttentionHtml = renderToStaticMarkup(
+    createElement(InspectorPanel, {
+      ...baseInspectorProps,
+      trackedChanges: [],
+      audit: null,
+      reviewScope: 'needs_attention',
+    }),
+  );
+  assert.equal(needsAttentionHtml.includes('data-testid="review-handoff-card"'), false);
+  assert.ok(needsAttentionHtml.includes('Brak pozycji do sprawdzenia'));
 
   // 4. Stage 3 #1b: editor-focus-hint appears on active card ONLY when editorHasFocus is true
   const focusedHtml = renderToStaticMarkup(

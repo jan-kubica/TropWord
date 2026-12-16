@@ -997,9 +997,21 @@ export default function App() {
     }
   });
 
+  const reviewOwnAuthors = useMemo(
+    () =>
+      new Set([
+        'Asystent',
+        ...(defaultAuthor ? [defaultAuthor] : []),
+        ...(snapshot?.confirmedAuthorAliases ?? []),
+      ]),
+    [defaultAuthor, snapshot?.confirmedAuthorAliases],
+  );
+
   const reviewFlow = useReviewFlow({
     docId: model?.docId ?? null,
     trackedChanges: snapshot?.trackedChanges ?? [],
+    comments: snapshot?.comments ?? [],
+    ownAuthors: reviewOwnAuthors,
     activeChangeId,
     setActiveChangeId,
     sidebarOpen,

@@ -158,12 +158,16 @@ test('Stage 3 Polish (#1a, #1b, #3, #4): active canvas highlight, click-to-selec
     const handoffCard = page.getByTestId('review-handoff-card');
     await expect(handoffCard).toBeVisible();
 
-    // Exact audit count matches the Audyt tab badge
+    // Exact actionable audit count matches the Audyt tab badge
     const auditTabLabel = (await page.getByRole('tab', { name: /Audyt prawniczy/ }).getAttribute('aria-label')) ?? '';
     const auditCountMatch = /\((\d+)\)/.exec(auditTabLabel);
     expect(auditCountMatch).toBeTruthy();
     const expectedAuditCount = Number(auditCountMatch![1]);
-    await expect(handoffCard).toContainText(`Uwagi audytu: ${expectedAuditCount}`);
+    if (expectedAuditCount > 0) {
+      await expect(handoffCard).toContainText(`Do sprawdzenia w audycie: ${expectedAuditCount}`);
+    } else {
+      await expect(handoffCard).toContainText('Brak błędów i uwag do oceny');
+    }
 
     // "Otwórz audyt" button switches to the Audyt tab
     await handoffCard.getByRole('button', { name: 'Otwórz audyt' }).click();

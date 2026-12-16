@@ -150,7 +150,9 @@ test('R-UX1: search, author filter, Do sprawdzenia scope, and auto-advance persi
     await openAndWait(page, hub.launchUrl);
     await expect(page.locator('[data-change-id]')).toHaveCount(2, { timeout: 15_000 });
     const commentCards = page.getByTestId('inspector-comment-card');
-    await expect(commentCards).toHaveCount(2);
+    // Under Asystent scope, only Assistant comments appear (counterparty comment does not leak into Asystent).
+    await expect(commentCards).toHaveCount(1);
+    await expect(page.getByText('Doprecyzować procedurę odbioru poprawek.')).toBeVisible();
 
     // Open filter drawer via 🔍 toggle; typing letters including a/r/j/k into search input filters without triggering shortcuts
     await page.getByTestId('inspector-filter-toggle').click();
@@ -173,10 +175,11 @@ test('R-UX1: search, author filter, Do sprawdzenia scope, and auto-advance persi
     await expect(commentCards).toHaveCount(1);
     await expect(page.getByText('Czy 10% to właściwa wysokość kary?')).toBeVisible();
 
-    // "Do sprawdzenia" shows open Assistant proposals AND unhandled audit findings
+    // "Do sprawdzenia" (Uwaga) shows strictly flagged/blocked changes & comments — ZERO audit rows leaking into Zmiany
     await page.getByTestId('filter-needs-attention').click();
-    await expect(page.locator('[data-change-id]')).toHaveCount(2);
-    await expect(page.getByTestId('attention-audit-section')).toBeVisible();
+    await expect(page.getByTestId('attention-audit-section')).toHaveCount(0);
+    await expect(page.locator('[data-change-id]')).toHaveCount(1);
+    await expect(page.getByText('Wydłużenie terminu płatności.')).toBeVisible();
 
     // Uncheck auto-advance (inside Inspector ⋯ menu) and verify it is remembered across reload
     await page.getByTestId('inspector-more-btn').click();

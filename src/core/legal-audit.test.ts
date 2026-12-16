@@ -492,8 +492,8 @@ test('Polish odmiana & real definition styles: dual aliases, unquoted glossary, 
   const defTitles = report.findings.filter((f) => f.category === 'definitions').map((f) => f.title);
   assert.deepEqual(
     defTitles,
-    ['Niezdefiniowany termin: „Aktywnej Kampanii”'],
-    `Expected only 1 deduplicated undefined term, got: ${defTitles.join(', ')}`,
+    ['Niezdefiniowany termin: „Aktywnej Kampanii” (2×)'],
+    `Expected only 1 deduplicated undefined term with count, got: ${defTitles.join(', ')}`,
   );
 });
 
@@ -573,4 +573,46 @@ test('pre_send placeholder audit skips pure signature lines above party labels w
   assert.deepEqual(placeholders.map((f) => f.anchorId), ['p_001']);
   const undefDefs = report.findings.filter((f) => f.category === 'definitions');
   assert.equal(undefDefs.length, 0, `Expected Łódź & Krajowy Rejestr Sądowy ignored, got: ${undefDefs.map((d) => d.title).join(', ')}`);
+});
+
+test('signal redesign: annex headings with dot/standalone/do Umowy, def_var minority warning, def_undef info, and stable fingerprints', () => {
+  const model = buildSampleItContractModel();
+  model.mode = 'review';
+  const para = (id: string, text: string) => ({
+    kind: 'paragraph' as const,
+    anchorId: id,
+    stableId: `pid_${id}`,
+    style: 'Normal' as const,
+    segments: [{ id, type: 'text' as const, text }],
+  });
+  model.blocks = [
+    para('p_001', 'Załącznik nr 1. Harmonogram prac'),
+    para('p_002', 'Załącznik nr 2'),
+    para('p_003', 'Załącznik nr 3 do Umowy'),
+    para('p_004', 'Wykonawca realizuje zadania zgodnie z Załącznikiem nr 1, Załącznikiem nr 2 oraz Załącznikiem nr 3.'),
+    para('p_005', 'Wykonawca odpowiada za terminowość; Wykonawca przekazuje raport, a Zleceniobiorca potwierdza odbiór dla Klienta.'),
+    para('p_006', 'W treści pojawia się Pojedynczy wyraz oraz Powtarzany i ponownie Powtarzany.'),
+  ];
+  const r1 = runLegalAudit(model);
+  const r2 = runLegalAudit(model);
+
+  // All 3 annex headings recognized -> 0 broken annex errors
+  assert.equal(r1.crossRefSummary.brokenReferences, 0);
+  assert.equal(r1.crossRefSummary.checkedReferences, 3);
+
+  // def_var: Zleceniobiorca (1×) vs Wykonawca (3×) -> warning anchored at p_005; stray Klient does NOT error
+  const variants = r1.findings.filter((f) => f.ruleId === 'def_variant');
+  assert.equal(variants.length, 1);
+  assert.equal(variants[0].severity, 'warning');
+  assert.equal(variants[0].anchorId, 'p_005');
+  assert.match(variants[0].title, /Zleceniobiorca.*1×.*Wykonawca.*3×/);
+
+  // def_undef: info severity, single-word requires >= 2 occurrences (Pojedynczy skipped, Powtarzany kept)
+  const undefs = r1.findings.filter((f) => f.ruleId === 'def_undefined');
+  assert.deepEqual(undefs.map((f) => f.title), ['Niezdefiniowany termin: „Powtarzany” (2×)']);
+  assert.equal(undefs[0].severity, 'info');
+
+  // Determinism & Layer-1 seams: every finding has ruleId, stableId, and identical fingerprint across runs
+  assert.ok(r1.findings.every((f) => Boolean(f.ruleId && f.fingerprint)));
+  assert.deepEqual(r1.findings.map((f) => f.fingerprint), r2.findings.map((f) => f.fingerprint));
 });

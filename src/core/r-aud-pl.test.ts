@@ -120,9 +120,9 @@ test('R-AUD-PL-2: detects confusable Polish legal term pairs conservatively (war
   );
 });
 
-test('R-AUD-PL-3: detects Polish typography basics, avoids false positives on codes/dates, and keeps orphan NBSP off by default', async () => {
+test('R-AUD-PL-3: detects Polish typography basics in draft mode, suppresses counterparty typography in review mode, and keeps orphan NBSP off by default', async () => {
   const bytes = await buildPreSendAuditDocx();
-  const model = await parseDocxBuffer(bytes, { docId: 'presend', fileName: 'presend.docx' });
+  const model = await parseDocxBuffer(bytes, { docId: 'presend', fileName: 'presend.docx', mode: 'draft' });
   const defaultReport = runLegalAudit(model);
 
   const preSend = defaultReport.findings.filter((f) => (f.category as string) === 'pre_send');
@@ -156,11 +156,7 @@ test('R-AUD-PL-3: detects Polish typography basics, avoids false positives on co
   );
 
   // When opted in, orphan NBSP is low severity and grouped per paragraph
-  const withOrphans = (runLegalAudit as unknown as (
-    m: typeof model,
-    c?: string[],
-    o?: { includeOrphanSpaces?: boolean }
-  ) => typeof defaultReport)(model, undefined, { includeOrphanSpaces: true });
+  const withOrphans = runLegalAudit(model, undefined, { includeOrphanSpaces: true });
   const orphanFindings = withOrphans.findings.filter(
     (f) => (f as { ruleId?: string }).ruleId === 'typography_orphans'
   );
@@ -171,9 +167,22 @@ test('R-AUD-PL-3: detects Polish typography basics, avoids false positives on co
     'Orphan NBSP findings must be grouped to 1 finding per paragraph'
   );
   assert.ok(orphanFindings.every((f) => f.severity === 'info'), 'Orphan NBSP must be low severity (info)');
+
+  // In review mode, counterparty typography is suppressed (counted in reviewSuppressed), while own insertion typography is reported
+  const reviewModel = await parseDocxBuffer(bytes, { docId: 'presend-rev', fileName: 'presend.docx', mode: 'review' });
+  reviewModel.blocks.push({
+    kind: 'paragraph',
+    anchorId: 'p_own_ins',
+    style: 'Normal',
+    segments: [{ id: 'own1', type: 'ins', author: 'Asystent', text: 'Wstawka  z podwójną spacją.' }],
+  });
+  const reviewReport = runLegalAudit(reviewModel);
+  assert.ok((reviewReport.summary.reviewSuppressed ?? 0) >= 3, 'Counterparty typography must be counted in reviewSuppressed');
+  const reviewTypo = reviewReport.findings.filter((f) => f.ruleId?.startsWith('typography_'));
+  assert.deepEqual(reviewTypo.map((f) => f.anchorId), ['p_own_ins']);
 });
 
-test('R-AUD-PL-4: detects broken/inactive hyperlinks and plain-text URLs as low severity while ignoring valid active links', async () => {
+test('R-AUD-PL-4: detects broken/inactive hyperlinks and plain-text URLs while elevating local_file path leaks to warning', async () => {
   const bytes = await buildPreSendAuditDocx();
   const model = await parseDocxBuffer(bytes, { docId: 'presend', fileName: 'presend.docx' });
   const report = runLegalAudit(model);
@@ -183,7 +192,13 @@ test('R-AUD-PL-4: detects broken/inactive hyperlinks and plain-text URLs as low 
     return rule === 'hyperlink_broken' || rule === 'hyperlink_inactive' || rule === 'plain_url';
   });
 
-  assert.ok(linkFindings.every((f) => f.severity === 'info'), 'Hyperlink and plain-URL findings must be low severity (info)');
+  const localFileFindings = linkFindings.filter((f) => f.title.includes('pliku lokalnego'));
+  assert.ok(localFileFindings.length >= 1, 'Expected local_file hyperlink warning');
+  assert.ok(localFileFindings.every((f) => f.severity === 'warning'), 'local_file path leak must be warning');
+  assert.ok(
+    linkFindings.filter((f) => !f.title.includes('pliku lokalnego')).every((f) => f.severity === 'info'),
+    'Non-local hyperlink and plain-URL findings must remain low severity (info)'
+  );
   assert.ok(linkFindings.every((f) => (f.category as string) === 'pre_send'), 'Hyperlink findings belong to pre_send');
 
   const p8Links = linkFindings.filter((f) => f.anchorId === 'p_008');
@@ -274,9 +289,10 @@ test('R-AUD-PL edge cases: HYPERLINK fields, cross-paragraph odstąpienie/wypowi
   ];
 
   const report = runLegalAudit(model, ['pre_send']);
-  assert.ok(
+  assert.equal(
     report.findings.some((f) => f.anchorId === 'p_002' && f.ruleId === 'confusable_pair' && /odstąpienie.*wypowiedzenie/i.test(f.title)),
-    'Should warn conservatively when odstąpienie and wypowiedzenie appear in separate paragraphs'
+    false,
+    'Separate-paragraph odstąpienie and wypowiedzenie is normal in complete Polish contracts and must not false-positive'
   );
   assert.ok(
     report.findings.some((f) => f.anchorId === 'p_003' && f.ruleId === 'confusable_pair' && /pieniężn/i.test(f.title)),

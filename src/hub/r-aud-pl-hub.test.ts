@@ -26,14 +26,22 @@ test('R-AUD-PL Hub/MCP: run_legal_audit supports pre_send, includeOrphanSpaces, 
   assert.equal(openedTc08.audit.crossRefSummary.uncheckedAutoNumberedCount, 1);
   assert.equal(openedTc08.audit.crossRefSummary.brokenReferences, 1);
 
-  // 2. Pre-send audit via Hub + MCP callTool
+  // 2. Pre-send audit via Hub + MCP callTool (mode-aware cache invalidation on review -> draft)
   const openedPre = await hub.openDocument('pre-send.docx');
-  assert.ok((openedPre.audit.summary.preSend ?? 0) >= 10, 'Initial audit on openDocument should include pre_send');
+  assert.ok((openedPre.audit.summary.preSend ?? 0) >= 6, 'Initial review-mode audit on openDocument should include actionable pre_send findings');
+  assert.ok((openedPre.audit.summary.reviewSuppressed ?? 0) >= 3, 'Review mode should suppress counterparty typography and report reviewSuppressed');
   assert.equal(
     openedPre.audit.findings.some((f) => f.ruleId === 'typography_orphans'),
     false,
     'Orphan spaces must be off by default via Hub'
   );
+
+  // Switching to draft mode must invalidate auditFor memo and surface full-document typography
+  await hub.setWorkMode(openedPre.docId, 'draft');
+  const draftAudit = hub.getAudit(openedPre.docId)!;
+  assert.equal(draftAudit.mode, 'draft');
+  assert.equal(draftAudit.summary.reviewSuppressed, undefined);
+  assert.ok((draftAudit.summary.preSend ?? 0) > (openedPre.audit.summary.preSend ?? 0));
 
   const preOnly = (await hub.executeMcpTool('run_legal_audit', {
     docId: openedPre.docId,
@@ -43,10 +51,10 @@ test('R-AUD-PL Hub/MCP: run_legal_audit supports pre_send, includeOrphanSpaces, 
   assert.equal(preOnly.summary.definitions, 0);
   assert.equal(preOnly.summary.crossRefs, 0);
   assert.equal(preOnly.summary.citations, 0);
-  assert.ok((preOnly.summary.preSend ?? 0) > (openedPre.audit.summary.preSend ?? 0));
+  assert.ok((preOnly.summary.preSend ?? 0) > (draftAudit.summary.preSend ?? 0));
   assert.ok(
     preOnly.findings.some((f) => f.ruleId === 'typography_orphans'),
-    'includeOrphanSpaces: true via MCP should enable grouped orphan space findings'
+    'includeOrphanSpaces: true via MCP should enable grouped orphan space findings in draft mode'
   );
 
   // 3. InspectorPanel SSR renders the "Przed wysłaniem" category chip, orphan toggle, and "Dlaczego:" line

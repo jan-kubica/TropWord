@@ -55,6 +55,14 @@ export type CommentCategory = 'risk' | 'question' | 'drafting';
 export type AuditCheckType = 'definitions' | 'cross_refs' | 'citations' | 'pre_send';
 
 export type LegalAuditRuleId =
+  | 'def_undefined'
+  | 'def_unused'
+  | 'def_variant'
+  | 'xref_section'
+  | 'xref_annex'
+  | 'xref_unchecked'
+  | 'xref_autonum'
+  | 'citation'
   | 'placeholder'
   | 'emoji'
   | 'bidi_control'
@@ -71,6 +79,8 @@ export type LegalAuditRuleId =
 export interface LegalAuditOptions {
   /** Opt-in: check missing non-breaking spaces after single-letter Polish conjunctions/prepositions (a, i, o, u, w, z). Off by default. */
   includeOrphanSpaces?: boolean;
+  /** Additive: authors considered "own" (default ['Asystent']) for review-mode provenance checks. */
+  ownAuthors?: readonly string[];
 }
 
 export type TypographyScope = 'new_changes_only' | 'full_clean_no_track_changes';
@@ -647,13 +657,21 @@ export interface LegalAuditFinding {
   description: string;
   /** R-AUD-PL (additive): short Polish explanation of why this finding matters before sending. */
   why?: string;
-  /** R-AUD-PL (additive): deterministic rule identifier for pre-send checks. */
+  /** R-AUD-PL (additive): deterministic rule identifier for audit checks. */
   ruleId?: LegalAuditRuleId;
   anchorId: string;
+  /** Additive (D17): permanent paragraph stableId when available. */
+  stableId?: string;
+  /** Additive: stable content-derived fingerprint for deduplication and future sidecar joins. */
+  fingerprint?: string;
   locationLabel: string;
   excerpt: string;
   needsVerification?: boolean;
   verification?: CitationVerification;
+  /** Additive: distinguishes pre-existing body citations from citations introduced in tracked insertions/comments. */
+  citationOrigin?: 'body' | 'insertion' | 'comment';
+  /** Additive: occurrence count across the document for frequency-aware rules. */
+  occurrences?: number;
   isAutoNumberedUnchecked?: boolean;
 }
 
@@ -672,6 +690,8 @@ export interface LegalAuditReport {
   docRevision: number;
   generatedAt: string;
   checksRun: AuditCheckType[];
+  /** Additive: WorkMode under which this audit was evaluated ('review' | 'draft'). */
+  mode?: WorkMode;
   /** Additive: true when the report was produced with the opt-in orphan-space (twarde spacje) check. */
   includeOrphanSpaces?: boolean;
   crossRefSummary: CrossRefAuditSummary;
@@ -683,6 +703,13 @@ export interface LegalAuditReport {
     /** R-AUD-PL (additive): number of findings in the `pre_send` category. */
     preSend?: number;
     openVerificationFlags: number;
+    /** Additive: severity counts and actionable total (`errors + warnings`). */
+    errors?: number;
+    warnings?: number;
+    info?: number;
+    actionable?: number;
+    /** Additive: count of counterparty-text typography findings suppressed in `review` mode. */
+    reviewSuppressed?: number;
   };
   findings: LegalAuditFinding[];
 }

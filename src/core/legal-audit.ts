@@ -8,10 +8,40 @@ import type {
   LegalAuditFinding,
   LegalAuditOptions,
   LegalAuditReport,
+  LegalAuditRuleId,
   ParagraphBlock,
   TextSegment,
   TypographyScope,
+  WorkMode,
 } from './types';
+
+/**
+ * Canonical rule for whether an audit finding deserves a lawyer's attention (`Błąd` or `Do oceny`).
+ * Excludes advisory `info` findings, unverified pre-existing body citations, and Word auto-numbering notes.
+ */
+export function isActionableAuditFinding(finding: LegalAuditFinding): boolean {
+  return finding.severity === 'error' || finding.severity === 'warning';
+}
+
+function fnv1aHex(input: string, seed: number): string {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+/** Deterministic, pure, browser-safe content fingerprint (16 hex chars) for audit findings. */
+export function computeAuditFindingFingerprint(finding: Pick<LegalAuditFinding, 'ruleId' | 'category' | 'stableId' | 'anchorId' | 'title' | 'excerpt'>): string {
+  const canonical = [
+    finding.ruleId ?? finding.category,
+    finding.stableId ?? finding.anchorId,
+    finding.title.replace(/\s+/g, ' ').trim(),
+    finding.excerpt.replace(/\s+/g, ' ').trim().slice(0, 80),
+  ].join('|');
+  return `${fnv1aHex(canonical, 0x811c9dc5)}${fnv1aHex(canonical, 0x9e3779b1)}`;
+}
 
 /**
  * Pluggable hook for v2 Trop MCP server (`verify_citations`).
@@ -112,21 +142,36 @@ export function formatVerificationDisplay(v: CitationVerification): string {
 
 interface FlatParagraphEntry {
   anchorId: string;
+  stableId?: string;
   locationLabel: string;
   text: string;
+  ownRanges: Array<[number, number]>;
   paragraph: ParagraphBlock;
 }
 
 const SPACING_INLINE_ELEMENT_RE = /^w:(?:tab|br|cr|footnoteReference|endnoteReference)$/;
 
+function isOwnAuthor(author: string | undefined, ownAuthors: ReadonlySet<string>): boolean {
+  if (!author) return true;
+  return ownAuthors.has(author);
+}
+
 /**
- * Visible paragraph text. Opaque inline elements that visually separate words (tab, line break,
- * footnote/endnote marks) carry no text of their own, so a single space is inserted when they
- * would otherwise glue two words together ("karę" + tab + "w wysokości" → "karęw wysokości").
+ * Visible paragraph text plus character ranges owned by `ownAuthors` insertions.
+ * Opaque inline elements that visually separate words (tab, line break, footnote/endnote marks)
+ * carry no text of their own, so a single space is inserted when they would otherwise glue two words.
  */
-function getVisibleText(paragraph: ParagraphBlock): string {
+function getVisibleTextWithOwnRanges(
+  paragraph: ParagraphBlock,
+  ownAuthors: ReadonlySet<string>,
+): { text: string; ownRanges: Array<[number, number]> } {
   const parts: string[] = [];
+  const ownRanges: Array<[number, number]> = [];
+  let offset = 0;
   let pendingSeparator = false;
+  const wholeParagraphOwn =
+    Boolean(paragraph.isNewTrackedParagraph) && isOwnAuthor(paragraph.trackedAuthor, ownAuthors);
+
   for (const segment of paragraph.segments) {
     if (segment.type === 'del' || segment.hidden) continue;
     if (!segment.text) {
@@ -139,34 +184,70 @@ function getVisibleText(paragraph: ParagraphBlock): string {
       const previous = parts.length ? parts[parts.length - 1] : '';
       if (previous && !/\s$/u.test(previous) && !/^[\s.,;:!?)\]”"»]/u.test(segment.text)) {
         parts.push(' ');
+        offset += 1;
       }
       pendingSeparator = false;
     }
+    const segStart = offset;
     parts.push(segment.text);
+    offset += segment.text.length;
+    if (wholeParagraphOwn || (segment.type === 'ins' && isOwnAuthor(segment.author, ownAuthors))) {
+      const prev = ownRanges[ownRanges.length - 1];
+      if (prev && prev[1] === segStart) {
+        prev[1] = offset;
+      } else {
+        ownRanges.push([segStart, offset]);
+      }
+    }
   }
-  return parts.join('');
+  return { text: parts.join(''), ownRanges };
 }
 
-function flattenParagraphs(blocks: DocumentBlock[]): FlatParagraphEntry[] {
+function isOffsetInOwnRanges(offset: number, length: number, ownRanges: ReadonlyArray<[number, number]>): boolean {
+  if (ownRanges.length === 0) return false;
+  const end = offset + Math.max(1, length);
+  return ownRanges.some(([from, to]) => offset < to && end > from);
+}
+
+function isCitationInOwnRanges(text: string, citation: string, ownRanges: ReadonlyArray<[number, number]>): boolean {
+  if (ownRanges.length === 0) return false;
+  const needle = citationLookupKey(citation);
+  if (!needle) return false;
+  for (const [from, to] of ownRanges) {
+    const slice = text.slice(from, to);
+    if (citationLookupKey(slice).includes(needle)) return true;
+  }
+  // Fallback: check if citation spans a boundary overlapping an own insertion range
+  const rawIdx = text.toLowerCase().indexOf(citation.toLowerCase());
+  if (rawIdx >= 0 && isOffsetInOwnRanges(rawIdx, citation.length, ownRanges)) return true;
+  return false;
+}
+
+function flattenParagraphs(blocks: DocumentBlock[], ownAuthors: ReadonlySet<string>): FlatParagraphEntry[] {
   const list: FlatParagraphEntry[] = [];
   for (const block of blocks) {
     if (block.kind === 'paragraph') {
-      const text = getVisibleText(block);
+      const { text, ownRanges } = getVisibleTextWithOwnRanges(block, ownAuthors);
       const sec = text.match(/^(§\s*\d+[a-z]?|Załącznik\s+nr\s+\d+)/i);
       list.push({
         anchorId: block.anchorId,
+        stableId: block.stableId,
         locationLabel: sec ? `${sec[1]} (${block.anchorId})` : block.anchorId,
         text,
+        ownRanges,
         paragraph: block,
       });
     } else if (block.kind === 'table') {
       for (const row of block.rows) {
         for (const cell of row.cells) {
           for (const para of cell.paragraphs) {
+            const { text, ownRanges } = getVisibleTextWithOwnRanges(para, ownAuthors);
             list.push({
               anchorId: para.anchorId,
+              stableId: para.stableId,
               locationLabel: `Tabela ${block.tableId.replace('tbl_', '')}, w.${row.rowIndex + 1} kol.${cell.colIndex + 1}`,
-              text: getVisibleText(para),
+              text,
+              ownRanges,
               paragraph: para,
             });
           }
@@ -177,25 +258,26 @@ function flattenParagraphs(blocks: DocumentBlock[]): FlatParagraphEntry[] {
   return list;
 }
 
+const LEGAL_CITATION_PATTERNS: RegExp[] = [
+  /\bart\.?\s*\d+[a-z]?(?:\s*§\s*\d+[a-z]?)?(?:\s*ust\.?\s*\d+)?(?:\s*pkt\s*\d+)?(?:\s*lit\.?\s*[a-z]\)?)?\s+(?:k\.c\.|k\.p\.c\.|k\.s\.h\.|k\.p\.|k\.k\.|k\.p\.a\.|p\.z\.p\.|u\.p\.a\.p\.p\.|RODO|Kodeksu\s+(?:postępowania\s+(?:cywilnego|karnego|administracyjnego)|spółek\s+handlowych|karnego\s+(?:skarbowego|wykonawczego)|rodzinnego\s+i\s+opiekuńczego|cywilnego|karnego|pracy|wykroczeń|wyborczego|morskiego))/giu,
+  /\b(?:motyw|motywu)\s+\d+\s+RODO/giu,
+  /\bustaw[aąey]\s+z\s+dnia\s+\d{1,2}\s+\p{L}+\s+\d{4}\s*r\.?(?:\s+o(?:\s+[\p{L}-]+){1,10})?/giu,
+  /\bDz\.?\s*U\.?\s+z\s+\d{4}\s*r\.?\s*(?:poz\.?\s*\d+|Nr\s+\d+)/giu,
+  new RegExp(
+    `\\b(?:(?:uchwał\\p{L}{1,4}|wyrok\\p{L}{0,3}|postanowieni\\p{L}{1,3})\\s+(?:NSA|WSA(?:\\s+w\\s+\\p{Lu}\\p{L}{2,20})?|SN|TK)\\s+(?:z\\s+dnia|z)\\s+\\d{1,2}\\s+\\p{L}{3,12}\\s+\\d{4}\\s{0,2}r\\.?,?\\s{0,2})?(?:sygn\\.?\\s*akt\\s+)?${COURT_SIGNATURE_SOURCE}\\b`,
+    'gu'
+  ),
+  /\bRozporządzeni[aeu]\s*\(?(?:UE|WE)\)?\s*\d{4}\/\d+/giu,
+];
+
 /**
  * Detects Polish statutory citations, legal acts, and court case signatures.
  */
 export function detectLegalCitations(text: string): string[] {
-  if (!text) return [];
-  const patterns: RegExp[] = [
-    /\bart\.?\s*\d+[a-z]?(?:\s*§\s*\d+[a-z]?)?(?:\s*ust\.?\s*\d+)?(?:\s*pkt\s*\d+)?(?:\s*lit\.?\s*[a-z]\)?)?\s+(?:k\.c\.|k\.p\.c\.|k\.s\.h\.|k\.p\.|k\.k\.|k\.p\.a\.|p\.z\.p\.|u\.p\.a\.p\.p\.|RODO|Kodeksu\s+(?:postępowania\s+(?:cywilnego|karnego|administracyjnego)|spółek\s+handlowych|karnego\s+(?:skarbowego|wykonawczego)|rodzinnego\s+i\s+opiekuńczego|cywilnego|karnego|pracy|wykroczeń|wyborczego|morskiego))/giu,
-    /\b(?:motyw|motywu)\s+\d+\s+RODO/giu,
-    /\bustaw[aąey]\s+z\s+dnia\s+\d{1,2}\s+\p{L}+\s+\d{4}\s*r\.?(?:\s+o(?:\s+[\p{L}-]+){1,10})?/giu,
-    /\bDz\.?\s*U\.?\s+z\s+\d{4}\s*r\.?\s*(?:poz\.?\s*\d+|Nr\s+\d+)/giu,
-    new RegExp(
-      `\\b(?:(?:uchwał\\p{L}{1,4}|wyrok\\p{L}{0,3}|postanowieni\\p{L}{1,3})\\s+(?:NSA|WSA(?:\\s+w\\s+\\p{Lu}\\p{L}{2,20})?|SN|TK)\\s+(?:z\\s+dnia|z)\\s+\\d{1,2}\\s+\\p{L}{3,12}\\s+\\d{4}\\s{0,2}r\\.?,?\\s{0,2})?(?:sygn\\.?\\s*akt\\s+)?${COURT_SIGNATURE_SOURCE}\\b`,
-      'gu'
-    ),
-    /\bRozporządzeni[aeu]\s*\(?(?:UE|WE)\)?\s*\d{4}\/\d+/giu,
-  ];
-
+  if (!text || !/\d/.test(text) || !/\s/.test(text)) return [];
   const found = new Set<string>();
-  for (const regex of patterns) {
+  for (const regex of LEGAL_CITATION_PATTERNS) {
+    regex.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {
       const cleaned = match[0]
@@ -441,21 +523,24 @@ const IGNORED_CAPITALIZED_TERMS = new Set([
   'Grudzień',
 ]);
 
-const VARIANT_GROUPS: Array<{ canonical: string; group: string[]; label: string }> = [
+const VARIANT_GROUPS: Array<{ canonical: string; group: string[]; label: string; kind: 'role' | 'commercial' }> = [
   {
     canonical: 'Zamawiający',
-    group: ['Zamawiający', 'Zleceniodawca', 'Usługobiorca', 'Klient'],
+    group: ['Zamawiający', 'Zleceniodawca', 'Usługobiorca'],
     label: 'Zamawiający / Zleceniodawca',
+    kind: 'role',
   },
   {
     canonical: 'Wykonawca',
-    group: ['Wykonawca', 'Zleceniobiorca', 'Usługodawca', 'Dostawca'],
+    group: ['Wykonawca', 'Zleceniobiorca', 'Usługodawca'],
     label: 'Wykonawca / Zleceniobiorca',
+    kind: 'role',
   },
   {
     canonical: 'Wynagrodzenie',
     group: ['Wynagrodzenie', 'Opłata', 'Honorarium'],
     label: 'Wynagrodzenie / Opłata',
+    kind: 'commercial',
   },
 ];
 
@@ -689,21 +774,28 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
 
   const midSentenceUsages = new Map<
     string,
-    { term: string; anchorId: string; locationLabel: string; excerpt: string }
+    { term: string; anchorId: string; stableId?: string; locationLabel: string; excerpt: string; count: number }
   >();
 
   const allVariantMatches = new Map<
     string,
-    Array<{ variant: string; anchorId: string; locationLabel: string; excerpt: string }>
+    {
+      kind: 'role' | 'commercial';
+      items: Map<string, { variant: string; anchorId: string; stableId?: string; locationLabel: string; excerpt: string; count: number }>;
+    }
   >();
 
   const variantMatchers = VARIANT_GROUPS.map((vg) => ({
     label: vg.label,
+    kind: vg.kind,
     variants: vg.group.map((variant) => {
       const stem = normalizePolishStem(variant);
       return { variant, re: new RegExp(`\\b${variant[0]}${stem.slice(1)}\\p{L}*`, 'gu') };
     }),
   }));
+
+  const anyVariantPrefixRe =
+    /\b(?:Zamawiając|Zleceniodawc|Usługobiorc|Wykonawc|Zleceniobiorc|Usługodawc|Wynagrodzeni|Opłat|Honorari)/u;
 
   for (const entry of entries) {
     if (defsByFirstStem.size > 0) {
@@ -731,20 +823,37 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
       }
     }
 
-    for (const vg of variantMatchers) {
-      for (const { variant, re } of vg.variants) {
-        re.lastIndex = 0;
-        if (re.test(entry.text)) {
-          const list = allVariantMatches.get(vg.label) ?? [];
-          if (!list.some((item) => item.variant === variant)) {
-            list.push({
-              variant,
-              anchorId: entry.anchorId,
-              locationLabel: entry.locationLabel,
-              excerpt: entry.text.slice(0, 120),
-            });
+    if (anyVariantPrefixRe.test(entry.text)) {
+      for (const vg of variantMatchers) {
+        for (const { variant, re } of vg.variants) {
+          re.lastIndex = 0;
+          let matchCount = 0;
+          let firstMatchIdx = -1;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(entry.text)) !== null) {
+            if (firstMatchIdx < 0) firstMatchIdx = m.index;
+            matchCount += 1;
           }
-          allVariantMatches.set(vg.label, list);
+          if (matchCount > 0) {
+            let groupBucket = allVariantMatches.get(vg.label);
+            if (!groupBucket) {
+              groupBucket = { kind: vg.kind, items: new Map() };
+              allVariantMatches.set(vg.label, groupBucket);
+            }
+            const existing = groupBucket.items.get(variant);
+            if (existing) {
+              existing.count += matchCount;
+            } else {
+              groupBucket.items.set(variant, {
+                variant,
+                anchorId: entry.anchorId,
+                stableId: entry.stableId,
+                locationLabel: entry.locationLabel,
+                excerpt: makeExcerpt(entry.text, Math.max(0, firstMatchIdx), variant.length),
+                count: matchCount,
+              });
+            }
+          }
         }
       }
     }
@@ -760,7 +869,9 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
     for (let sIdx = 0; sIdx < sentences.length; sIdx += 1) {
       const sentence = sentences[sIdx]!;
       const rawSentence = rawSentences[sIdx] ?? sentence;
-      let masked = sentence.replace(/[„"«“][^”"»]{1,60}[”"»]/g, (m) => ' '.repeat(m.length));
+      let masked = /[„"«“]/.test(sentence)
+        ? sentence.replace(/[„"«“][^”"»]{1,60}[”"»]/g, (m) => ' '.repeat(m.length))
+        : sentence;
       if (sIdx === 0) {
         const glossHead = unquotedGlossaryRx.exec(masked.slice(0, 120));
         if (glossHead) {
@@ -815,14 +926,19 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
 
         if (!isDefined) {
           const key = candStems.join(' ');
-          if (!midSentenceUsages.has(key)) {
+          const existing = midSentenceUsages.get(key);
+          if (existing) {
+            existing.count += 1;
+          } else {
             midSentenceUsages.set(key, {
               term: candidate,
               anchorId: entry.anchorId,
+              stableId: entry.stableId,
               locationLabel: entry.locationLabel,
               excerpt: rawSentence
                 .slice(Math.max(0, m.index - 35), m.index + candidate.length + 45)
                 .trim(),
+              count: 1,
             });
           }
         }
@@ -833,15 +949,23 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
   let idx = 1;
 
   for (const item of midSentenceUsages.values()) {
+    const isMultiWord = item.term.includes(' ');
+    if (!isMultiWord && item.count < 2) continue;
     findings.push({
       id: `def_undef_${idx++}`,
       category: 'definitions',
-      severity: 'warning',
-      title: `Niezdefiniowany termin: „${item.term}”`,
+      severity: 'info',
+      ruleId: 'def_undefined',
+      title:
+        item.count >= 2
+          ? `Niezdefiniowany termin: „${item.term}” (${item.count}×)`
+          : `Niezdefiniowany termin: „${item.term}”`,
       description: `Termin pisany Wielką Literą w środku zdania nie posiada jawnej definicji w tekście umowy. Dodaj definicję lub zapisz małą literą.`,
       anchorId: item.anchorId,
+      stableId: item.stableId,
       locationLabel: item.locationLabel,
       excerpt: `…${item.excerpt}…`,
+      occurrences: item.count,
     });
   }
 
@@ -851,6 +975,7 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
         id: `def_unused_${idx++}`,
         category: 'definitions',
         severity: 'info',
+        ruleId: 'def_unused',
         title: `Nieużywana definicja: „${def.term}”`,
         description: `Termin został zdefiniowany w ${def.locationLabel}, ale nie występuje nigdzie dalej w treści dokumentu.`,
         anchorId: def.anchorId,
@@ -860,20 +985,26 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
     }
   }
 
-  for (const [label, list] of allVariantMatches.entries()) {
-    if (list.length > 1) {
-      const second = list[1];
-      const names = list.map((x) => `„${x.variant}”`).join(' oraz ');
-      findings.push({
-        id: `def_var_${idx++}`,
-        category: 'definitions',
-        severity: 'error',
-        title: `Niespójne nazewnictwo stron/pojęć (${label})`,
-        description: `W dokumencie występują zamiennie warianty oboczne: ${names}. Ujednolić terminologię w całej umowie.`,
-        anchorId: second.anchorId,
-        locationLabel: second.locationLabel,
-        excerpt: second.excerpt,
-      });
+  for (const [label, bucket] of allVariantMatches.entries()) {
+    const sorted = Array.from(bucket.items.values()).sort((a, b) => b.count - a.count);
+    if (sorted.length > 1) {
+      const dominant = sorted[0];
+      const severity = bucket.kind === 'commercial' ? 'info' : 'warning';
+      for (const minor of sorted.slice(1)) {
+        findings.push({
+          id: `def_var_${idx++}`,
+          category: 'definitions',
+          severity,
+          ruleId: 'def_variant',
+          title: `Niespójne nazewnictwo stron/pojęć (${label}): „${minor.variant}” (${minor.count}×) obok „${dominant.variant}” (${dominant.count}×)`,
+          description: `W dokumencie przeważa określenie „${dominant.variant}” (${dominant.count}×), a w tym miejscu użyto „${minor.variant}” (${minor.count}×). Sprawdź, czy chodzi o to samo pojęcie i czy zapis nie pochodzi z innego wzoru.`,
+          anchorId: minor.anchorId,
+          stableId: minor.stableId,
+          locationLabel: minor.locationLabel,
+          excerpt: minor.excerpt,
+          occurrences: minor.count,
+        });
+      }
     }
   }
 
@@ -951,7 +1082,25 @@ function auditCrossReferences(entries: FlatParagraphEntry[]): {
       (trimmed.length <= 90 && !/[.?!;]$/.test(trimmed)
         ? text.match(/^\s*(§\s*(\d+[a-z]?))(?=\s+(?:[–—:-]\s*)?[A-ZĄĆĘŁŃÓŚŹŻ])/i)
         : null);
-    const annexEntries = [...text.matchAll(/Załącznik\s+nr\s+(\d+)\s*[–—:-]/gi)];
+    const annexEntries: Array<{ num: string; index: number }> = [];
+    const seenAnnexOffsets = new Set<number>();
+    for (const m of text.matchAll(/Załącznik\s+nr\s+(\d+)\s*[–—:-]/gi)) {
+      if (m.index !== undefined) {
+        seenAnnexOffsets.add(m.index);
+        annexEntries.push({ num: m[1], index: m.index });
+      }
+    }
+    const annexHeadingMatch =
+      /^\s*(?:\d+[.)]\s{1,3}|[a-z][.)]\s{1,3}|[•–—-]\s{1,3})?(Załącznik\s+nr\s+(\d+))(?=\s*(?:\.(?!\d)|[–—:-]|\(|$)|\s+do\s+(?:niniejszej\s+)?umow|\s+[„"«A-ZĄĆĘŁŃÓŚŹŻ])/iu.exec(
+        text
+      );
+    if (annexHeadingMatch && trimmed.length <= 140) {
+      const matchOffset = text.indexOf(annexHeadingMatch[1]);
+      if (matchOffset >= 0 && !seenAnnexOffsets.has(matchOffset)) {
+        seenAnnexOffsets.add(matchOffset);
+        annexEntries.push({ num: annexHeadingMatch[2], index: matchOffset });
+      }
+    }
     const automatic = Boolean(paragraph.hasAutoNumbering && /^\s*§\s*%\d/.test(paragraph.numberingLevelText ?? ''));
     if (automatic) {
       const start = paragraph.numberingStart ?? 1;
@@ -988,7 +1137,7 @@ function auditCrossReferences(entries: FlatParagraphEntry[]): {
     if (annexEntries.length > 0) {
       annexPositionCount += annexEntries.length;
       annexDefinitions.set(anchorId, new Set(annexEntries.map((annex) => annex.index)));
-      for (const annex of annexEntries) annexes.add(annex[1]);
+      for (const annex of annexEntries) annexes.add(annex.num);
     }
   }
 
@@ -1002,7 +1151,8 @@ function auditCrossReferences(entries: FlatParagraphEntry[]): {
     match: RegExpMatchArray,
     outcome: 'checked' | 'broken' | 'unchecked' | 'automatic',
     description?: string,
-    title?: string
+    title?: string,
+    kind: 'section' | 'annex' = 'section'
   ) {
     totalReferencesFound += 1;
     if (outcome === 'checked' || outcome === 'broken') checkedReferences += 1;
@@ -1011,13 +1161,23 @@ function auditCrossReferences(entries: FlatParagraphEntry[]): {
     if (!description) return;
 
     const offset = match.index ?? 0;
+    const ruleId: LegalAuditRuleId =
+      outcome === 'automatic'
+        ? 'xref_autonum'
+        : outcome === 'unchecked'
+          ? 'xref_unchecked'
+          : kind === 'annex'
+            ? 'xref_annex'
+            : 'xref_section';
     findings.push({
       id: `xref_${totalReferencesFound}`,
       category: 'cross_refs',
       severity: outcome === 'broken' ? 'error' : 'info',
+      ruleId,
       title: title ?? `${outcome === 'broken' ? 'Niezgodność numeracji' : 'Odesłanie niesprawdzone'}: ${match[0]}`,
       description,
       anchorId: entry.anchorId,
+      stableId: entry.stableId,
       locationLabel: entry.locationLabel,
       excerpt: entry.text.slice(Math.max(0, offset - 35), offset + match[0].length + 45).trim(),
       isAutoNumberedUnchecked: outcome === 'automatic' || undefined,
@@ -1069,13 +1229,13 @@ function auditCrossReferences(entries: FlatParagraphEntry[]): {
       if (annexDefinition?.has(match.index)) continue;
       const number = match[1];
       if (annexes.size === 0) {
-        record(entry, match, 'unchecked', 'Kod nie wykrył pozycji wykazu załączników, z którymi mógłby porównać odesłanie.');
+        record(entry, match, 'unchecked', 'Kod nie wykrył pozycji wykazu załączników, z którymi mógłby porównać odesłanie.', undefined, 'annex');
       } else if (annexes.has(number)) {
-        record(entry, match, 'checked');
+        record(entry, match, 'checked', undefined, undefined, 'annex');
       } else {
         const location = countForm(annexPositionCount, 'W wykrytej pozycji', 'W wykrytych pozycjach');
         const label = countForm(annexes.size, 'wykryty numer załącznika', 'wykryte numery załączników');
-        record(entry, match, 'broken', `${location} wykazu załączników nie znaleziono nr ${number} (${label}: ${[...annexes].join(', ')}).`, `Niezgodność z wykazem: Załącznik nr ${number}`);
+        record(entry, match, 'broken', `${location} wykazu załączników nie znaleziono nr ${number} (${label}: ${[...annexes].join(', ')}).`, `Niezgodność z wykazem: Załącznik nr ${number}`, 'annex');
       }
     }
   }
@@ -1094,7 +1254,18 @@ function auditCrossReferences(entries: FlatParagraphEntry[]): {
   };
 }
 
-function auditCitations(model: DocumentModel, entries: FlatParagraphEntry[]): LegalAuditFinding[] {
+function hasNegativeVerificationCheck(v: CitationVerification): boolean {
+  return Array.isArray(v.checks) && v.checks.some((c) => {
+    const status = c?.status;
+    return status === 'not_found' || status === 'mismatch' || status === 'repealed';
+  });
+}
+
+function auditCitations(
+  model: DocumentModel,
+  entries: FlatParagraphEntry[],
+  ownAuthors: ReadonlySet<string>,
+): LegalAuditFinding[] {
   const findings: LegalAuditFinding[] = [];
   let idx = 1;
   const seen = new Set<string>();
@@ -1123,17 +1294,35 @@ function auditCitations(model: DocumentModel, entries: FlatParagraphEntry[]): Le
         words: '',
       };
       const open = isVerificationOpen(verif);
+      const negative = hasNegativeVerificationCheck(verif);
+      const inOwnInsertion = isCitationInOwnRanges(entry.text, cite, entry.ownRanges);
+      const isPassiveBodyCitation = !inOwnInsertion && verif.checks.length === 0;
+
+      const severity: LegalAuditFinding['severity'] = negative
+        ? 'error'
+        : isPassiveBodyCitation
+          ? 'info'
+          : open
+            ? 'warning'
+            : 'info';
+      const needsVerification = negative || (!isPassiveBodyCitation && open);
+      const description = isPassiveBodyCitation
+        ? 'Cytowanie w tekście dokumentu · nie weryfikowano'
+        : formatVerificationDisplay(verif);
 
       findings.push({
         id: `cite_${idx++}`,
         category: 'citations',
-        severity: open ? 'warning' : 'info',
+        severity,
+        ruleId: 'citation',
         title: `Cytowanie prawne: ${cite}`,
-        description: formatVerificationDisplay(verif),
+        description,
         anchorId: entry.anchorId,
+        stableId: entry.stableId,
         locationLabel: entry.locationLabel,
         excerpt: entry.text.slice(0, 140),
-        needsVerification: open,
+        needsVerification,
+        citationOrigin: inOwnInsertion ? 'insertion' : 'body',
         verification: verif,
       });
     }
@@ -1157,6 +1346,10 @@ function auditCitations(model: DocumentModel, entries: FlatParagraphEntry[]): Le
       ...comment.replies.flatMap((r) => [r.body, ...(r.legalBasis ?? [])]),
     ].join(' ');
     const cites = detectLegalCitations(pool);
+    const isOwnComment =
+      isOwnAuthor(comment.author, ownAuthors) ||
+      comment.replies.some((r) => isOwnAuthor(r.author, ownAuthors));
+
     for (const cite of cites) {
       const key = `comment:${comment.id}:${citationLookupKey(cite)}`;
       if (seen.has(key)) continue;
@@ -1168,17 +1361,33 @@ function auditCitations(model: DocumentModel, entries: FlatParagraphEntry[]): Le
         words: '',
       };
       const open = isVerificationOpen(verif);
+      const negative = hasNegativeVerificationCheck(verif);
+      const isPassiveForeignComment = !isOwnComment && verif.checks.length === 0;
+
+      const severity: LegalAuditFinding['severity'] = negative
+        ? 'error'
+        : isPassiveForeignComment
+          ? 'info'
+          : open
+            ? 'warning'
+            : 'info';
+      const needsVerification = negative || (!isPassiveForeignComment && open);
+      const description = isPassiveForeignComment
+        ? 'Cytowanie w komentarzu drugiej strony · nie weryfikowano'
+        : formatVerificationDisplay(verif);
 
       findings.push({
         id: `cite_comm_${idx++}`,
         category: 'citations',
-        severity: open ? 'warning' : 'info',
+        severity,
+        ruleId: 'citation',
         title: `Cytowanie w komentarzu: ${cite}`,
-        description: formatVerificationDisplay(verif),
+        description,
         anchorId: comment.anchorId,
         locationLabel: `Komentarz (${comment.anchorId})`,
         excerpt: comment.body.slice(0, 140),
-        needsVerification: open,
+        needsVerification,
+        citationOrigin: 'comment',
         verification: verif,
       });
     }
@@ -1199,6 +1408,7 @@ const PLAIN_URL_RE =
   /\b(?:https?:\/\/[^\s<>„”"()[\]]+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/[^\s<>„”"()[\]]*)?)/gi;
 
 function maskUrls(text: string): string {
+  if (!text || (!text.includes('://') && !/www\./i.test(text))) return text;
   return text.replace(PLAIN_URL_RE, (m) => ' '.repeat(m.length));
 }
 
@@ -1247,53 +1457,69 @@ function auditPlaceholders(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
     };
 
     // 1. Empty / ellipsis / underscore square brackets: [], [ ], […], [...], [___]
-    for (const m of masked.matchAll(/\[(?:\s*|…|\.{2,}|_{2,})\]/g)) {
-      addHit(m.index!, m.index! + m[0].length, m[0]);
-    }
-
     // 2. Named square-bracket placeholders: [data], [imię i nazwisko], [kwota], [do uzupełnienia], etc.
-    for (const m of masked.matchAll(/\[([^\[\]\r\n]{1,60})\]/g)) {
-      const inner = m[1].trim();
-      if (!inner) continue;
-      if (/^(?:\^\d+|\d+|w:|przyp\.|tłum\.)/i.test(inner)) continue;
-      if (PLACEHOLDER_BRACKET_INNER_RE.test(inner)) {
+    if (masked.includes('[')) {
+      for (const m of masked.matchAll(/\[(?:\s*|…|\.{2,}|_{2,})\]/g)) {
         addHit(m.index!, m.index! + m[0].length, m[0]);
+      }
+      for (const m of masked.matchAll(/\[([^\[\]\r\n]{1,60})\]/g)) {
+        const inner = m[1].trim();
+        if (!inner) continue;
+        if (/^(?:\^\d+|\d+|w:|przyp\.|tłum\.)/i.test(inner)) continue;
+        if (PLACEHOLDER_BRACKET_INNER_RE.test(inner)) {
+          addHit(m.index!, m.index! + m[0].length, m[0]);
+        }
       }
     }
 
     // 3. Mustache / double-chevron placeholders: {{nazwa}}, <<data>>
-    for (const m of masked.matchAll(/\{\{[^}\r\n]{1,60}\}\}|<<[^>\r\n]{1,60}>>/g)) {
-      addHit(m.index!, m.index! + m[0].length, m[0]);
+    if (masked.includes('{{') || masked.includes('<<')) {
+      for (const m of masked.matchAll(/\{\{[^}\r\n]{1,60}\}\}|<<[^>\r\n]{1,60}>>/g)) {
+        addHit(m.index!, m.index! + m[0].length, m[0]);
+      }
     }
 
     // 4. Underscore blanks (___) and dotted fill-ins (…. / .... / ……)
-    for (const m of masked.matchAll(/_{3,}|\.{4,}|…\.+|\.+…|…{2,}/g)) {
-      addHit(m.index!, m.index! + m[0].length, m[0]);
+    if (masked.includes('___') || masked.includes('....') || masked.includes('…')) {
+      for (const m of masked.matchAll(/_{3,}|\.{4,}|…\.+|\.+…|…{2,}/g)) {
+        addHit(m.index!, m.index! + m[0].length, m[0]);
+      }
     }
 
     // 5. Date format placeholders: dd.mm.rrrr, rrrr-mm-dd
-    for (const m of masked.matchAll(/\b(?:dd[./-]mm[./-](?:rrrr|yyyy)|(?:rrrr|yyyy)-mm-dd)\b/gi)) {
-      addHit(m.index!, m.index! + m[0].length, m[0]);
+    if (/mm/i.test(masked)) {
+      for (const m of masked.matchAll(/\b(?:dd[./-]mm[./-](?:rrrr|yyyy)|(?:rrrr|yyyy)-mm-dd)\b/gi)) {
+        addHit(m.index!, m.index! + m[0].length, m[0]);
+      }
     }
 
     // 6. XX / XXX placeholders (guarding Roman numerals such as "XX wieku" or "Rozdział XX")
-    for (const m of masked.matchAll(/(?<![\p{L}\d])(?:X{2,}|x{3,})(?![\p{L}\d])/gu)) {
-      const token = m[0];
-      const start = m.index!;
-      const end = start + token.length;
-      if (token === 'XX' || token === 'XXX') {
-        const before = masked.slice(Math.max(0, start - 24), start);
-        const after = masked.slice(end, Math.min(masked.length, end + 24));
-        if (ROMAN_CONTEXT_BEFORE_RE.test(before) || ROMAN_CONTEXT_AFTER_RE.test(after)) {
-          continue;
+    if (masked.includes('XX') || masked.includes('xxx')) {
+      for (const m of masked.matchAll(/(?<![\p{L}\d])(?:X{2,}|x{3,})(?![\p{L}\d])/gu)) {
+        const token = m[0];
+        const start = m.index!;
+        const end = start + token.length;
+        if (token === 'XX' || token === 'XXX') {
+          const before = masked.slice(Math.max(0, start - 24), start);
+          const after = masked.slice(end, Math.min(masked.length, end + 24));
+          if (ROMAN_CONTEXT_BEFORE_RE.test(before) || ROMAN_CONTEXT_AFTER_RE.test(after)) {
+            continue;
+          }
         }
+        addHit(start, end, token);
       }
-      addHit(start, end, token);
     }
 
     // 7. Explicit uppercase template markers (case-sensitive to avoid prose like "do uzupełnienia braków")
-    for (const m of masked.matchAll(/\b(?:TODO|TBD|FIXME|DO\s+UZUPEŁNIENIA|DO\s+WPISANIA)\b/g)) {
-      addHit(m.index!, m.index! + m[0].length, m[0]);
+    if (
+      masked.includes('TODO') ||
+      masked.includes('TBD') ||
+      masked.includes('FIXME') ||
+      masked.includes('DO')
+    ) {
+      for (const m of masked.matchAll(/\b(?:TODO|TBD|FIXME|DO\s+UZUPEŁNIENIA|DO\s+WPISANIA)\b/g)) {
+        addHit(m.index!, m.index! + m[0].length, m[0]);
+      }
     }
 
     if (hits.length === 0) continue;
@@ -1383,8 +1609,6 @@ const PARTY_ROLES: PartyRoleDef[] = [
 ];
 
 const ODSTAPIENIE_RE = /\bodstąp(?:ieni[aeu]|ieniem|ieniach|ieniom|ień|ić|ił[ao]?|ią|i)\b/iu;
-const WYPOWIEDZENIE_RE =
-  /\bwypowied(?:zeni[aeu]|zeniem|zeniach|zeniom|zeń|zieć|ział[ao]?|zą)\b|\bwypowie\b|\bza\s+wypowiedzeniem\b/iu;
 const KARA_UMOWNA_RE = /\bkar(?:a|y|ę|ą|ze|om|ami|ach)?\s+umown\p{L}*\b/iu;
 const ODSZKODOWANIE_RE = /\bodszkodowan(?:ie|ia|iu|iem|iami|iom|iach|ń)\b/iu;
 const SUPPLEMENTARY_DAMAGES_RE =
@@ -1412,7 +1636,9 @@ function auditConfusablePairs(entries: FlatParagraphEntry[]): LegalAuditFinding[
   ];
 
   for (const entry of entries) {
+    if (!/[„"«]/.test(entry.text)) continue;
     for (const rx of roleDefPatterns) {
+      rx.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = rx.exec(entry.text)) !== null) {
         const role = matchPartyRole(m[1]);
@@ -1550,7 +1776,10 @@ function auditConfusablePairs(entries: FlatParagraphEntry[]): LegalAuditFinding[
   const selfDirectedRe =
     /\b(Zamawiając|Wykonawc|Zleceniodawc|Zleceniobiorc|Wynajmując|Najemc)\p{L}*\b[^.?!;]{0,40}\b(?:zapłaci|wypłaci|przekaże|wyda|dostarczy|zwróci)\b[^.?!;]{0,20}\b\1\p{L}*\b/iu;
 
+  const ANY_PARTY_ROLE_RE = /\b(?:Zamawiając|Wykonawc|Zleceniodawc|Zleceniobiorc|Wynajmując|Najemc)/iu;
+
   for (const entry of entries) {
+    if (!ANY_PARTY_ROLE_RE.test(entry.text)) continue;
     const sentences = entry.text.split(/(?<=[.?!;])\s+/);
     let offset = 0;
     for (const sentence of sentences) {
@@ -1592,63 +1821,41 @@ function auditConfusablePairs(entries: FlatParagraphEntry[]): LegalAuditFinding[
     }
   }
 
-  // 2. Confusable pair: odstąpienie / wypowiedzenie
-  let firstOdst: { entry: FlatParagraphEntry; match: RegExpExecArray } | undefined;
-  let firstWypow: { entry: FlatParagraphEntry; match: RegExpExecArray } | undefined;
-  let flaggedOdstWypowSamePara = false;
+  // 2. Confusable pair: odstąpienie combined with notice period in the same sentence (real ex tunc vs ex nunc contradiction).
+  // Deliberately avoids flagging whole contracts or sentences that merely enumerate "odstąpienie lub wypowiedzenie".
+  const NOTICE_PERIOD_RE = /\b(?:okres(?:em|u|ie|y)?\s+wypowiedzenia|za\s+(?:\d+[-\s]?(?:dniowym|tygodniowym|miesięcznym)\s+)?wypowiedzeniem|z\s+zachowaniem\s+[^.?!;]{0,30}\bwypowiedzenia)\b/iu;
 
   for (const entry of entries) {
-    const mOdst = ODSTAPIENIE_RE.exec(entry.text);
-    const mWypow = WYPOWIEDZENIE_RE.exec(entry.text);
-    if (mOdst && !firstOdst) firstOdst = { entry, match: mOdst };
-    if (mWypow && !firstWypow) firstWypow = { entry, match: mWypow };
-
-    if (mOdst && mWypow) {
-      flaggedOdstWypowSamePara = true;
-      const hasNoticePeriod = /\bokres(?:em|u|ie|y)?\s+wypowiedzenia\b/iu.test(entry.text);
-      findings.push({
-        id: `presend_pair_${idx++}`,
-        category: 'pre_send',
-        severity: 'warning',
-        ruleId: 'confusable_pair',
-        title: 'Do sprawdzenia: „odstąpienie” i „wypowiedzenie” w tym samym akapicie',
-        description: hasNoticePeriod
-          ? 'W akapicie połączono odstąpienie od umowy z okresem wypowiedzenia. Odstąpienie działa co do zasady ze skutkiem wstecznym (ex tunc) i nie ma okresu wypowiedzenia — zweryfikuj właściwy tryb zakończenia umowy.'
-          : 'W jednym akapicie użyto jednocześnie pojęć „odstąpienie” (skutek ex tunc) i „wypowiedzenie” (skutek ex nunc). Sprawdź, czy oba tryby zostały użyte świadomie.',
-        why: 'Odstąpienie od umowy i jej wypowiedzenie wywołują odmienne skutki prawne i podatkowe (zwrot świadczeń vs zakończenie na przyszłość).',
-        anchorId: entry.anchorId,
-        locationLabel: entry.locationLabel,
-        excerpt: makeExcerpt(entry.text, Math.min(mOdst.index, mWypow.index), Math.max(mOdst[0].length, mWypow[0].length)),
-      });
+    if (!ODSTAPIENIE_RE.test(entry.text)) continue;
+    const sentences = entry.text.split(/(?<=[.?!;])\s+/);
+    let offset = 0;
+    for (const sentence of sentences) {
+      const mOdst = ODSTAPIENIE_RE.exec(sentence);
+      const mNotice = NOTICE_PERIOD_RE.exec(sentence);
+      if (mOdst && mNotice) {
+        findings.push({
+          id: `presend_pair_${idx++}`,
+          category: 'pre_send',
+          severity: 'warning',
+          ruleId: 'confusable_pair',
+          title: 'Do sprawdzenia: „odstąpienie” połączone z okresem wypowiedzenia',
+          description:
+            'W jednym zdaniu połączono odstąpienie od umowy z okresem wypowiedzenia. Odstąpienie działa co do zasady ze skutkiem wstecznym (ex tunc) i nie ma okresu wypowiedzenia — zweryfikuj właściwy tryb zakończenia umowy.',
+          why: 'Odstąpienie od umowy i jej wypowiedzenie wywołują odmienne skutki prawne i podatkowe (zwrot świadczeń vs zakończenie na przyszłość).',
+          anchorId: entry.anchorId,
+          stableId: entry.stableId,
+          locationLabel: entry.locationLabel,
+          excerpt: makeExcerpt(entry.text, offset + Math.min(mOdst.index, mNotice.index), Math.max(mOdst[0].length, mNotice[0].length)),
+        });
+        break;
+      }
+      offset += sentence.length + 1;
     }
-  }
-
-  if (!flaggedOdstWypowSamePara && firstOdst && firstWypow) {
-    const first =
-      entries.indexOf(firstOdst.entry) <= entries.indexOf(firstWypow.entry)
-        ? { label: 'odstąpienie', loc: firstOdst.entry.locationLabel }
-        : { label: 'wypowiedzenie', loc: firstWypow.entry.locationLabel };
-    const second =
-      entries.indexOf(firstOdst.entry) <= entries.indexOf(firstWypow.entry)
-        ? { label: 'wypowiedzenie', item: firstWypow }
-        : { label: 'odstąpienie', item: firstOdst };
-
-    findings.push({
-      id: `presend_pair_${idx++}`,
-      category: 'pre_send',
-      severity: 'warning',
-      ruleId: 'confusable_pair',
-      title: 'Do sprawdzenia: w dokumencie występują oba pojęcia „odstąpienie” i „wypowiedzenie”',
-      description: `Wcześniej (${first.loc}) użyto pojęcia „${first.label}”, a w tym miejscu „${second.label}”. Sprawdź, czy zróżnicowanie trybów zakończenia umowy jest zamierzone.`,
-      why: 'Niespójne stosowanie odstąpienia (ex tunc) i wypowiedzenia (ex nunc) w jednej umowie rodzi ryzyko sporu o ważność rozwiązania umowy.',
-      anchorId: second.item.entry.anchorId,
-      locationLabel: second.item.entry.locationLabel,
-      excerpt: makeExcerpt(second.item.entry.text, second.item.match.index, second.item.match[0].length),
-    });
   }
 
   // 3. Confusable pair: kara umowna / odszkodowanie
   for (const entry of entries) {
+    if (!/kar/i.test(entry.text)) continue;
     const monetaryMatch = MONETARY_PENALTY_RE.exec(entry.text);
     if (monetaryMatch) {
       findings.push({
@@ -1688,10 +1895,13 @@ function auditConfusablePairs(entries: FlatParagraphEntry[]): LegalAuditFinding[
 
 function auditPolishTypography(
   entries: FlatParagraphEntry[],
+  mode: WorkMode,
   options?: LegalAuditOptions
-): LegalAuditFinding[] {
+): { findings: LegalAuditFinding[]; reviewSuppressed: number } {
   const findings: LegalAuditFinding[] = [];
   let idx = 1;
+  let reviewSuppressed = 0;
+  const ownOnly = mode === 'review';
 
   for (const entry of entries) {
     const text = entry.text;
@@ -1699,7 +1909,13 @@ function auditPolishTypography(
     const masked = maskUrls(text);
 
     // 1. Straight double quotes "..." instead of „...”
-    const quoteMatches = [...masked.matchAll(/"[^"\r\n]*\p{L}[^"\r\n]*"/gu)];
+    const rawQuoteMatches = masked.includes('"') ? [...masked.matchAll(/"[^"\r\n]*\p{L}[^"\r\n]*"/gu)] : [];
+    const quoteMatches = ownOnly
+      ? rawQuoteMatches.filter((m) => isOffsetInOwnRanges(m.index!, m[0].length, entry.ownRanges))
+      : rawQuoteMatches;
+    if (ownOnly && rawQuoteMatches.length > 0 && quoteMatches.length === 0) {
+      reviewSuppressed += 1;
+    }
     if (quoteMatches.length > 0) {
       const sample = quoteMatches
         .slice(0, 3)
@@ -1717,37 +1933,47 @@ function auditPolishTypography(
         description: `Wykryto cudzysłowy proste ("…") zamiast polskich cudzysłowów drukarskich („…”): ${sample}.`,
         why: 'W polskiej typografii prawnej stosuje się cudzysłowy dolny i górny („…”), a nie znaki maszynowe ("…").',
         anchorId: entry.anchorId,
+        stableId: entry.stableId,
         locationLabel: entry.locationLabel,
         excerpt: makeExcerpt(text, quoteMatches[0].index!, quoteMatches[0][0].length),
       });
     }
 
     // 2. Hyphen instead of en-dash between spaces or in ranges (excluding postal codes, NIP, ISO dates, hyphenated words)
-    const dashHits: Array<{ start: number; token: string }> = [];
+    const rawDashHits: Array<{ start: number; token: string }> = [];
     const dashStarts = new Set<number>();
     const addDashHit = (start: number, token: string) => {
       for (let d = -2; d <= 2; d += 1) if (dashStarts.has(start + d)) return;
       dashStarts.add(start);
-      dashHits.push({ start, token });
+      rawDashHits.push({ start, token });
     };
 
-    for (const m of masked.matchAll(/(?<=\S)[ \u00A0]-[ \u00A0](?=\S)/g)) {
-      addDashHit(m.index!, ' - ');
+    if (masked.includes('-')) {
+      for (const m of masked.matchAll(/(?<=\S)[ \u00A0]-[ \u00A0](?=\S)/g)) {
+        addDashHit(m.index!, ' - ');
+      }
+      for (const m of masked.matchAll(/(?<![\d:-])\d{1,2}:\d{2}-\d{1,2}:\d{2}(?![\d:-])/g)) {
+        addDashHit(m.index!, m[0]);
+      }
+      for (const m of masked.matchAll(/(?<![\p{L}\d/-])(\d{1,4})-(\d{1,4})(?![\p{L}\d/-])/gu)) {
+        const a = m[1];
+        const b = m[2];
+        // Exclude Polish postal codes (00-001) and zero-padded codes (01-05)
+        if (a.length === 2 && b.length === 3) continue;
+        if (a.length >= 2 && a.startsWith('0')) continue;
+        if (Number(a) >= Number(b)) continue;
+        addDashHit(m.index!, m[0]);
+      }
+      for (const m of masked.matchAll(/(?:§|art\.|ust\.|pkt)\s*(\d+[a-z]?-\d+[a-z]?)\b/gi)) {
+        addDashHit(m.index!, m[0]);
+      }
     }
-    for (const m of masked.matchAll(/(?<![\d:-])\d{1,2}:\d{2}-\d{1,2}:\d{2}(?![\d:-])/g)) {
-      addDashHit(m.index!, m[0]);
-    }
-    for (const m of masked.matchAll(/(?<![\p{L}\d/-])(\d{1,4})-(\d{1,4})(?![\p{L}\d/-])/gu)) {
-      const a = m[1];
-      const b = m[2];
-      // Exclude Polish postal codes (00-001) and zero-padded codes (01-05)
-      if (a.length === 2 && b.length === 3) continue;
-      if (a.length >= 2 && a.startsWith('0')) continue;
-      if (Number(a) >= Number(b)) continue;
-      addDashHit(m.index!, m[0]);
-    }
-    for (const m of masked.matchAll(/(?:§|art\.|ust\.|pkt)\s*(\d+[a-z]?-\d+[a-z]?)\b/gi)) {
-      addDashHit(m.index!, m[0]);
+
+    const dashHits = ownOnly
+      ? rawDashHits.filter((h) => isOffsetInOwnRanges(h.start, h.token.length, entry.ownRanges))
+      : rawDashHits;
+    if (ownOnly && rawDashHits.length > 0 && dashHits.length === 0) {
+      reviewSuppressed += 1;
     }
 
     if (dashHits.length > 0) {
@@ -1768,13 +1994,20 @@ function auditPolishTypography(
         description: `Wykryto łącznik (-) między spacjami lub w zakresie liczbowym/czasowym (${sample}). W języku polskim w tych miejscach stosuje się półpauzę (–).`,
         why: 'Półpauza (–) odróżnia wtrącenia i zakresy (np. 7–14 dni, 8:00–16:00) od łącznika w wyrazach złożonych.',
         anchorId: entry.anchorId,
+        stableId: entry.stableId,
         locationLabel: entry.locationLabel,
         excerpt: makeExcerpt(text, dashHits[0].start, dashHits[0].token.length),
       });
     }
 
     // 3. Double spaces between words
-    const doubleSpaces = [...masked.matchAll(/(?<=\S) {2,}(?=\S)/g)];
+    const rawDoubleSpaces = masked.includes('  ') ? [...masked.matchAll(/(?<=\S) {2,}(?=\S)/g)] : [];
+    const doubleSpaces = ownOnly
+      ? rawDoubleSpaces.filter((m) => isOffsetInOwnRanges(m.index!, m[0].length, entry.ownRanges))
+      : rawDoubleSpaces;
+    if (ownOnly && rawDoubleSpaces.length > 0 && doubleSpaces.length === 0) {
+      reviewSuppressed += 1;
+    }
     if (doubleSpaces.length > 0) {
       findings.push({
         id: `presend_typo_space_${idx++}`,
@@ -1788,6 +2021,7 @@ function auditPolishTypography(
         description: `W akapicie wykryto wielokrotne spacje między wyrazami (${doubleSpaces.length}). Usuń nadmiarowe odstępy przed wysłaniem lub eksportem do PDF.`,
         why: 'Podwójne spacje tworzą widoczne luki w wyjustowanym tekście umowy lub pisma procesowego.',
         anchorId: entry.anchorId,
+        stableId: entry.stableId,
         locationLabel: entry.locationLabel,
         excerpt: makeExcerpt(text, doubleSpaces[0].index!, doubleSpaces[0][0].length),
       });
@@ -1795,12 +2029,18 @@ function auditPolishTypography(
 
     // 4. Opt-in grouped check: missing NBSP after single-letter conjunctions/prepositions (a, i, o, u, w, z)
     if (options?.includeOrphanSpaces) {
-      const orphanHits: Array<{ start: number; letter: string }> = [];
+      const rawOrphanHits: Array<{ start: number; letter: string }> = [];
       for (const m of masked.matchAll(/(?<=^|[\s(„«])([aiouwzAIOUWZ]) (?=\S)/gu)) {
         const start = m.index!;
         const before = masked.slice(Math.max(0, start - 8), start);
         if (/(?:lit\.|pkt)\s+$/i.test(before)) continue;
-        orphanHits.push({ start, letter: m[1] });
+        rawOrphanHits.push({ start, letter: m[1] });
+      }
+      const orphanHits = ownOnly
+        ? rawOrphanHits.filter((h) => isOffsetInOwnRanges(h.start, 2, entry.ownRanges))
+        : rawOrphanHits;
+      if (ownOnly && rawOrphanHits.length > 0 && orphanHits.length === 0) {
+        reviewSuppressed += 1;
       }
       if (orphanHits.length > 0) {
         const sample = orphanHits
@@ -1816,6 +2056,7 @@ function auditPolishTypography(
           description: `W akapicie po jednoliterowych spójnikach lub przyimkach (a, i, o, u, w, z) użyto zwykłej spacji zamiast twardej spacji: ${sample}${orphanHits.length > 4 ? '…' : ''}.`,
           why: 'Zwykła spacja po jednoliterowym spójniku lub przyimku może zostawić samotną literę na końcu wiersza na wydruku lub w PDF.',
           anchorId: entry.anchorId,
+          stableId: entry.stableId,
           locationLabel: entry.locationLabel,
           excerpt: makeExcerpt(text, orphanHits[0].start, 2),
         });
@@ -1823,7 +2064,7 @@ function auditPolishTypography(
     }
   }
 
-  return findings;
+  return { findings, reviewSuppressed };
 }
 
 function auditHyperlinksAndUrls(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
@@ -1836,6 +2077,7 @@ function auditHyperlinksAndUrls(entries: FlatParagraphEntry[]): LegalAuditFindin
       if (plainChunks.length === 0) return;
       const chunkText = plainChunks.join('');
       plainChunks.length = 0;
+      if (!chunkText.includes('://') && !/www\./i.test(chunkText)) return;
 
       const urls: Array<{ url: string; index: number }> = [];
       for (const m of chunkText.matchAll(PLAIN_URL_RE)) {
@@ -1921,12 +2163,13 @@ function auditHyperlinksAndUrls(entries: FlatParagraphEntry[]): LegalAuditFindin
         findings.push({
           id: `presend_link_${idx++}`,
           category: 'pre_send',
-          severity: 'info',
+          severity: 'warning',
           ruleId: 'hyperlink_broken',
           title: `Hiperłącze do pliku lokalnego: „${label}”`,
           description: `Hiperłącze „${label}” wskazuje lokalną ścieżkę na dysku (${detail ?? seg.hyperlinkTarget ?? ''}), która nie będzie działać poza komputerem autora.`,
           why: 'Link do pliku lokalnego jest nieczynny dla klienta i sądu, a dodatkowo może ujawnić wewnętrzne nazwy katalogów kancelarii.',
           anchorId: entry.anchorId,
+          stableId: entry.stableId,
           locationLabel: entry.locationLabel,
           excerpt: entry.text.slice(0, 140),
         });
@@ -2058,6 +2301,8 @@ function auditZeroWidthCharacters(entries: FlatParagraphEntry[]): LegalAuditFind
   for (const entry of entries) {
     const text = entry.text;
     if (!text) continue;
+    ZERO_WIDTH_RE.lastIndex = 0;
+    if (!ZERO_WIDTH_RE.test(text)) continue;
     const withoutEmoji = text.replace(EMOJI_RE, (token) => ' '.repeat(token.length));
     const hits: Array<{ start: number; code: string }> = [];
     for (const m of withoutEmoji.matchAll(ZERO_WIDTH_RE)) {
@@ -2088,16 +2333,24 @@ function auditZeroWidthCharacters(entries: FlatParagraphEntry[]): LegalAuditFind
   return findings;
 }
 
-function auditPreSend(entries: FlatParagraphEntry[], options?: LegalAuditOptions): LegalAuditFinding[] {
-  return [
-    ...auditPlaceholders(entries),
-    ...auditEmojis(entries),
-    ...auditBidiControls(entries),
-    ...auditZeroWidthCharacters(entries),
-    ...auditConfusablePairs(entries),
-    ...auditPolishTypography(entries, options),
-    ...auditHyperlinksAndUrls(entries),
-  ];
+function auditPreSend(
+  entries: FlatParagraphEntry[],
+  mode: WorkMode,
+  options?: LegalAuditOptions
+): { findings: LegalAuditFinding[]; reviewSuppressed: number } {
+  const typography = auditPolishTypography(entries, mode, options);
+  return {
+    findings: [
+      ...auditPlaceholders(entries),
+      ...auditEmojis(entries),
+      ...auditBidiControls(entries),
+      ...auditZeroWidthCharacters(entries),
+      ...auditConfusablePairs(entries),
+      ...typography.findings,
+      ...auditHyperlinksAndUrls(entries),
+    ],
+    reviewSuppressed: typography.reviewSuppressed,
+  };
 }
 
 export const DEFAULT_AUDIT_CHECKS: AuditCheckType[] = ['definitions', 'cross_refs', 'citations', 'pre_send'];
@@ -2107,8 +2360,16 @@ export function runLegalAudit(
   checks: AuditCheckType[] = DEFAULT_AUDIT_CHECKS,
   options?: LegalAuditOptions
 ): LegalAuditReport {
-  const entries = flattenParagraphs(model.blocks);
+  const ownAuthors = new Set<string>(
+    options?.ownAuthors && options.ownAuthors.length > 0 ? options.ownAuthors : ['Asystent'],
+  );
+  const entries = flattenParagraphs(model.blocks, ownAuthors);
+  const stableIdByAnchor = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.stableId) stableIdByAnchor.set(entry.anchorId, entry.stableId);
+  }
   const findings: LegalAuditFinding[] = [];
+  let reviewSuppressed = 0;
   let crossRefSummary: CrossRefAuditSummary = {
     totalReferencesFound: 0,
     checkedReferences: 0,
@@ -2127,22 +2388,40 @@ export function runLegalAudit(
     crossRefSummary = xref.summary;
   }
   if (checks.includes('citations')) {
-    findings.push(...auditCitations(model, entries));
+    findings.push(...auditCitations(model, entries, ownAuthors));
   }
   if (checks.includes('pre_send')) {
-    findings.push(...auditPreSend(entries, options));
+    const pre = auditPreSend(entries, model.mode, options);
+    findings.push(...pre.findings);
+    reviewSuppressed = pre.reviewSuppressed;
+  }
+
+  // Attach stableId + deterministic content fingerprint (preserving document order).
+  for (const finding of findings) {
+    if (!finding.stableId) {
+      const sid = stableIdByAnchor.get(finding.anchorId);
+      if (sid) finding.stableId = sid;
+    }
+    if (!finding.fingerprint) {
+      finding.fingerprint = computeAuditFindingFingerprint(finding);
+    }
   }
 
   const definitions = findings.filter((f) => f.category === 'definitions').length;
   const crossRefs = findings.filter((f) => f.category === 'cross_refs').length;
   const citations = findings.filter((f) => f.category === 'citations').length;
   const preSend = findings.filter((f) => f.category === 'pre_send').length;
+  const errors = findings.filter((f) => f.severity === 'error').length;
+  const warnings = findings.filter((f) => f.severity === 'warning').length;
+  const info = findings.filter((f) => f.severity === 'info').length;
+  const actionable = errors + warnings;
 
   return {
     docId: model.docId,
     docRevision: model.docRevision,
     generatedAt: new Date().toISOString(),
     checksRun: checks,
+    mode: model.mode,
     ...(options?.includeOrphanSpaces === true ? { includeOrphanSpaces: true } : {}),
     crossRefSummary,
     summary: {
@@ -2152,6 +2431,11 @@ export function runLegalAudit(
       citations,
       preSend,
       openVerificationFlags: countOpenVerificationFlags(model),
+      errors,
+      warnings,
+      info,
+      actionable,
+      ...(reviewSuppressed > 0 ? { reviewSuppressed } : {}),
     },
     findings,
   };

@@ -112,9 +112,23 @@ test('P1-6c: RODO and NSA/WSA signatures are detected and flagged "do sprawdzeni
   assert.equal(classifyCitationKind('art. 6 ust. 1 lit. b RODO'), 'eu');
   assert.equal(classifyCitationKind('uchwała NSA z 3 lutego 2021 r., I FPS 1/20'), 'ruling');
 
-  const report = runLegalAudit(modelFromTexts(['§ 1. Test', text]), ['citations']);
-  const flagged = report.findings.filter((f) => f.category === 'citations' && f.needsVerification);
-  assert.ok(flagged.length >= 4, `expected >= 4 open flags, got ${flagged.length}`);
+  // Pre-existing body citations are detected with empty checks (info, "nie weryfikowano");
+  // citations introduced in own/Assistant insertions carry open warning + needsVerification flags.
+  const bodyReport = runLegalAudit(modelFromTexts(['§ 1. Test', text]), ['citations']);
+  const bodyCites = bodyReport.findings.filter((f) => f.category === 'citations');
+  assert.ok(bodyCites.length >= 4, `expected >= 4 detected citations, got ${bodyCites.length}`);
+  assert.ok(bodyCites.every((f) => f.severity === 'info' && f.needsVerification === false && f.verification?.checks.length === 0));
+
+  const insModel = modelFromTexts(['§ 1. Test']);
+  insModel.blocks.push({
+    kind: 'paragraph',
+    anchorId: 'p_002',
+    style: 'Normal',
+    segments: [{ id: 's_ins', type: 'ins', author: 'Asystent', text }],
+  });
+  const insReport = runLegalAudit(insModel, ['citations']);
+  const flagged = insReport.findings.filter((f) => f.category === 'citations' && f.needsVerification && f.severity === 'warning');
+  assert.ok(flagged.length >= 4, `expected >= 4 open flags on Assistant insertion, got ${flagged.length}`);
 });
 
 test('P1-6d: tab and footnote marks between words do not glue them together in audit text', async () => {

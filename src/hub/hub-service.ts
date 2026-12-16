@@ -928,7 +928,8 @@ export class LexDocxHubService {
 
   private auditFor(docId: string, model: DocumentModel, checks?: AuditCheckType[], options?: { includeOrphanSpaces?: boolean }): LegalAuditReport {
     const resolvedChecks = checks && checks.length > 0 ? checks : DEFAULT_AUDIT_CHECKS;
-    const key = `${resolvedChecks.join(',')}|${options?.includeOrphanSpaces === true ? 'orphans' : ''}`;
+    const ownAuthors = [...this.ownAuthors(docId)].sort();
+    const key = `${model.mode}|${ownAuthors.join('\0')}|${resolvedChecks.join(',')}|${options?.includeOrphanSpaces === true ? 'orphans' : ''}`;
     const flags = countOpenVerificationFlags(model);
     const memo = this.auditMemo.get(docId);
     if (
@@ -943,7 +944,10 @@ export class LexDocxHubService {
     ) {
       return memo.report;
     }
-    const report = runLegalAudit(model, resolvedChecks, options);
+    const report = runLegalAudit(model, resolvedChecks, {
+      ...options,
+      ownAuthors,
+    });
     this.auditMemo.set(docId, {
       model,
       blocks: model.blocks,

@@ -19,7 +19,7 @@ test('R-AUD-PL: Audyt prawniczy shows Przed wysłaniem filter, Polish why, click
 
   const hub = await startHub([], { workspace });
   try {
-    await api(hub, 'POST', '/api/documents/open', { filePath: 'presend-e2e.docx' });
+    const opened = await api<{ docId: string }>(hub, 'POST', '/api/documents/open', { filePath: 'presend-e2e.docx' });
     await page.goto(hub.launchUrl);
     await expect(page.getByTestId('folio-view')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText('UMOWA SYNTETYCZNA PRZED WYSŁANIEM').first()).toBeVisible({ timeout: 30_000 });
@@ -35,10 +35,11 @@ test('R-AUD-PL: Audyt prawniczy shows Przed wysłaniem filter, Polish why, click
     // Click "Przed wysłaniem" filter
     await preSendChip.click();
 
-    // All displayed findings belong to pre_send and include Polish "Dlaczego:" explanation
+    // In review mode, counterparty typography is suppressed (calm note shown), while actionable pre_send warnings appear on top with Polish "Dlaczego:" explanation
+    await expect(page.getByTestId('audit-review-suppressed-note')).toBeVisible();
     const cards = page.locator('[data-audit-finding-id]');
     const initialCount = await cards.count();
-    expect(initialCount).toBeGreaterThanOrEqual(10);
+    expect(initialCount).toBeGreaterThanOrEqual(5);
     await expect(cards.first()).toContainText('Dlaczego:');
 
     // Orphan spaces toggle is OFF by default and no orphan findings are shown
@@ -52,12 +53,15 @@ test('R-AUD-PL: Audyt prawniczy shows Przed wysłaniem filter, Polish why, click
     // The jump highlights the target paragraph on the page for ~2 s (class on layout DOM only).
     await expect(page.locator('.layout-page .tw-para-jump').first()).toBeVisible({ timeout: 5_000 });
 
-    // Opt in to orphan NBSP check -> re-runs audit and surfaces grouped orphan-space findings
+    // Switch to draft mode so full-document typography & opt-in orphan spaces are evaluated
+    await api(hub, 'POST', `/api/documents/${opened.docId}/mode`, { mode: 'draft' });
+    await expect(page.getByTestId('audit-review-suppressed-note')).toHaveCount(0, { timeout: 10_000 });
+
+    // Opt in to orphan NBSP check -> re-runs audit and surfaces grouped orphan-space findings inside the info/typography accordion
     await orphanToggle.check();
     await expect(orphanToggle).toBeChecked();
-    await expect(page.getByText(/Brak twardych spacji po jednoliterowych wyrazach/).first()).toBeVisible({ timeout: 15_000 });
-    const countWithOrphans = await cards.count();
-    expect(countWithOrphans).toBeGreaterThan(initialCount);
+    await page.getByTestId('audit-info-accordion-toggle').click();
+    await expect(page.getByTestId('audit-typo-group-typography_orphans')).toBeVisible({ timeout: 15_000 });
   } finally {
     await hub.stop();
     fs.rmSync(workspace, { recursive: true, force: true });

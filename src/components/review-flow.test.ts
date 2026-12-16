@@ -6,12 +6,16 @@ import type { CommentThread, LegalAuditFinding, TrackedChangeSummary } from '../
 import { InspectorPanel } from './InspectorPanel';
 import {
   AUTO_ADVANCE_STORAGE_KEY,
+  classifyChangeSignal,
   collectReviewAuthors,
   filterAuditFindings,
   filterCommentThreads,
   filterTrackedChanges,
+  FOREIGN_AUTHOR_FILTER,
+  groupChangesByParagraph,
   isAuditFindingNeedsAttention,
   isEditableTarget,
+  pickDefaultReviewScope,
   pickNextChangeAfterDecision,
   readAutoAdvancePref,
   resolveReviewShortcut,
@@ -266,27 +270,77 @@ test('search, author filter, and Do sprawdzenia filter work across changes, comm
   const commentsByJan = filterCommentThreads(comments, { scope: 'all', author: 'Jan Kowalski', query: '' });
   assert.deepEqual(commentsByJan.map((c) => c.id), ['cm4']);
 
-  // "Do sprawdzenia" filter: open Assistant proposals + flagged changes, unresolved Assistant/flagged comments, unhandled audit findings
+  // "Asystent" scope filters comments too (no counterparty comments leaking under Asystent)
+  const assistantComments = filterCommentThreads(comments, { scope: 'assistant', author: '', query: '' });
+  assert.deepEqual(assistantComments.map((c) => c.id), ['cm2', 'cm3']);
+
+  // Foreign author filter isolates counterparty changes & comments
+  const foreignChanges = filterTrackedChanges(changes, {
+    scope: 'all',
+    author: FOREIGN_AUTHOR_FILTER,
+    query: '',
+    ownAuthors: new Set(['Asystent']),
+  });
+  assert.deepEqual(foreignChanges.map((c) => c.changeId), ['2', '3']);
+
+  // "Do sprawdzenia" (Uwaga) filter: strictly flagged/blocked changes and flagged unresolved comments (no unflagged Asystent or audit leaks)
   const attentionChanges = filterTrackedChanges(changes, { scope: 'needs_attention', author: '', query: '' });
-  assert.deepEqual(attentionChanges.map((c) => c.changeId), ['1', '3']);
+  assert.deepEqual(attentionChanges.map((c) => c.changeId), ['3']);
 
-  const attentionComments = filterCommentThreads(comments, { scope: 'needs_attention', author: '', query: '' });
-  assert.deepEqual(attentionComments.map((c) => c.id), ['cm2']);
+  const flaggedComments = [
+    ...comments,
+    makeComment('cm5', { author: 'Asystent', body: 'Zob. art. 471 k.c.', resolved: false, needsVerification: true }),
+  ];
+  const attentionComments = filterCommentThreads(flaggedComments, { scope: 'needs_attention', author: '', query: '' });
+  assert.deepEqual(attentionComments.map((c) => c.id), ['cm5']);
 
+  // Actionable audit findings: errors and warnings only (excludes auto-numbered info and verified info)
   assert.equal(isAuditFindingNeedsAttention(findings[0]), true);
   assert.equal(isAuditFindingNeedsAttention(findings[1]), true);
-  assert.equal(isAuditFindingNeedsAttention(findings[2]), true);
+  assert.equal(isAuditFindingNeedsAttention(findings[2]), false);
   assert.equal(isAuditFindingNeedsAttention(findings[3]), false);
 
   const attentionAudit = filterAuditFindings(findings, { onlyNeedsAttention: true, query: '' });
-  assert.deepEqual(attentionAudit.map((f) => f.id), ['f1', 'f2', 'f3']);
+  assert.deepEqual(attentionAudit.map((f) => f.id), ['f1', 'f2']);
+
+  // Deterministic per-change classifier: empty marks & whitespace are technical; punctuation stays substantive
+  assert.deepEqual(
+    classifyChangeSignal(makeChange('t1', { author: 'Jan', oldText: '', newText: '', reason: '' })),
+    { visualKind: 'technical', signalKind: 'empty_mark' },
+  );
+  assert.deepEqual(
+    classifyChangeSignal(makeChange('t2', { author: 'Jan', oldText: 'a  b', newText: 'a b', reason: '' })),
+    { visualKind: 'technical', signalKind: 'whitespace' },
+  );
+  assert.deepEqual(
+    classifyChangeSignal(makeChange('t3', { author: 'Jan', oldText: ',', newText: ';', reason: '' })),
+    { visualKind: 'substantive', signalKind: 'text' },
+  );
+  assert.deepEqual(
+    classifyChangeSignal(makeChange('t4', { author: 'Jan', oldText: '14 dni', newText: '7 dni', reason: '' })),
+    { visualKind: 'substantive', signalKind: 'numeric' },
+  );
+  assert.deepEqual(
+    classifyChangeSignal(makeChange('t5', { author: 'Jan', oldText: 'może', newText: 'musi', reason: '' })),
+    { visualKind: 'substantive', signalKind: 'negation_modality' },
+  );
+
+  // Paragraph grouping & smart default scope
+  const grouped = groupChangesByParagraph([
+    makeChange('g1', { anchorId: 'p_001' }),
+    makeChange('g2', { anchorId: 'p_001' }),
+    makeChange('g3', { anchorId: 'p_002' }),
+  ]);
+  assert.deepEqual(grouped.map((g) => g.changes.map((c) => c.changeId)), [['g1', 'g2'], ['g3']]);
+  assert.equal(pickDefaultReviewScope([makeChange('c1', { author: 'Kontrahent' })], []), 'all');
+  assert.equal(pickDefaultReviewScope([makeChange('c2', { author: 'Asystent' })], []), 'assistant');
 });
 
-test('InspectorPanel renders compact 2-row header, filter drawer when active, and Do sprawdzenia audit summary', () => {
+test('InspectorPanel keeps Uwaga strictly free of Audyt leakage and shows actionable Audyt badge', () => {
   const noop = () => undefined;
   const baseProps = {
-    trackedChanges: [makeChange('1')],
-    comments: [makeComment('cm1', { author: 'Asystent', body: 'Sprawdź klauzulę poufności.' })],
+    trackedChanges: [makeChange('1', { needsVerification: true }), makeChange('2', { needsVerification: false })],
+    comments: [makeComment('cm1', { author: 'Asystent', body: 'Sprawdź klauzulę poufności.', needsVerification: true })],
     audit: {
       docId: 'doc_1',
       docRevision: 1,
@@ -300,8 +354,11 @@ test('InspectorPanel renders compact 2-row header, filter drawer when active, an
         uncheckedAutoNumberedCount: 0,
         summarySentence: 'Nie znaleziono odesłań.',
       },
-      summary: { total: 1, definitions: 0, crossRefs: 0, citations: 1, openVerificationFlags: 1 },
-      findings: [makeFinding('f1')],
+      summary: { total: 2, definitions: 0, crossRefs: 0, citations: 2, openVerificationFlags: 1, errors: 0, warnings: 1, info: 1, actionable: 1 },
+      findings: [
+        makeFinding('f1', { severity: 'warning' }),
+        makeFinding('f2', { severity: 'info', needsVerification: false, title: 'Informacja poboczna' }),
+      ],
     },
     activeTab: 'changes' as const,
     activeChangeId: '1',
@@ -317,13 +374,13 @@ test('InspectorPanel renders compact 2-row header, filter drawer when active, an
     onOpenShortcutsHelp: noop,
   };
 
-  // Default calm render: filter drawer collapsed behind 🔍 toggle, panel menu behind ⋯, Do sprawdzenia count preserved
+  // Default calm render: Uwaga counts ONLY flagged change + flagged comment (2), NEVER audit findings; Audyt badge counts actionable only (1)
   const html = renderToStaticMarkup(createElement(InspectorPanel, baseProps));
   assert.ok(html.includes('data-testid="inspector-filter-toggle"'));
   assert.ok(html.includes('data-testid="inspector-more-btn"'));
-  assert.ok(html.includes('aria-label="Do sprawdzenia (3)"'));
-  assert.ok(html.includes('data-testid="attention-audit-section"'));
-  assert.ok(html.includes('Cytowanie prawne: art. 488 § 1 k.c.'));
+  assert.ok(html.includes('aria-label="Do sprawdzenia (2)"'), html);
+  assert.ok(html.includes('aria-label="Audyt prawniczy (1)"'), html);
+  assert.ok(!html.includes('data-testid="attention-audit-section"'), 'Zmiany must NEVER render audit rows');
 
   // When a search or author filter is active, the filter drawer renders search input and author selector automatically
   const filteredHtml = renderToStaticMarkup(createElement(InspectorPanel, { ...baseProps, reviewSearch: 'termin' }));

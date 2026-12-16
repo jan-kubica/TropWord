@@ -10,12 +10,13 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import type { ReviewScope } from '../review-flow';
+import { FOREIGN_AUTHOR_FILTER, type ReviewScope } from '../review-flow';
 
 interface InspectorTabsHeaderProps {
   activeTab: 'changes' | 'audit';
   trackedChangesCount: number;
   auditTotalCount: number;
+  auditErrorCount?: number;
   isFilterDrawerOpen: boolean;
   hasTextOrAuthorFilter: boolean;
   onToggleFilterDrawer: () => void;
@@ -38,6 +39,7 @@ export function InspectorTabsHeader({
   activeTab,
   trackedChangesCount,
   auditTotalCount,
+  auditErrorCount = 0,
   isFilterDrawerOpen,
   hasTextOrAuthorFilter,
   onToggleFilterDrawer,
@@ -83,6 +85,7 @@ export function InspectorTabsHeader({
             role="tab"
             aria-selected={activeTab === 'audit'}
             aria-label={`Audyt prawniczy (${auditTotalCount})`}
+            title={auditTotalCount > 0 ? `Audyt prawniczy: ${auditTotalCount} do sprawdzenia` : 'Audyt prawniczy: brak błędów i uwag do oceny'}
             onClick={() => onChangeTab('audit')}
             className={`h-full -mb-px text-label font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
               activeTab === 'audit'
@@ -90,6 +93,12 @@ export function InspectorTabsHeader({
                 : 'border-transparent text-muted hover:text-ink'
             }`}
           >
+            {auditTotalCount > 0 && (
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${auditErrorCount > 0 ? 'bg-danger-dot' : 'bg-check-dot'}`}
+                aria-hidden="true"
+              />
+            )}
             <span>Audyt</span>
             <span className="font-mono text-meta text-muted tabular-nums">
               ({auditTotalCount})
@@ -271,7 +280,7 @@ export function ScopeFilterRow({
                 type="button"
                 aria-pressed={scope === 'needs_attention'}
                 aria-label={`Do sprawdzenia (${attentionTotalCount})`}
-                title={`Do sprawdzenia (${attentionTotalCount})`}
+                title={`Do sprawdzenia: zmiany i komentarze z otwartą flagą lub blokadą (${attentionTotalCount})`}
                 onClick={() => onSetScope('needs_attention')}
                 data-testid="filter-needs-attention"
                 className={`px-1.5 py-0.5 text-[10.5px] xl:text-[11px] leading-4 font-medium rounded-ui transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
@@ -280,6 +289,9 @@ export function ScopeFilterRow({
                     : 'text-muted hover:text-ink'
                 }`}
               >
+                {attentionTotalCount > 0 && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-check-dot shrink-0" aria-hidden="true" />
+                )}
                 <span>Uwaga</span>
                 <span className="opacity-75">{attentionTotalCount}</span>
               </button>
@@ -346,6 +358,7 @@ interface SearchFilterDrawerProps {
   onToggleAuthorMenu: () => void;
   onCloseAuthorMenu: () => void;
   availableAuthors: readonly string[];
+  hasForeignAuthors?: boolean;
   onSetAuthor: (author: string) => void;
   hasTextOrAuthorFilter: boolean;
   onClearFilters: () => void;
@@ -363,6 +376,7 @@ export function SearchFilterDrawer({
   onToggleAuthorMenu,
   onCloseAuthorMenu,
   availableAuthors,
+  hasForeignAuthors = false,
   onSetAuthor,
   hasTextOrAuthorFilter,
   onClearFilters,
@@ -417,7 +431,11 @@ export function SearchFilterDrawer({
                     data-testid="review-author-filter"
                     className="field w-full px-2 py-1 text-meta flex items-center justify-between gap-1.5 text-left"
                   >
-                    <span className="truncate">{author || 'Wszyscy autorzy'}</span>
+                    <span className="truncate">
+                      {author === FOREIGN_AUTHOR_FILTER
+                        ? 'Inni autorzy (druga strona)'
+                        : author || 'Wszyscy autorzy'}
+                    </span>
                     <ChevronDown className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
                   </button>
                   {authorMenuOpen && (
@@ -441,6 +459,23 @@ export function SearchFilterDrawer({
                         <span className="truncate">Wszyscy autorzy</span>
                         {author === '' && <Check className="w-3.5 h-3.5 shrink-0 text-ink" aria-hidden="true" />}
                       </button>
+                      {hasForeignAuthors && (
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={author === FOREIGN_AUTHOR_FILTER}
+                          onClick={() => {
+                            onSetAuthor(FOREIGN_AUTHOR_FILTER);
+                            onCloseAuthorMenu();
+                          }}
+                          className={`w-full px-2.5 py-1.5 text-left text-meta flex items-center justify-between gap-2 transition-colors ${
+                            author === FOREIGN_AUTHOR_FILTER ? 'bg-selected text-ink font-medium' : 'text-ink hover:bg-surface'
+                          }`}
+                        >
+                          <span className="truncate">Inni autorzy (druga strona)</span>
+                          {author === FOREIGN_AUTHOR_FILTER && <Check className="w-3.5 h-3.5 shrink-0 text-ink" aria-hidden="true" />}
+                        </button>
+                      )}
                       {availableAuthors.map((name) => (
                         <button
                           key={name}

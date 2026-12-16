@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { isChangeActionAvailable, type TrackedChangeSummary } from '../core/types';
+import { isChangeActionAvailable, type CommentThread, type TrackedChangeSummary } from '../core/types';
 import {
   filterTrackedChanges,
+  pickDefaultReviewScope,
   pickNextChangeAfterDecision,
   readAutoAdvancePref,
   resolveReviewShortcut,
@@ -13,6 +14,8 @@ import {
 interface UseReviewFlowOptions {
   docId: string | null;
   trackedChanges: TrackedChangeSummary[];
+  comments?: CommentThread[];
+  ownAuthors?: ReadonlySet<string>;
   activeChangeId: string | null;
   setActiveChangeId: (changeId: string | null) => void;
   sidebarOpen: boolean;
@@ -28,6 +31,8 @@ interface UseReviewFlowOptions {
 export function useReviewFlow({
   docId,
   trackedChanges,
+  comments = [],
+  ownAuthors,
   activeChangeId,
   setActiveChangeId,
   sidebarOpen,
@@ -40,7 +45,7 @@ export function useReviewFlow({
   onNotify,
 }: UseReviewFlowOptions) {
   const [autoAdvance, setAutoAdvanceState] = useState<boolean>(() => readAutoAdvancePref());
-  const [reviewScope, setReviewScope] = useState<ReviewScope>('assistant');
+  const [reviewScope, setReviewScope] = useState<ReviewScope>(() => pickDefaultReviewScope(trackedChanges, comments));
   const [reviewAuthor, setReviewAuthor] = useState<string>('');
   const [reviewSearch, setReviewSearch] = useState<string>('');
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
@@ -48,6 +53,7 @@ export function useReviewFlow({
   const isResolvingRef = useRef(false);
   const pendingDecisionIdRef = useRef<string | null>(null);
   const initializedDocRef = useRef<string | null>(null);
+  const scopeInitializedDocRef = useRef<string | null>(null);
   const suppressedAutoSelectRef = useRef(false);
 
   const setAutoAdvance = useCallback((next: boolean) => {
@@ -61,16 +67,26 @@ export function useReviewFlow({
         scope: reviewScope,
         author: reviewAuthor,
         query: reviewSearch,
+        ownAuthors,
       }),
-    [trackedChanges, reviewScope, reviewAuthor, reviewSearch],
+    [trackedChanges, reviewScope, reviewAuthor, reviewSearch, ownAuthors],
   );
 
-  // Reset per-document selection initialization when switching documents.
+  // Reset per-document selection and pick smart initial scope once per loaded document.
   useEffect(() => {
     initializedDocRef.current = null;
+    scopeInitializedDocRef.current = null;
     suppressedAutoSelectRef.current = false;
     pendingDecisionIdRef.current = null;
   }, [docId]);
+
+  useEffect(() => {
+    if (!docId || scopeInitializedDocRef.current === docId) return;
+    scopeInitializedDocRef.current = docId;
+    setReviewScope(pickDefaultReviewScope(trackedChanges, comments));
+    setReviewAuthor('');
+    setReviewSearch('');
+  }, [docId, trackedChanges, comments]);
 
   // Select the first visible change once per document load (without scrolling) so keyboard review (`A`/`R`/`J`/`K`)
   // acts on a clearly highlighted card right away. Never interferes with an in-flight decision or an explicit
@@ -145,11 +161,12 @@ export function useReviewFlow({
         scope: reviewScope,
         author: reviewAuthor,
         query: reviewSearch,
+        ownAuthors,
       });
       const next = pickNextChangeAfterDecision(beforeVisible, decidedChangeId, afterVisible);
       handleSelectChange(next, { silent: true });
     },
-    [autoAdvance, activeChangeId, setActiveChangeId, reviewScope, reviewAuthor, reviewSearch, handleSelectChange],
+    [autoAdvance, activeChangeId, setActiveChangeId, reviewScope, reviewAuthor, reviewSearch, ownAuthors, handleSelectChange],
   );
 
   const runDecision = useCallback(

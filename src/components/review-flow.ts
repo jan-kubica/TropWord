@@ -3,6 +3,7 @@ import type {
   LegalAuditFinding,
   TrackedChangeSummary,
 } from '../core/types';
+import { isActionableAuditFinding } from '../core/legal-audit';
 
 export type ReviewScope = 'assistant' | 'needs_attention' | 'all';
 
@@ -12,6 +13,105 @@ export interface ReviewFilterOptions {
   scope: ReviewScope;
   author: string;
   query: string;
+  /** Additive: set of own authors (Asystent + lawyer + confirmed aliases) used when `author === '__foreign__'`. */
+  ownAuthors?: ReadonlySet<string>;
+}
+
+export const FOREIGN_AUTHOR_FILTER = '__foreign__';
+
+export type ChangeVisualKind = 'substantive' | 'technical';
+export type ChangeSignalKind = 'empty_mark' | 'whitespace' | 'numeric' | 'negation_modality' | 'text';
+
+const DIGIT_OR_AMOUNT_RE = /(?:\d|%|\bzł\b|\bPLN\b|\bEUR\b|\bUSD\b)/iu;
+const NEGATION_MODALITY_RE =
+  /\b(?:nie|bez|wyłącznie|jedynie|chyba\s+że|z\s+zastrzeżeniem|może|musi|powinien|powinna|powinno|zobowiąz\p{L}+|uprawnion\p{L}+|zwłok\p{L}*|opóźnien\p{L}*)\b/iu;
+
+/**
+ * Deterministic per-change classifier (Layer-1 technical folding + future Layer-2 priority floor).
+ * Never folds edits carrying legal metadata, verification flags, OOXML blockers, or punctuation-only diffs
+ * (in Polish contracts a comma/decimal change like "1,5%" vs "15%" can alter legal meaning).
+ */
+export function classifyChangeSignal(change: TrackedChangeSummary): {
+  visualKind: ChangeVisualKind;
+  signalKind: ChangeSignalKind;
+} {
+  const hasMetadataOrGate =
+    Boolean(change.needsVerification) ||
+    Boolean(change.resolutionMessage) ||
+    change.reason.trim().length > 0 ||
+    change.legalBasis.length > 0 ||
+    change.detectedCitations.length > 0;
+
+  const oldTrim = change.oldText.trim();
+  const newTrim = change.newText.trim();
+
+  if (!hasMetadataOrGate && !oldTrim && !newTrim) {
+    return { visualKind: 'technical', signalKind: 'empty_mark' };
+  }
+
+  const oldNoWs = change.oldText.replace(/\s+/g, '');
+  const newNoWs = change.newText.replace(/\s+/g, '');
+  if (!hasMetadataOrGate && oldNoWs === newNoWs) {
+    return { visualKind: 'technical', signalKind: 'whitespace' };
+  }
+
+  if (DIGIT_OR_AMOUNT_RE.test(oldTrim) !== DIGIT_OR_AMOUNT_RE.test(newTrim) || (DIGIT_OR_AMOUNT_RE.test(oldTrim) && oldTrim !== newTrim)) {
+    return { visualKind: 'substantive', signalKind: 'numeric' };
+  }
+  if (NEGATION_MODALITY_RE.test(oldTrim) || NEGATION_MODALITY_RE.test(newTrim)) {
+    return { visualKind: 'substantive', signalKind: 'negation_modality' };
+  }
+  return { visualKind: 'substantive', signalKind: 'text' };
+}
+
+export function isTechnicalChange(change: TrackedChangeSummary): boolean {
+  return classifyChangeSignal(change).visualKind === 'technical';
+}
+
+export interface ParagraphChangeGroupItem {
+  key: string;
+  anchorId: string;
+  locationLabel: string;
+  changes: TrackedChangeSummary[];
+}
+
+/**
+ * Groups consecutive visible changes that share a non-empty `anchorId` so multi-edit paragraphs
+ * render under one calm header while preserving flat document order and per-change Accept/Reject fidelity.
+ */
+export function groupChangesByParagraph(
+  changes: readonly TrackedChangeSummary[],
+): ParagraphChangeGroupItem[] {
+  const groups: ParagraphChangeGroupItem[] = [];
+  for (const change of changes) {
+    const last = groups[groups.length - 1];
+    if (last && change.anchorId && last.anchorId === change.anchorId) {
+      last.changes.push(change);
+    } else {
+      groups.push({
+        key: change.anchorId ? `${change.anchorId}:${change.changeId}` : change.changeId,
+        anchorId: change.anchorId,
+        locationLabel: change.locationLabel,
+        changes: [change],
+      });
+    }
+  }
+  return groups;
+}
+
+/**
+ * Smart default scope on document load: open on 'assistant' when unapproved Assistant proposals
+ * or unresolved Assistant comments exist; otherwise open on 'all' so counterparty redlines appear immediately.
+ */
+export function pickDefaultReviewScope(
+  changes: readonly TrackedChangeSummary[],
+  comments: readonly CommentThread[],
+): ReviewScope {
+  const hasOpenAssistantChange = changes.some((c) => c.author === 'Asystent' && !c.approved);
+  const hasOpenAssistantComment = comments.some(
+    (c) => !c.resolved && (c.author === 'Asystent' || c.replies.some((r) => r.author === 'Asystent')),
+  );
+  return hasOpenAssistantChange || hasOpenAssistantComment ? 'assistant' : 'all';
 }
 
 export interface KeyboardEventLike {
@@ -226,37 +326,31 @@ export function resolveReviewShortcut(
 }
 
 /**
- * Reuses existing hub/snapshot status fields:
- * - Open Assistant proposals (`author === 'Asystent'`)
- * - Any open change carrying an open verification flag (`needsVerification === true`)
+ * Strictly flagged or blocked changes in `Zmiany → Uwaga`:
+ * - Open verification flag (`needsVerification === true`, even if `approved: true`)
+ * - OOXML resolution blocker (`resolutionMessage`).
+ * Does NOT lump unflagged Assistant proposals (those live in `Asystent`) and NEVER includes audit findings.
  */
 export function isChangeNeedsAttention(change: TrackedChangeSummary): boolean {
-  // QA R4 P0: approved by the lawyer (kept tracked for the client); a flag "do sprawdzenia" still needs attention.
-  if (change.approved) return Boolean(change.needsVerification);
-  return change.author === 'Asystent' || Boolean(change.needsVerification);
+  return Boolean(change.needsVerification) || Boolean(change.resolutionMessage);
 }
 
 /**
- * Reuses existing comment status fields:
- * - Unresolved comments by Assistant, or unresolved threads carrying `needsVerification`.
+ * Strictly flagged unresolved comment threads in `Zmiany → Uwaga`:
+ * - Unresolved threads carrying `needsVerification` on the thread or any reply.
  */
 export function isCommentNeedsAttention(comment: CommentThread): boolean {
   if (comment.resolved) return false;
-  if (comment.author === 'Asystent') return true;
   if (comment.needsVerification) return true;
   return comment.replies.some((reply) => Boolean(reply.needsVerification));
 }
 
 /**
- * Reuses existing deterministic audit finding status fields:
- * - Errors and warnings (broken cross-refs, undefined terms, terminology conflicts, unverified citations)
- * - Explicit `needsVerification` or `isAutoNumberedUnchecked` findings.
- * Excludes purely informational / already verified findings (`severity === 'info'` without unchecked/verification flags).
+ * Canonical predicate for actionable audit findings (`Błąd` or `Do oceny`).
+ * Excludes advisory `info` findings, unverified pre-existing body citations, and Word auto-numbering notes.
  */
 export function isAuditFindingNeedsAttention(finding: LegalAuditFinding): boolean {
-  if (finding.needsVerification) return true;
-  if (finding.isAutoNumberedUnchecked) return true;
-  return finding.severity === 'error' || finding.severity === 'warning';
+  return isActionableAuditFinding(finding);
 }
 
 export function normalizeSearchQuery(query: string): string {
@@ -333,7 +427,12 @@ export function filterTrackedChanges(
   return collapseCompanionParagraphMarks(changes).filter((change) => {
     if (options.scope === 'assistant' && (change.author !== 'Asystent' || change.approved)) return false;
     if (options.scope === 'needs_attention' && !isChangeNeedsAttention(change)) return false;
-    if (options.author && change.author !== options.author) return false;
+    if (options.author === FOREIGN_AUTHOR_FILTER) {
+      if (options.ownAuthors && options.ownAuthors.has(change.author)) return false;
+      if (!options.ownAuthors && change.author === 'Asystent') return false;
+    } else if (options.author && change.author !== options.author) {
+      return false;
+    }
     if (!needle) return true;
     return matchesNeedle(needle, [
       change.oldText,
@@ -355,8 +454,20 @@ export function filterCommentThreads(
 ): CommentThread[] {
   const needle = normalizeSearchQuery(options.query);
   return comments.filter((comment) => {
+    if (
+      options.scope === 'assistant' &&
+      comment.author !== 'Asystent' &&
+      !comment.replies.some((reply) => reply.author === 'Asystent')
+    ) {
+      return false;
+    }
     if (options.scope === 'needs_attention' && !isCommentNeedsAttention(comment)) return false;
-    if (options.author) {
+    if (options.author === FOREIGN_AUTHOR_FILTER) {
+      const own = options.ownAuthors ?? new Set(['Asystent']);
+      const hasForeign =
+        !own.has(comment.author) || comment.replies.some((reply) => !own.has(reply.author));
+      if (!hasForeign) return false;
+    } else if (options.author) {
       const hasAuthor =
         comment.author === options.author ||
         comment.replies.some((reply) => reply.author === options.author);

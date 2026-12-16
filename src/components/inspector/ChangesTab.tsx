@@ -1,9 +1,14 @@
+import { useEffect, useMemo, useState, type RefObject } from 'react';
+import { CheckCheck, ChevronDown, ChevronRight } from 'lucide-react';
+import type { CommentThread, TrackedChangeSummary } from '../../core/types';
+import {
+  groupChangesByParagraph,
+  isTechnicalChange,
+  type ReviewScope,
+} from '../review-flow';
 import { humanLocationLabel, useAnchorLabeler } from '../para-label';
-import type { RefObject } from 'react';
-import { ArrowUpRight, CheckCheck, Scale } from 'lucide-react';
-import type { LegalAuditFinding, CommentThread, TrackedChangeSummary } from '../../core/types';
-import type { ReviewScope } from '../review-flow';
 import { ChangeCard } from './ChangeCard';
+import { ParagraphChangeGroup } from './ParagraphChangeGroup';
 import { CommentsSummary } from './CommentsSummary';
 import { HandoffSteps } from './HandoffSteps';
 import { describeRemainingChanges, type ReviewHandoffExportInfo } from './inspector-format';
@@ -23,12 +28,13 @@ interface ChangesTabProps {
   comments: CommentThread[];
   visibleComments: CommentThread[];
   openCommentsCount: number;
-  visibleAttentionAuditFindings: LegalAuditFinding[];
   hasTextOrAuthorFilter: boolean;
   isFilterDrawerOpen: boolean;
   isAcceptingAllAi: boolean;
-  auditTotalCount: number;
-  auditPreSendCount: number;
+  auditActionableCount: number;
+  auditErrorCount: number;
+  auditWarningCount: number;
+  auditInfoCount: number;
   exportInfo?: ReviewHandoffExportInfo;
   handoffExportNotices: readonly string[];
   lostInternalMarks?: Array<{ stableId: string; preview: string }>;
@@ -46,13 +52,13 @@ interface ChangesTabProps {
   onToggleAuthorMenu: () => void;
   onCloseAuthorMenu: () => void;
   availableAuthors: readonly string[];
+  hasForeignAuthors?: boolean;
   onSetAuthor: (author: string) => void;
   onClearFilters: () => void;
   onSetScope: (scope: ReviewScope) => void;
   onOpenAuditFromHandoff: () => void;
   onOpenExportModal?: () => void;
   onStepChange?: (direction: 'next' | 'prev') => void;
-  onChangeTab: (tab: 'changes' | 'audit') => void;
   onJumpToAnchor: (anchorId: string, changeId?: string) => void;
   onAcceptChange: (changeId: string) => void;
   onRejectChange: (changeId: string) => void;
@@ -63,7 +69,7 @@ interface ChangesTabProps {
   onSetCommentInternal?: (commentId: string, internal: boolean) => void;
 }
 
-/** Changes tab body: scope row, filter drawer, change cards, comments, bulk-accept footer. */
+/** Changes tab body: scope row, filter drawer, paragraph-grouped change cards, folded technical changes, comments, bulk-accept footer. */
 export function ChangesTab({
   scope,
   trackedChanges,
@@ -78,12 +84,13 @@ export function ChangesTab({
   comments,
   visibleComments,
   openCommentsCount,
-  visibleAttentionAuditFindings,
   hasTextOrAuthorFilter,
   isFilterDrawerOpen,
   isAcceptingAllAi,
-  auditTotalCount,
-  auditPreSendCount,
+  auditActionableCount,
+  auditErrorCount,
+  auditWarningCount,
+  auditInfoCount,
   exportInfo,
   handoffExportNotices,
   lostInternalMarks,
@@ -100,13 +107,13 @@ export function ChangesTab({
   onToggleAuthorMenu,
   onCloseAuthorMenu,
   availableAuthors,
+  hasForeignAuthors = false,
   onSetAuthor,
   onClearFilters,
   onSetScope,
   onOpenAuditFromHandoff,
   onOpenExportModal,
   onStepChange,
-  onChangeTab,
   onJumpToAnchor,
   onAcceptChange,
   onRejectChange,
@@ -117,12 +124,70 @@ export function ChangesTab({
   onSetCommentInternal,
 }: ChangesTabProps) {
   const anchorLabel = useAnchorLabeler();
+  const [showTechnicalChanges, setShowTechnicalChanges] = useState(false);
+
+  const { substantiveChanges, technicalChanges } = useMemo(() => {
+    const substantive: TrackedChangeSummary[] = [];
+    const technical: TrackedChangeSummary[] = [];
+    for (const change of visibleChanges) {
+      if (isTechnicalChange(change)) technical.push(change);
+      else substantive.push(change);
+    }
+    return { substantiveChanges: substantive, technicalChanges: technical };
+  }, [visibleChanges]);
+
+  // Auto-expand the technical changes drawer if the lawyer clicks a technical revision on the page.
+  useEffect(() => {
+    if (!activeChangeId) return;
+    if (technicalChanges.some((c) => c.changeId === activeChangeId)) {
+      setShowTechnicalChanges(true);
+    }
+  }, [activeChangeId, technicalChanges]);
+
+  const substantiveGroups = useMemo(
+    () => groupChangesByParagraph(substantiveChanges),
+    [substantiveChanges],
+  );
+  const technicalGroups = useMemo(
+    () => groupChangesByParagraph(technicalChanges),
+    [technicalChanges],
+  );
+  const technicalExpanded = showTechnicalChanges || substantiveChanges.length === 0;
+
   const ownRemainingCount = trackedChanges.filter(
     (change) =>
       change.author === 'Asystent' ||
       (Boolean(lawyerAuthor) && change.author === lawyerAuthor) ||
       Boolean(confirmedAuthorAliases?.includes(change.author)),
   ).length;
+
+  const renderGroupList = (groups: ReturnType<typeof groupChangesByParagraph>) =>
+    groups.map((group) =>
+      group.changes.length === 1 ? (
+        <ChangeCard
+          key={group.changes[0].changeId}
+          change={group.changes[0]}
+          isSelected={activeChangeId === group.changes[0].changeId}
+          editorHasFocus={editorHasFocus}
+          onJumpToAnchor={onJumpToAnchor}
+          onAcceptChange={onAcceptChange}
+          onRejectChange={onRejectChange}
+        />
+      ) : (
+        <ParagraphChangeGroup
+          key={group.key}
+          anchorId={group.anchorId}
+          locationLabel={group.locationLabel}
+          changes={group.changes}
+          activeChangeId={activeChangeId}
+          editorHasFocus={editorHasFocus}
+          onJumpToAnchor={onJumpToAnchor}
+          onAcceptChange={onAcceptChange}
+          onRejectChange={onRejectChange}
+        />
+      ),
+    );
+
   return (
         <div role="tabpanel" className="flex-1 flex flex-col overflow-hidden">
           <ScopeFilterRow
@@ -149,6 +214,7 @@ export function ChangesTab({
               onToggleAuthorMenu={onToggleAuthorMenu}
               onCloseAuthorMenu={onCloseAuthorMenu}
               availableAuthors={availableAuthors}
+              hasForeignAuthors={hasForeignAuthors}
               onSetAuthor={onSetAuthor}
               hasTextOrAuthorFilter={hasTextOrAuthorFilter}
               onClearFilters={onClearFilters}
@@ -207,25 +273,27 @@ export function ChangesTab({
                     Wyczyść filtry
                   </button>
                 </div>
-              ) : scope === 'assistant' ? (
+              ) : scope === 'assistant' || (scope === 'all' && trackedChanges.length === 0) ? (
                 <HandoffSteps
                   trackedChangesCount={trackedChanges.length}
                   ownChangesCount={ownRemainingCount}
-                  auditTotalCount={auditTotalCount}
-                  auditPreSendCount={auditPreSendCount}
+                  auditActionableCount={auditActionableCount}
+                  auditErrorCount={auditErrorCount}
+                  auditWarningCount={auditWarningCount}
+                  auditInfoCount={auditInfoCount}
                   exportInfo={exportInfo}
                   handoffExportNotices={handoffExportNotices}
                   onShowAll={() => onSetScope('all')}
                   onOpenAudit={onOpenAuditFromHandoff}
                   onOpenExportModal={onOpenExportModal}
                 />
-              ) : scope === 'needs_attention' && visibleAttentionAuditFindings.length > 0 ? (
-                <div className="px-4 py-5 text-center space-y-1">
-                  <p className="text-label font-medium text-heading">
-                    Brak otwartych propozycji zmian do sprawdzenia
+              ) : scope === 'needs_attention' ? (
+                <div className="px-4 py-10 text-center space-y-2">
+                  <p className="text-ui font-medium text-heading">
+                    Brak pozycji do sprawdzenia
                   </p>
-                  <p className="text-meta text-muted leading-relaxed">
-                    Poniżej pozostały nierozstrzygnięte uwagi audytu prawniczego.
+                  <p className="text-label text-muted leading-relaxed">
+                    Żadna zmiana ani komentarz nie ma otwartej flagi „do sprawdzenia” ani blokady zapisu.
                   </p>
                 </div>
               ) : (
@@ -241,21 +309,47 @@ export function ChangesTab({
                 </div>
               )
             ) : (
-              visibleChanges.map((change) => (
-                <ChangeCard
-                  key={change.changeId}
-                  change={change}
-                  isSelected={activeChangeId === change.changeId}
-                  editorHasFocus={editorHasFocus}
-                  onJumpToAnchor={onJumpToAnchor}
-                  onAcceptChange={onAcceptChange}
-                  onRejectChange={onRejectChange}
-                />
-              ))
+              <>
+                {renderGroupList(substantiveGroups)}
+
+                {technicalChanges.length > 0 && (
+                  <div
+                    data-testid="technical-changes-section"
+                    className="pt-1 space-y-1.5"
+                  >
+                    <button
+                      type="button"
+                      data-testid="technical-changes-toggle"
+                      aria-expanded={technicalExpanded}
+                      onClick={() => setShowTechnicalChanges((open) => !open)}
+                      className="w-full px-2.5 py-1.5 rounded-ui border border-rule bg-surface/65 hover:bg-surface text-meta text-muted flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        {technicalExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="truncate font-medium text-ink">
+                          Zmiany techniczne (spacje, znaki akapitu): {technicalChanges.length}
+                        </span>
+                      </span>
+                      <span className="text-[11px] shrink-0">
+                        {technicalExpanded ? 'Ukryj' : 'Pokaż'}
+                      </span>
+                    </button>
+                    {technicalExpanded && (
+                      <div className="space-y-1.5">
+                        {renderGroupList(technicalGroups)}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             )}
 
             {/* Open Comments Summary inside Changes tab */}
-            {comments.length > 0 && (
+            {comments.length > 0 && (visibleComments.length > 0 || scope === 'all' || hasTextOrAuthorFilter) && (
               <CommentsSummary
                 comments={comments}
                 visibleComments={visibleComments}
@@ -270,51 +364,6 @@ export function ChangesTab({
                 onDeleteAssistantThread={onDeleteAssistantThread}
                 onSetCommentInternal={onSetCommentInternal}
               />
-            )}
-
-            {/* Unhandled audit findings inside "Do sprawdzenia" scope */}
-            {scope === 'needs_attention' && visibleAttentionAuditFindings.length > 0 && (
-              <div data-testid="attention-audit-section" className="pt-2 space-y-2">
-                <div className="px-1 flex items-center justify-between gap-2">
-                  <span className="text-meta font-medium text-heading flex items-center gap-1.5">
-                    <Scale className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
-                    <span>Uwagi audytu do sprawdzenia ({visibleAttentionAuditFindings.length})</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onChangeTab('audit')}
-                    className="text-meta font-medium text-ink hover:underline shrink-0"
-                  >
-                    Otwórz audyt
-                  </button>
-                </div>
-                <div className="space-y-1.5">
-                  {visibleAttentionAuditFindings.map((finding) => {
-                    const isGap = Boolean(finding.isAutoNumberedUnchecked) || finding.id.startsWith('def_undef_');
-                    const isProblem = !isGap && finding.severity === 'error';
-                    const dotClass = isGap ? 'bg-gap-dot' : isProblem ? 'bg-danger-dot' : 'bg-check-dot';
-                    return (
-                      <button
-                        key={finding.id}
-                        type="button"
-                        data-attention-finding-id={finding.id}
-                        onClick={() => onJumpToAnchor(finding.anchorId)}
-                        className="w-full text-left p-2.5 bg-card hover:bg-selected border border-rule rounded-ui text-label space-y-1 transition-colors block"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-meta">
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            <span className={`trop-dot ${dotClass}`} aria-hidden="true" />
-                            <span className="font-mono text-muted truncate" title={humanLocationLabel(finding.locationLabel, finding.anchorId, anchorLabel)} data-anchor-id={finding.anchorId}>{humanLocationLabel(finding.locationLabel, finding.anchorId, anchorLabel)}</span>
-                          </span>
-                          <ArrowUpRight className="w-3.5 h-3.5 text-muted shrink-0" aria-hidden="true" />
-                        </div>
-                        <p className="font-medium text-heading leading-snug">{finding.title}</p>
-                        <p className="text-meta text-muted leading-relaxed line-clamp-2">{finding.description}</p>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
             )}
           </div>
 
