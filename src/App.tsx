@@ -85,6 +85,15 @@ const readShareSelectionPref = (): boolean => {
     return true;
   }
 };
+/** Zadania dla Asystenta: auto-dispatch newly added task when an Assistant watcher is listening (default off = manual batch). */
+const AUTO_SEND_TASKS_KEY = 'tropword.autoSendTasks';
+const readAutoSendTasksPref = (): boolean => {
+  try {
+    return window.localStorage.getItem(AUTO_SEND_TASKS_KEY) === 'true';
+  } catch {
+    return false;
+  }
+};
 /** D15: the hub's sentence about a comment kept where the decided text was ("Komentarz … zostawiono w akapicie N."), after the window's own words. It comes from the reply's `retainedCommentsNote`, not from decisionMessage. */
 export const withKeptCommentNote = (message: string, retainedCommentsNote?: string): string =>
   retainedCommentsNote ? `${message} ${retainedCommentsNote}` : message;
@@ -198,6 +207,8 @@ export default function App() {
   const [activeChangeId, setActiveChangeId] = useState<string | null>(null);
   const [editorHasFocus, setEditorHasFocus] = useState(false);
   const [shareSelectionWithAssistant, setShareSelectionWithAssistant] = useState<boolean>(readShareSelectionPref);
+  const [autoSendTasks, setAutoSendTasks] = useState<boolean>(readAutoSendTasksPref);
+  const [assistantListenerCount, setAssistantListenerCount] = useState(0);
   const [hasCurrentSelection, setHasCurrentSelection] = useState(false);
   const [composerTarget, setComposerTarget] = useState<TaskComposerTarget | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -490,6 +501,11 @@ export default function App() {
               : prev,
           );
         }
+      } else if (event.type === 'tasks:listeners') {
+        const p = event.payload as { count?: unknown } | null;
+        if (p && typeof p.count === 'number' && Number.isFinite(p.count)) {
+          setAssistantListenerCount(Math.max(0, Math.trunc(p.count)));
+        }
       } else if (event.type === 'audit:report') {
         setAudit(event.payload as LegalAuditReport);
       } else if (event.type === 'session:log') {
@@ -525,11 +541,13 @@ export default function App() {
         setWindowReady(true);
         setWorkspaceDir(boot.workspaceDir);
 
-        const [session, ws] = await Promise.all([
+        const [session, ws, listeners] = await Promise.all([
           hubClient.getActiveSession(readWindowDoc()),
           hubClient.listWorkspaceFiles(),
+          hubClient.getTaskListeners(),
         ]);
         if (!active) return;
+        setAssistantListenerCount(listeners.listenerCount);
         setWorkspaceFiles(ws.files);
         setRedlineFiles(ws.redlineFiles ?? []);
 
@@ -573,8 +591,9 @@ export default function App() {
     };
   }, []);
 
-  // Close open modals on Escape + global Agent-First shortcuts (⌘K, ⌘⌥R, ⌘\, ⌘S, /)
+  // Close open modals on Escape + global Agent-First shortcuts (⌘K, ⌘⌥R, ⌘\, ⌘S, ⌘⇧↵, /)
   const saveWorkingCopyRef = useRef<() => void>(() => undefined);
+  const dispatchTasksRef = useRef<() => boolean>(() => false);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -626,6 +645,14 @@ export default function App() {
         e.preventDefault();
         if (!redlinePreview && !isSaving) {
           saveWorkingCopyRef.current();
+        }
+        return;
+      }
+
+      // ⌘⇧↵ / Ctrl+Shift+Enter: Dispatch open tasks to listening Assistant watcher
+      if (mod && e.shiftKey && !e.altKey && e.key === 'Enter') {
+        if (!document.querySelector('[role="dialog"], [aria-modal="true"]') && !redlinePreview && dispatchTasksRef.current()) {
+          e.preventDefault();
         }
         return;
       }
@@ -1319,6 +1346,15 @@ export default function App() {
     }
   }, []);
 
+  const handleToggleAutoSendTasks = useCallback((enabled: boolean) => {
+    setAutoSendTasks(enabled);
+    try {
+      window.localStorage.setItem(AUTO_SEND_TASKS_KEY, enabled ? 'true' : 'false');
+    } catch {
+      // Storage unavailable
+    }
+  }, []);
+
   const copyPlainText = async (text: string): Promise<boolean> => {
     try {
       if (navigator.clipboard?.writeText) {
@@ -1395,6 +1431,20 @@ export default function App() {
       });
       applyInstructionsList(model.docId, out.lawyerInstructions, out.logs);
       setComposerTarget(null);
+      if (autoSendTasks && assistantListenerCount > 0) {
+        try {
+          const sent = await hubClient.dispatchLawyerInstructions(model.docId, 'auto');
+          if (sent.logs) setLogs(sent.logs);
+          notify(
+            sent.deliveredCount > 0
+              ? `Dodano i wysłano zadanie #${out.task.seq} do Asystenta.`
+              : `Dodano zadanie dla Asystenta #${out.task.seq}.`,
+          );
+          return true;
+        } catch {
+          // Fall back to standard created toast if dispatch failed.
+        }
+      }
       notify(`Dodano zadanie dla Asystenta #${out.task.seq}.`);
       return true;
     } catch (err) {
@@ -1465,6 +1515,26 @@ export default function App() {
     }
   });
 
+  const handleDispatchTasks = useStableHandler(async (): Promise<boolean> => {
+    if (!model) return false;
+    try {
+      const out = await hubClient.dispatchLawyerInstructions(model.docId, 'manual');
+      if (out.logs) setLogs(out.logs);
+      if (out.deliveredCount > 0) {
+        notify(`Wysłano zadania dla Asystenta (${out.taskCount}) — Asystent właśnie nad nimi pracuje.`);
+      } else {
+        notify(
+          `Zadania (${out.taskCount}) są gotowe, ale żaden Asystent nie nasłuchuje — użyj „Kopiuj dla Asystenta” albo włącz nasłuch na czacie.`,
+          'info',
+        );
+      }
+      return true;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się wysłać zadań do Asystenta.', 'error');
+      return false;
+    }
+  });
+
   const handleClearDoneTasks = useStableHandler(async (): Promise<void> => {
     if (!model) return;
     try {
@@ -1521,6 +1591,10 @@ export default function App() {
       tasks: snapshot?.lawyerInstructions ?? [],
       composerTarget,
       hasCurrentSelection,
+      assistantListenerCount,
+      autoSendTasks,
+      onToggleAutoSend: handleToggleAutoSendTasks,
+      onDispatchTasks: handleDispatchTasks,
       onCancelComposer: handleCancelComposer,
       onCreateTask: handleCreateTask,
       onUpdateTask: handleUpdateTask,
@@ -1535,6 +1609,10 @@ export default function App() {
       snapshot?.lawyerInstructions,
       composerTarget,
       hasCurrentSelection,
+      assistantListenerCount,
+      autoSendTasks,
+      handleToggleAutoSendTasks,
+      handleDispatchTasks,
       handleCancelComposer,
       handleCreateTask,
       handleUpdateTask,
@@ -1551,6 +1629,11 @@ export default function App() {
     () => (snapshot?.lawyerInstructions ?? []).filter((task) => task.status === 'open').length,
     [snapshot?.lawyerInstructions],
   );
+  dispatchTasksRef.current = () => {
+    if (openLawyerTasksCount <= 0 || assistantListenerCount <= 0) return false;
+    void handleDispatchTasks();
+    return true;
+  };
   /**
    * R6: opens a `.redline.docx` file in read-only preview without creating `.asystent.*` or a session.
    * When leaving the live Folio editor, flushes pending edits first via `leave()` so no typing is lost.

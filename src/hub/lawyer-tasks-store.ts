@@ -10,6 +10,7 @@ import type {
   LawyerInstruction,
   LawyerInstructionView,
   SnapshotAnchor,
+  TaskDispatchEvent,
 } from '../core/types';
 import {
   LAWYER_TASK_LIMITS,
@@ -90,6 +91,18 @@ export class LawyerTasksStore {
   private readonly tasks = new Map<string, DocTaskState>();
   /** In-memory undo buffer for recently deleted tasks (capped per doc, never persisted). */
   private readonly recentlyRemoved = new Map<string, Map<string, { item: LawyerInstruction; index: number }>>();
+  /** RAM-only live dispatch queue for `tropword --wait-for-tasks` (never persisted to disk). */
+  private dispatchSeq = 0;
+  private readonly recentDispatches: Array<{ event: TaskDispatchEvent; atMs: number }> = [];
+  private readonly waiters = new Set<{
+    watcherId?: string;
+    docId?: string;
+    resolve: (event: TaskDispatchEvent | null) => void;
+    cleanup: () => void;
+  }>();
+  /** Brief reconnect grace window (3 s) for a watcher whose long-poll chunk just timed out so the green dot never flickers. */
+  private readonly warmWatchers = new Map<string, { docId?: string; timer: ReturnType<typeof setTimeout> }>();
+  private lastReportedListenerCount = 0;
 
   // ------------------------------------------------------------------------------------------------------------------
   // 1A: Live selection (RAM only)
@@ -558,5 +571,154 @@ export class LawyerTasksStore {
     this.selections.delete(docId);
     this.tasks.delete(docId);
     this.recentlyRemoved.delete(docId);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Live push dispatch (`Wyślij do Asystenta` -> `tropword --wait-for-tasks`, Hub RAM only)
+  // ------------------------------------------------------------------------------------------------------------------
+
+  getLastDispatchSeq(): number {
+    return this.dispatchSeq;
+  }
+
+  getListenerCount(docId?: string): number {
+    const activeIds = new Set<string>();
+    let anonymous = 0;
+    for (const waiter of this.waiters) {
+      if (docId && waiter.docId && waiter.docId !== docId) continue;
+      if (waiter.watcherId) activeIds.add(waiter.watcherId);
+      else anonymous += 1;
+    }
+    for (const [watcherId, entry] of this.warmWatchers) {
+      if (docId && entry.docId && entry.docId !== docId) continue;
+      activeIds.add(watcherId);
+    }
+    return activeIds.size + anonymous;
+  }
+
+  private notifyListenerCount(onCountChange?: (count: number) => void): void {
+    if (!onCountChange) return;
+    const count = this.getListenerCount();
+    if (count !== this.lastReportedListenerCount) {
+      this.lastReportedListenerCount = count;
+      onCountChange(count);
+    }
+  }
+
+  private clearWarmWatcher(watcherId: string | undefined): void {
+    if (!watcherId) return;
+    const warm = this.warmWatchers.get(watcherId);
+    if (warm) {
+      clearTimeout(warm.timer);
+      this.warmWatchers.delete(watcherId);
+    }
+  }
+
+  waitForDispatch(options: {
+    docId?: string;
+    afterSeq?: number;
+    watcherId?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    onCountChange?: (count: number) => void;
+  }): Promise<TaskDispatchEvent | null> {
+    const { docId, afterSeq, watcherId, signal, onCountChange } = options;
+    const timeoutMs = Math.max(100, Math.min(options.timeoutMs ?? 25_000, 60_000));
+    const nowMs = Date.now();
+
+    // Prune stale recent dispatches (> 60 s old).
+    while (this.recentDispatches.length > 0 && nowMs - this.recentDispatches[0]!.atMs > 60_000) {
+      this.recentDispatches.shift();
+    }
+
+    // Reconnect clears any prior warm-grace timer for this watcherId.
+    this.clearWarmWatcher(watcherId);
+
+    // If a dispatch already occurred after `afterSeq`, deliver it immediately without parking.
+    if (typeof afterSeq === 'number' && Number.isFinite(afterSeq)) {
+      const pending = this.recentDispatches.find(
+        (entry) => entry.event.dispatchSeq > afterSeq && (!docId || entry.event.docId === docId),
+      );
+      if (pending) {
+        this.notifyListenerCount(onCountChange);
+        return Promise.resolve(pending.event);
+      }
+    }
+
+    if (signal?.aborted) {
+      this.notifyListenerCount(onCountChange);
+      return Promise.resolve(null);
+    }
+
+    return new Promise<TaskDispatchEvent | null>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = (event: TaskDispatchEvent | null, keepWarmOnTimeout: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        this.waiters.delete(entry);
+        if (keepWarmOnTimeout && watcherId) {
+          const graceTimer = setTimeout(() => {
+            this.warmWatchers.delete(watcherId);
+            this.notifyListenerCount(onCountChange);
+          }, 3_000);
+          graceTimer.unref?.();
+          this.warmWatchers.set(watcherId, { docId, timer: graceTimer });
+        } else {
+          this.clearWarmWatcher(watcherId);
+        }
+        this.notifyListenerCount(onCountChange);
+        resolve(event);
+      };
+
+      const onAbort = () => finish(null, false);
+
+      const entry = {
+        watcherId,
+        docId,
+        resolve: (event: TaskDispatchEvent | null) => finish(event, false),
+        cleanup: () => finish(null, false),
+      };
+
+      this.waiters.add(entry);
+      this.notifyListenerCount(onCountChange);
+
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => finish(null, true), timeoutMs);
+      timer.unref?.();
+    });
+  }
+
+  dispatch(
+    input: Omit<TaskDispatchEvent, 'dispatchSeq' | 'dispatchedAt'>,
+    onCountChange?: (count: number) => void,
+    now = new Date(),
+  ): { event: TaskDispatchEvent; deliveredCount: number } {
+    this.dispatchSeq += 1;
+    const event: TaskDispatchEvent = {
+      ...input,
+      dispatchSeq: this.dispatchSeq,
+      dispatchedAt: now.toISOString(),
+    };
+    this.recentDispatches.push({ event, atMs: now.getTime() });
+    while (this.recentDispatches.length > 20) this.recentDispatches.shift();
+
+    const matching = [...this.waiters].filter((w) => !w.docId || w.docId === event.docId);
+    for (const waiter of matching) {
+      waiter.resolve(event);
+    }
+    this.notifyListenerCount(onCountChange);
+    return { event, deliveredCount: matching.length };
+  }
+
+  closeAllWaiters(): void {
+    for (const [, warm] of this.warmWatchers) clearTimeout(warm.timer);
+    this.warmWatchers.clear();
+    for (const waiter of [...this.waiters]) waiter.cleanup();
+    this.waiters.clear();
+    this.lastReportedListenerCount = 0;
   }
 }

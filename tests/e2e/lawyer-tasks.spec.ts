@@ -118,6 +118,29 @@ test('Zadania dla Asystenta: Option B pill, dictation-first composer, MCP inspec
     await expect(page.getByTestId('folio-view')).toHaveAttribute('data-save-status', 'saved');
     expect((await commentsBtn.textContent())?.trim()).toBe(initialCommentCountText);
 
+    // 1b. Live push dispatch: when a watcher attaches to GET /api/instructions/wait, UI flips to "Asystent nasłuchuje"
+    // and clicking "Wyślij do Asystenta (1)" wakes the watcher immediately with the open task!
+    await expect(page.getByTestId('lawyer-tasks-listener-status')).toHaveAttribute('data-listening', 'false');
+    const waitFetch = api<{ ok?: boolean; event?: { tasks: Array<{ seq: number; instruction: string }> } }>(
+      hub,
+      'GET',
+      '/api/instructions/wait?watcherId=e2e_watch_1&timeoutMs=15000',
+    );
+
+    await expect(page.getByTestId('lawyer-tasks-listener-status')).toHaveAttribute('data-listening', 'true', {
+      timeout: 5_000,
+    });
+    const dispatchBtn = page.getByTestId('lawyer-tasks-dispatch');
+    await expect(dispatchBtn).toBeVisible();
+    await expect(dispatchBtn).toContainText('Wyślij do Asystenta (1)');
+    await dispatchBtn.click();
+
+    const waited = await waitFetch;
+    expect(waited.ok).toBe(true);
+    expect(waited.event?.tasks.length).toBe(1);
+    expect(waited.event?.tasks[0]?.seq).toBe(1);
+    expect(waited.event?.tasks[0]?.instruction).toContain('Zmień termin płatności na 21 dni.');
+
     // 2. MCP inspect_document sees both lawyerSelection + lawyerInstructions -> propose_batch links task -> open -> proposed -> accept -> done!
     const insp = await mcp<{
       anchors: Array<{ anchorId: string; stableId?: string; visibleText: string }>;

@@ -987,6 +987,49 @@ class HubApiClient {
     }
     return data as { removedCount: number; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] };
   }
+
+  /** Zadania dla Asystenta: returns how many `--wait-for-tasks` watchers are attached to the Hub. */
+  async getTaskListeners(docId?: string): Promise<{ listenerCount: number; lastDispatchSeq: number }> {
+    const query = docId ? `?docId=${encodeURIComponent(docId)}` : '';
+    const res = await this.authedFetch(`/api/instructions/listeners${query}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { listenerCount: 0, lastDispatchSeq: 0 };
+    return {
+      listenerCount: typeof data.listenerCount === 'number' ? data.listenerCount : 0,
+      lastDispatchSeq: typeof data.lastDispatchSeq === 'number' ? data.lastDispatchSeq : 0,
+    };
+  }
+
+  /** Zadania dla Asystenta: pushes open tasks to all listening `--wait-for-tasks` watchers. */
+  async dispatchLawyerInstructions(
+    docId: string,
+    mode: 'manual' | 'auto' = 'manual',
+  ): Promise<{
+    dispatchSeq: number;
+    listenerCount: number;
+    deliveredCount: number;
+    taskCount: number;
+    dispatchedAt: string;
+    logs?: SessionLogEntry[];
+  }> {
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/instructions/dispatch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(hubErrorText(data.error) || 'Nie udało się wysłać zadań do Asystenta.');
+    }
+    return data as {
+      dispatchSeq: number;
+      listenerCount: number;
+      deliveredCount: number;
+      taskCount: number;
+      dispatchedAt: string;
+      logs?: SessionLogEntry[];
+    };
+  }
 }
 
 export const hubClient = new HubApiClient();

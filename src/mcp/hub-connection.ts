@@ -3,9 +3,11 @@
  * (BEZ-07). The hub publishes `hub-<port>.json` in a per-user 0700 state directory (see hub/discovery.ts).
  */
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { TaskDispatchEvent } from '../core/types';
 import { ensureStateDir, hubStateDir, listHubDescriptors, type HubDescriptor } from '../hub/discovery';
 import { findPackageRoot, freshPrebuilt } from '../hub/prebuilt.mjs';
 
@@ -15,14 +17,17 @@ export interface McpOptions {
   author?: string;
   noOpen: boolean;
   printUrl: boolean;
+  waitForTasks: boolean;
+  docId?: string;
+  afterSeq?: number;
   unknown: string[];
 }
 
-const VALUE_FLAGS = new Set(['--workspace', '--port', '--author']);
+const VALUE_FLAGS = new Set(['--workspace', '--port', '--author', '--doc', '--after-seq']);
 
-/** Parses `--workspace`, `--port`, `--author`, `--no-open`, `--print-url` (also `--flag=value`). Throws a Polish sentence on bad input. */
+/** Parses `--workspace`, `--port`, `--author`, `--no-open`, `--print-url`, `--wait-for-tasks`, `--doc`, `--after-seq`. */
 export function parseMcpArgs(argv: string[], cwd = process.cwd()): McpOptions {
-  const options: McpOptions = { noOpen: false, printUrl: false, unknown: [] };
+  const options: McpOptions = { noOpen: false, printUrl: false, waitForTasks: false, unknown: [] };
   for (let i = 0; i < argv.length; i++) {
     let flag = argv[i];
     let value: string | undefined;
@@ -33,6 +38,7 @@ export function parseMcpArgs(argv: string[], cwd = process.cwd()): McpOptions {
     }
     if (flag === '--no-open') options.noOpen = true;
     else if (flag === '--print-url') options.printUrl = true;
+    else if (flag === '--wait-for-tasks') options.waitForTasks = true;
     else if (VALUE_FLAGS.has(flag)) {
       if (value === undefined) {
         value = argv[i + 1];
@@ -48,6 +54,15 @@ export function parseMcpArgs(argv: string[], cwd = process.cwd()): McpOptions {
           throw new Error(`Nieprawidłowy numer portu „${value}” (oczekiwano liczby 0–65535).`);
         }
         if (port > 0) options.port = port;
+      } else if (flag === '--doc') {
+        if (!value.trim()) throw new Error('Brak wartości dla --doc.');
+        options.docId = value.trim();
+      } else if (flag === '--after-seq') {
+        const seq = Number(value);
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(seq)) {
+          throw new Error(`Nieprawidłowy numer sekwencji --after-seq „${value}” (oczekiwano liczby całkowitej >= 0).`);
+        }
+        options.afterSeq = seq;
       } else {
         options.author = value;
       }
@@ -247,4 +262,55 @@ export async function requestLaunchUrl(hub: HubDescriptor): Promise<string> {
     throw new Error(body.error || `Hub nie wydał adresu (HTTP ${response.status}).`);
   }
   return body.url;
+}
+
+/**
+ * Long-polls `GET /api/instructions/wait` in 25 s chunks with a stable `watcherId` until the lawyer clicks
+ * "Wyślij do Asystenta" (or auto-sends a task), then returns the `TaskDispatchEvent` (or `null` when aborted).
+ */
+export async function waitForDispatchedTasks(
+  hub: HubDescriptor,
+  options: { docId?: string; afterSeq?: number; signal?: AbortSignal; chunkTimeoutMs?: number } = {},
+): Promise<TaskDispatchEvent | null> {
+  const watcherId = crypto.randomBytes(6).toString('hex');
+  const chunkTimeoutMs = options.chunkTimeoutMs ?? 25_000;
+  let afterSeq = options.afterSeq;
+
+  while (!options.signal?.aborted) {
+    const params = new URLSearchParams({
+      watcherId,
+      timeoutMs: String(chunkTimeoutMs),
+    });
+    if (options.docId) params.set('docId', options.docId);
+    if (typeof afterSeq === 'number') params.set('afterSeq', String(afterSeq));
+
+    let response: Response;
+    try {
+      response = await fetch(`${hubBaseUrl(hub)}/api/instructions/wait?${params.toString()}`, {
+        headers: { 'X-LexDocx-Token': hub.token },
+        signal: options.signal,
+      });
+    } catch (err) {
+      if (options.signal?.aborted) return null;
+      throw new Error(
+        `Utracono połączenie z Hubem TropWord na porcie ${hub.port}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    const body = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      event?: TaskDispatchEvent;
+      timeout?: boolean;
+      lastDispatchSeq?: number;
+      error?: string;
+    };
+    if (!response.ok) {
+      throw new Error(body.error || `Hub odrzucił nasłuch zadań (HTTP ${response.status}).`);
+    }
+    if (body.event) return body.event;
+    if (typeof body.lastDispatchSeq === 'number' && afterSeq === undefined) {
+      afterSeq = body.lastDispatchSeq;
+    }
+  }
+  return null;
 }

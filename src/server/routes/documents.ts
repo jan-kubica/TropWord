@@ -315,6 +315,70 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
     }
   });
 
+  // Zadania dla Asystenta: live push dispatch ("Wyślij do Asystenta") & long-poll watcher (`tropword --wait-for-tasks`).
+  app.get('/api/instructions/listeners', requireAuth, (req, res) => {
+    const docId = typeof req.query.docId === 'string' && req.query.docId.trim() ? req.query.docId.trim() : undefined;
+    res.json({
+      ok: true,
+      listenerCount: hub.getTaskListenerCount(docId),
+      lastDispatchSeq: hub.getLastTaskDispatchSeq(),
+    });
+  });
+
+  app.get('/api/instructions/wait', requireAuth, async (req, res) => {
+    const docId = typeof req.query.docId === 'string' && req.query.docId.trim() ? req.query.docId.trim() : undefined;
+    const watcherId = typeof req.query.watcherId === 'string' && /^[A-Za-z0-9_-]{4,40}$/.test(req.query.watcherId)
+      ? req.query.watcherId
+      : undefined;
+    const afterSeqRaw = typeof req.query.afterSeq === 'string' ? Number(req.query.afterSeq) : undefined;
+    const afterSeq = afterSeqRaw !== undefined && Number.isInteger(afterSeqRaw) && afterSeqRaw >= 0 ? afterSeqRaw : undefined;
+    const timeoutRaw = typeof req.query.timeoutMs === 'string' ? Number(req.query.timeoutMs) : undefined;
+    const timeoutMs = timeoutRaw !== undefined && Number.isFinite(timeoutRaw) ? timeoutRaw : 25_000;
+
+    const ac = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) ac.abort();
+    });
+
+    try {
+      const event = await hub.waitForTaskDispatch({
+        docId,
+        afterSeq,
+        watcherId,
+        timeoutMs,
+        signal: ac.signal,
+      });
+      if (res.writableEnded || ac.signal.aborted) return;
+      if (event) {
+        res.json({ ok: true, event });
+      } else {
+        res.json({ ok: true, timeout: true, lastDispatchSeq: hub.getLastTaskDispatchSeq() });
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Błąd oczekiwania na zadania.' });
+      }
+    }
+  });
+
+  app.post('/api/documents/:docId/instructions/dispatch', requireAuth, async (req, res) => {
+    try {
+      const mode = req.body?.mode === 'auto' ? 'auto' : 'manual';
+      const out = await hub.dispatchLawyerInstructions(req.params.docId, mode);
+      res.json({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) });
+    } catch (err) {
+      if (err instanceof DocumentNotFoundError) {
+        res.status(404).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof LawyerTaskValidationError) {
+        res.status(400).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się wysłać zadań do Asystenta.' });
+    }
+  });
+
   app.post('/api/documents/:docId/reset', requireAuth, async (req, res) => {
     try {
       const out = await hub.resetToOriginal(req.params.docId);

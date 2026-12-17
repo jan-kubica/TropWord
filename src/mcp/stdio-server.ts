@@ -20,7 +20,7 @@ import {
   formatMcpToolResult,
   MCP_TOOL_ANNOTATIONS,
 } from './hub-call';
-import { parseMcpArgs, requestLaunchUrl, resolveHub, type McpOptions } from './hub-connection';
+import { parseMcpArgs, requestLaunchUrl, resolveHub, waitForDispatchedTasks, type McpOptions } from './hub-connection';
 
 type HubToolCaller = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -325,12 +325,42 @@ async function printUrl(options: McpOptions) {
   console.log(url);
 }
 
+/**
+ * `--wait-for-tasks` attaches a zero-CPU long-poll listener to the local Hub and exits with the JSON payload
+ * of the next batch sent via "Wyślij do Asystenta" (so background-task-aware agents wake up automatically).
+ */
+async function waitForTasks(options: McpOptions) {
+  const hub = await resolveHub({ ...options, noOpen: true });
+  const ac = new AbortController();
+  const stop = () => ac.abort();
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  console.error(`[tropword] Nasłuchuję na „Zadania dla Asystenta” (Hub 127.0.0.1:${hub.port})…`);
+  try {
+    const event = await waitForDispatchedTasks(hub, {
+      docId: options.docId,
+      afterSeq: options.afterSeq,
+      signal: ac.signal,
+    });
+    if (event) {
+      console.log(JSON.stringify(event, null, 2));
+    }
+  } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+  }
+}
+
 async function main() {
   const options = parseMcpArgs(process.argv.slice(2));
   const callHubTool = createHubToolCaller({ resolveHub: () => resolveHub(options) });
   for (const arg of options.unknown) console.error(`[lex-docx-mcp] Pominięto nieznany argument: ${arg}`);
   if (options.printUrl) {
     await printUrl(options);
+    return;
+  }
+  if (options.waitForTasks) {
+    await waitForTasks(options);
     return;
   }
 

@@ -1086,3 +1086,18 @@ export interface LawyerInstructionView {
   linkedChangeIds?: string[];
   linkedCommentIds?: string[];
 }
+
+/**
+ * RAM-only live dispatch payload sent when the lawyer triggers "Wyślij do Asystenta" (manual batch or auto-send).
+ * Delivered to any attached `tropword --wait-for-tasks` watcher so an idle AI session wakes up automatically.
+ */
+export interface TaskDispatchEvent {
+  dispatchSeq: number;
+  docId: string;
+  fileName: string;
+  docRevision: number;
+  dispatchedAt: string;
+  mode: 'manual' | 'auto';
+  tasks: LawyerInstructionView[];
+  selection?: ActiveSelectionView;
+}

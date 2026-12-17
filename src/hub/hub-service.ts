@@ -464,6 +464,7 @@ export class LexDocxHubService {
   /** R6b-B / R6c / R-WC3: marks the hub closed so no in-flight compare/PDF/watch runs after shutdown, closes watchers and terminates workers. */
   async close(): Promise<void> {
     this.closed = true;
+    this.lawyerTasks.closeAllWaiters();
     this.externalWatch.dispose();
     await Promise.all([terminateCompareWorker(), terminatePdfWorker()]);
   }
@@ -3038,6 +3039,89 @@ export class LexDocxHubService {
       this.emit({ type: 'doc:instructions', docId, payload: { lawyerInstructions: views } });
       return { task: restoredView, lawyerInstructions: views };
     });
+  }
+
+  /** Zadania dla Asystenta: number of active `--wait-for-tasks` listeners connected to the Hub. */
+  getTaskListenerCount(docId?: string): number {
+    return this.lawyerTasks.getListenerCount(docId);
+  }
+
+  /** Zadania dla Asystenta: latest RAM-only dispatch sequence number. */
+  getLastTaskDispatchSeq(): number {
+    return this.lawyerTasks.getLastDispatchSeq();
+  }
+
+  /** Zadania dla Asystenta: parks a long-poll watcher until the lawyer clicks "Wyślij do Asystenta" (or timeout/abort). */
+  waitForTaskDispatch(options: {
+    docId?: string;
+    afterSeq?: number;
+    watcherId?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }): Promise<import('../core/types').TaskDispatchEvent | null> {
+    if (this.closed) return Promise.resolve(null);
+    return this.lawyerTasks.waitForDispatch({
+      ...options,
+      onCountChange: (count) => {
+        this.emit({ type: 'tasks:listeners', payload: { count } });
+      },
+    });
+  }
+
+  /**
+   * Zadania dla Asystenta: flushes open browser edits and wakes all attached `--wait-for-tasks` watchers with the
+   * document's current open tasks (RAM-only bridge signal, never written to .docx/.pdf).
+   */
+  async dispatchLawyerInstructions(
+    docId: string,
+    mode: 'manual' | 'auto' = 'manual',
+  ): Promise<{
+    dispatchSeq: number;
+    listenerCount: number;
+    deliveredCount: number;
+    taskCount: number;
+    dispatchedAt: string;
+  }> {
+    return this.withWindowsFlushed(docId, () =>
+      this.enqueueForDoc(docId, async () => {
+        const session = this.sessions.get(docId);
+        if (!session) throw new DocumentNotFoundError(docId);
+        const snapshot = await this.snapshotOf(session, 'none');
+        const openTasks = (snapshot.lawyerInstructions ?? []).filter((task) => task.status === 'open');
+        if (openTasks.length === 0) {
+          throw new LawyerTaskValidationError('Brak otwartych zadań dla Asystenta do wysłania.');
+        }
+        const listenerCount = this.lawyerTasks.getListenerCount(docId);
+        const selection = this.lawyerTasks.getActiveSelection(docId, snapshot.anchors);
+        const { event, deliveredCount } = this.lawyerTasks.dispatch(
+          {
+            docId,
+            fileName: session.projection.fileName,
+            docRevision: session.projection.docRevision,
+            mode,
+            tasks: openTasks,
+            ...(selection ? { selection } : {}),
+          },
+          (count) => {
+            this.emit({ type: 'tasks:listeners', payload: { count } });
+          },
+        );
+        // Privacy guard: NEVER log instruction text, quote text, or internal `li_` ids in session logs.
+        this.appendLog(docId, {
+          tool: 'lawyer_task',
+          status: 'applied',
+          summary: `Wysłano zadania dla Asystenta (liczba: ${openTasks.length}).`,
+        });
+        this.persistSession(session);
+        return {
+          dispatchSeq: event.dispatchSeq,
+          listenerCount,
+          deliveredCount,
+          taskCount: openTasks.length,
+          dispatchedAt: event.dispatchedAt,
+        };
+      }),
+    );
   }
 
   /** Zadania dla Asystenta (1B): clears all completed (`done`) private tasks. */

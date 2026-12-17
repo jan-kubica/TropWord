@@ -19,6 +19,7 @@ import {
   MapPin,
   Pencil,
   RotateCcw,
+  Send,
   Trash2,
 } from 'lucide-react';
 import type { LawyerInstructionView } from '../../core/types';
@@ -37,6 +38,12 @@ export interface LawyerTasksSectionProps {
   tasks: readonly LawyerInstructionView[];
   composerTarget: TaskComposerTarget | null;
   hasCurrentSelection: boolean;
+  /** Number of active `tropword --wait-for-tasks` watchers listening on the local Hub. */
+  assistantListenerCount?: number;
+  /** When true and a watcher is listening, submitting a new task immediately dispatches it to the Assistant. */
+  autoSendTasks?: boolean;
+  onToggleAutoSend?: (enabled: boolean) => void;
+  onDispatchTasks?: () => Promise<boolean>;
   onCancelComposer: () => void;
   onCreateTask: (instruction: string, target: TaskComposerTarget) => Promise<boolean>;
   onUpdateTask: (id: string, patch: { instruction?: string; done?: boolean; expectedUpdatedAt?: string }) => Promise<boolean>;
@@ -62,6 +69,10 @@ export function LawyerTasksSection({
   tasks,
   composerTarget,
   hasCurrentSelection,
+  assistantListenerCount = 0,
+  autoSendTasks = false,
+  onToggleAutoSend,
+  onDispatchTasks,
   onCancelComposer,
   onCreateTask,
   onUpdateTask,
@@ -77,6 +88,7 @@ export function LawyerTasksSection({
   const [showDone, setShowDone] = useState(false);
   const [draft, setDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [dispatching, setDispatching] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -116,7 +128,19 @@ export function LawyerTasksSection({
   if (tasks.length === 0 && !composerTarget) return null;
 
   const activeTasks = tasks.filter((task) => task.status !== 'done');
+  const openTasks = tasks.filter((task) => task.status === 'open');
   const doneTasks = tasks.filter((task) => task.status === 'done');
+  const hasListener = assistantListenerCount > 0;
+
+  const triggerDispatch = async () => {
+    if (!onDispatchTasks || dispatching || openTasks.length === 0) return;
+    setDispatching(true);
+    try {
+      await onDispatchTasks();
+    } finally {
+      setDispatching(false);
+    }
+  };
 
   const submitComposer = async () => {
     if (!composerTarget || submitting) return;
@@ -384,21 +408,74 @@ export function LawyerTasksSection({
         </button>
 
         {activeTasks.length > 0 && (
-          <button
-            type="button"
-            data-testid="lawyer-tasks-copy-all"
-            onClick={() => onCopyAllForAssistant(activeTasks)}
-            title="Skopiuj listę otwartych zadań w Markdown do wklejenia w czacie Asystenta"
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ui text-[11px] font-medium action-secondary transition-colors shrink-0"
-          >
-            <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
-            <span>Kopiuj dla Asystenta ({activeTasks.length})</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {onDispatchTasks && openTasks.length > 0 && hasListener && (
+              <button
+                type="button"
+                data-testid="lawyer-tasks-dispatch"
+                disabled={dispatching}
+                onClick={() => void triggerDispatch()}
+                title="Wyślij otwarte zadania do nasłuchującego Asystenta (⌘⇧↵)"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ui text-[11px] font-medium action-primary transition-colors shrink-0"
+              >
+                <Send className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>{dispatching ? 'Wysyłanie…' : `Wyślij do Asystenta (${openTasks.length})`}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="lawyer-tasks-copy-all"
+              onClick={() => onCopyAllForAssistant(activeTasks)}
+              title="Skopiuj listę otwartych zadań w Markdown do wklejenia w czacie Asystenta"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ui text-[11px] font-medium action-secondary transition-colors shrink-0"
+            >
+              <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>{hasListener ? `Kopiuj (${activeTasks.length})` : `Kopiuj dla Asystenta (${activeTasks.length})`}</span>
+            </button>
+          </div>
         )}
       </div>
 
       {expanded && (
         <div className="p-2 space-y-2">
+          {(hasListener || openTasks.length > 0) && (
+            <div
+              data-testid="lawyer-tasks-listener-bar"
+              className="px-2 py-1 rounded-ui bg-paper/70 border border-rule/80 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-muted"
+            >
+              <span
+                data-testid="lawyer-tasks-listener-status"
+                data-listening={hasListener ? 'true' : 'false'}
+                title={
+                  hasListener
+                    ? 'Asystent AI nasłuchuje na Twoje zadania (tropword --wait-for-tasks). Kliknij „Wyślij do Asystenta” lub naciśnij ⌘⇧↵.'
+                    : 'Żaden Asystent nie nasłuchuje w tle. Napisz na czacie „nasłuchuj na zadania” (uruchomi tropword --wait-for-tasks) albo użyj „Kopiuj dla Asystenta”.'
+                }
+                className="inline-flex items-center gap-1.5 min-w-0"
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ background: hasListener ? 'var(--s-ok)' : 'var(--border)' }}
+                  aria-hidden="true"
+                />
+                <span className={hasListener ? 'text-heading font-medium truncate' : 'truncate'}>
+                  {hasListener ? 'Asystent nasłuchuje' : 'Brak nasłuchu w czacie'}
+                </span>
+              </span>
+              {hasListener && onToggleAutoSend && (
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0">
+                  <input
+                    type="checkbox"
+                    data-testid="lawyer-tasks-autosend"
+                    checked={autoSendTasks}
+                    onChange={(e) => onToggleAutoSend(e.target.checked)}
+                    className="rounded border-edge"
+                  />
+                  <span>Wysyłaj od razu</span>
+                </label>
+              )}
+            </div>
+          )}
           {composerTarget && (
             <div
               data-testid="task-composer"
