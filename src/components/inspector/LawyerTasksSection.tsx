@@ -7,7 +7,7 @@
  * - Designed to fit cleanly in 272 px narrow split-screen without horizontal overflow.
  * - Never uses Word-comment terminology ("komentarz", "wątek", "uwaga", "polecenia"); icon is strictly ListTodo.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -57,6 +57,9 @@ export interface LawyerTasksSectionProps {
   onCopyAllForAssistant: (tasks: readonly LawyerInstructionView[]) => void;
   onJumpToTask: (task: LawyerInstructionView) => void;
   onJumpToLinkedChange: (changeId: string) => void;
+  onJumpToLinkedComment?: (commentId: string) => void;
+  /** Optional ref populated by LawyerTasksSection so App can confirm discarding a >80-char draft before retargeting. */
+  confirmDiscardDraftRef?: MutableRefObject<(() => boolean) | null>;
 }
 
 function statusPillProps(status: LawyerInstructionView['status']): { label: string; className: string } {
@@ -86,6 +89,8 @@ export function LawyerTasksSection({
   onCopyAllForAssistant,
   onJumpToTask,
   onJumpToLinkedChange,
+  onJumpToLinkedComment,
+  confirmDiscardDraftRef,
 }: LawyerTasksSectionProps) {
   const anchorLabel = useAnchorLabeler();
   const [expanded, setExpanded] = useState(true);
@@ -99,6 +104,23 @@ export function LawyerTasksSection({
   const [busyId, setBusyId] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const editRef = useRef<HTMLTextAreaElement>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  useEffect(() => {
+    if (!confirmDiscardDraftRef) return;
+    confirmDiscardDraftRef.current = () => {
+      if (draftRef.current.trim().length <= 80) return true;
+      const discard = window.confirm('Odrzucić wpisaną treść zadania dla Asystenta?');
+      if (!discard) {
+        window.requestAnimationFrame(() => composerRef.current?.focus());
+      }
+      return discard;
+    };
+    return () => {
+      confirmDiscardDraftRef.current = null;
+    };
+  }, [confirmDiscardDraftRef]);
 
   // Auto-expand, reset stale draft on target change, and focus textarea whenever the composer opens.
   const prevTargetKeyRef = useRef<string | null>(null);
@@ -184,6 +206,7 @@ export function LawyerTasksSection({
       ? humanLocationLabel(task.locationLabel, task.anchorId, anchorLabel)
       : task.locationLabel || 'Dokument';
     const linkedChangeId = task.linkedChangeIds?.[0];
+    const linkedCommentId = task.linkedCommentIds?.[0];
 
     return (
       <div
@@ -221,10 +244,26 @@ export function LawyerTasksSection({
         {task.anchorState === 'text_changed' && (
           <div
             data-testid="task-anchor-warning"
-            className="px-2 py-1 rounded-ui bg-check-soft border border-check-strong/50 text-[11px] leading-4 text-check flex items-start gap-1.5"
+            className="px-2 py-1.5 rounded-ui bg-check-soft border border-check-strong/50 text-[11px] leading-4 text-check space-y-1"
           >
-            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>Treść tego fragmentu zmieniła się od czasu przypięcia.</span>
+            <div className="flex items-start gap-1.5">
+              <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>Treść tego fragmentu zmieniła się od czasu przypięcia.</span>
+            </div>
+            <button
+              type="button"
+              data-testid="task-repin-btn"
+              disabled={!hasCurrentSelection || isBusy}
+              title="Zaznacz aktualny fragment w dokumencie i kliknij, aby odświeżyć przypięcie"
+              onClick={() => {
+                setBusyId(task.id);
+                void onRepinTask(task).finally(() => setBusyId(null));
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ui bg-paper text-ink border border-check-strong/60 hover:bg-surface text-[11px] font-medium transition-colors"
+            >
+              <MapPin className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Przypnij do zaznaczenia</span>
+            </button>
           </div>
         )}
 
@@ -320,6 +359,17 @@ export function LawyerTasksSection({
                 className="inline-flex items-center gap-0.5 font-medium text-check hover:underline"
               >
                 <span>Zobacz zmianę</span>
+                <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+              </button>
+            )}
+            {linkedCommentId && onJumpToLinkedComment && (
+              <button
+                type="button"
+                data-testid="task-see-comment-btn"
+                onClick={() => onJumpToLinkedComment(linkedCommentId)}
+                className="inline-flex items-center gap-0.5 font-medium text-check hover:underline"
+              >
+                <span>Zobacz komentarz</span>
                 <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
               </button>
             )}
@@ -551,6 +601,9 @@ export function LawyerTasksSection({
                     type="button"
                     data-testid="task-composer-cancel"
                     onClick={() => {
+                      if (draft.trim().length > 80 && !window.confirm('Odrzucić wpisaną treść zadania dla Asystenta?')) {
+                        return;
+                      }
                       setDraft('');
                       onCancelComposer();
                     }}

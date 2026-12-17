@@ -13,8 +13,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { LawyerInstructionView } from '../core/types';
 import { formatSelectionReference, formatTasksForAssistant } from '../core/lawyer-tasks';
 import { buildTaskMarkerCss } from './task-marker-style';
-import { isFolioAppShortcut } from './folio-shortcuts';
+import { isFolioAppShortcut, shouldIgnoreAssignShortcutElement } from './folio-shortcuts';
 import { InspectorPanel } from './InspectorPanel';
+import { LawyerTasksSection } from './inspector/LawyerTasksSection';
+import { pushNotice, resetNoticeStoreForTests } from '../app/notice-store';
 import { captureBodySelection, findPassageRangeInParagraph, type CapturePmNode } from './selection-capture';
 import { computeSelectionPillPosition } from './SelectionTaskOverlay';
 
@@ -137,6 +139,55 @@ test('isFolioAppShortcut whitelists ⌘⇧. (`Period`) and never binds ⌘⇧L',
     isFolioAppShortcut({ metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, key: 'L', code: 'KeyL' }),
     false,
   );
+  assert.equal(shouldIgnoreAssignShortcutElement({ tagName: 'INPUT' }, false), true);
+  assert.equal(shouldIgnoreAssignShortcutElement({ tagName: 'TEXTAREA' }, false), true);
+  assert.equal(shouldIgnoreAssignShortcutElement({ tagName: 'SELECT' }, false), true);
+  assert.equal(shouldIgnoreAssignShortcutElement({ tagName: 'DIV', isContentEditable: true }, false), true);
+  assert.equal(shouldIgnoreAssignShortcutElement({ tagName: 'DIV', isContentEditable: true }, true), false);
+  assert.equal(shouldIgnoreAssignShortcutElement({ tagName: 'BODY', isContentEditable: false }, false), false);
+});
+
+test('LawyerTasksSection shows re-pin button on text_changed and jump button on comment-linked tasks', () => {
+  const noop = {
+    composerTarget: null,
+    hasCurrentSelection: true,
+    onCancelComposer: () => undefined,
+    onCreateTask: async () => true,
+    onUpdateTask: async () => true,
+    onRepinTask: async () => true,
+    onDeleteTask: async () => undefined,
+    onClearDone: async () => undefined,
+    onCopyAllForAssistant: () => undefined,
+    onJumpToTask: () => undefined,
+    onJumpToLinkedChange: () => undefined,
+    onJumpToLinkedComment: () => undefined,
+  };
+  const htmlChanged = renderToStaticMarkup(
+    createElement(LawyerTasksSection, {
+      ...noop,
+      tasks: [makeTask(1, { anchorState: 'text_changed' })],
+    }),
+  );
+  assert.equal(htmlChanged.includes('data-testid="task-anchor-warning"'), true);
+  assert.equal(htmlChanged.includes('data-testid="task-repin-btn"'), true);
+  assert.equal(htmlChanged.includes('Przypnij do zaznaczenia'), true);
+
+  // Comment-linked open/visible card shows "Zobacz komentarz" when linkedCommentIds is present.
+  const htmlCommentLinked = renderToStaticMarkup(
+    createElement(LawyerTasksSection, {
+      ...noop,
+      tasks: [makeTask(2, { linkedCommentIds: ['cmt_1'] })],
+    }),
+  );
+  assert.equal(htmlCommentLinked.includes('data-testid="task-see-comment-btn"'), true);
+  assert.equal(htmlCommentLinked.includes('Zobacz komentarz'), true);
+
+  // Consecutive pushNotice calls in the same millisecond produce distinct monotonic ids.
+  resetNoticeStoreForTests();
+  const id1 = pushNotice('Usunięto zadanie #1.');
+  const id2 = pushNotice('Usunięto zadanie #2.');
+  assert.ok(id2 > id1);
+  resetNoticeStoreForTests();
 });
 
 test('captureBodySelection skips tracked deletion marks and findPassageRangeInParagraph maps quote to PM range', () => {

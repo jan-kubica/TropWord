@@ -132,7 +132,7 @@ import type { CapturedBodySelection } from './components/selection-capture';
 import type { LawyerTasksSectionProps, TaskComposerTarget } from './components/inspector/LawyerTasksSection';
 import { isDarkThemeActive, toggleThemePreference } from './theme';
 import { NoticeHost } from './components/NoticeHost';
-import { dismissNotice, dismissNoticeIf, pushNotice } from './app/notice-store';
+import { dismissNotice, dismissNoticeIf, getNoticeSnapshot, pushNotice } from './app/notice-store';
 import { useCompareFlow } from './app/useCompareFlow';
 import {
   INSPECTOR_WIDTH_DEFAULT,
@@ -211,6 +211,9 @@ export default function App() {
   const [assistantListenerCount, setAssistantListenerCount] = useState(0);
   const [hasCurrentSelection, setHasCurrentSelection] = useState(false);
   const [composerTarget, setComposerTarget] = useState<TaskComposerTarget | null>(null);
+  const confirmDiscardComposerDraftRef = useRef<(() => boolean) | null>(null);
+  const deletedTaskUndoStackRef = useRef<Array<{ docId: string; taskId: string; seq: number }>>([]);
+  const deleteUndoNoticeIdRef = useRef<number | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isAuditing, setIsAuditing] = useState(false);
 
@@ -825,6 +828,8 @@ export default function App() {
     setHubSessionLost((lost) => (lost && lost.docId !== currentDocId ? null : lost));
     setComposerTarget(null);
     setHasCurrentSelection(false);
+    deletedTaskUndoStackRef.current = [];
+    deleteUndoNoticeIdRef.current = null;
     if (!currentDocId) return;
     try {
       window.sessionStorage.setItem(WINDOW_DOC_KEY, currentDocId);
@@ -1388,15 +1393,25 @@ export default function App() {
 
   const handleRequestAssignTask = useStableHandler((selection: CapturedBodySelection) => {
     if (redlinePreview || !model) return;
-    setSidebarOpen(true);
-    setInspectorTab('changes');
-    setComposerTarget({
+    const nextTarget: TaskComposerTarget = {
       stableIds: selection.stableIds,
       quote: selection.quote,
       ...(selection.prefix ? { prefix: selection.prefix } : {}),
       ...(selection.suffix ? { suffix: selection.suffix } : {}),
       locationLabel: resolveSelectionLocationLabel(selection),
-    });
+    };
+    const sameTarget =
+      composerTarget !== null &&
+      composerTarget.stableIds.join(',') === nextTarget.stableIds.join(',') &&
+      composerTarget.quote === nextTarget.quote &&
+      (composerTarget.prefix ?? '') === (nextTarget.prefix ?? '') &&
+      (composerTarget.suffix ?? '') === (nextTarget.suffix ?? '');
+    if (composerTarget && !sameTarget && confirmDiscardComposerDraftRef.current && !confirmDiscardComposerDraftRef.current()) {
+      return;
+    }
+    setSidebarOpen(true);
+    setInspectorTab('changes');
+    setComposerTarget(nextTarget);
   });
 
   const handleCopySelectionReference = useStableHandler((selection: CapturedBodySelection) => {
@@ -1503,23 +1518,59 @@ export default function App() {
     }
   });
 
+  const showDeleteUndoNotice = useStableHandler((docId: string, restoredSeq?: number) => {
+    const stack = deletedTaskUndoStackRef.current.filter((entry) => entry.docId === docId);
+    deletedTaskUndoStackRef.current = stack;
+    if (stack.length === 0) {
+      deleteUndoNoticeIdRef.current = null;
+      if (restoredSeq !== undefined) {
+        notify(`Przywrócono zadanie #${restoredSeq}.`);
+      }
+      return;
+    }
+    const latest = stack[stack.length - 1];
+    const seqList = stack.map((entry) => `#${entry.seq}`).join(', ');
+    const message =
+      restoredSeq !== undefined
+        ? `Przywrócono zadanie #${restoredSeq}. Nadal możesz cofnąć: ${seqList}.`
+        : stack.length === 1
+          ? `Usunięto zadanie #${latest.seq}.`
+          : `Usunięto ${polishCount(stack.length, 'zadanie', 'zadania', 'zadań')} (${seqList}).`;
+    deleteUndoNoticeIdRef.current = pushNotice(message, 'info', {
+      label: 'Cofnij',
+      onClick: () => {
+        const currentStack = deletedTaskUndoStackRef.current.filter((entry) => entry.docId === docId);
+        const popped = currentStack.pop();
+        deletedTaskUndoStackRef.current = currentStack;
+        if (!popped) return;
+        void hubClient
+          .restoreLawyerInstruction(docId, popped.taskId)
+          .then((restored) => {
+            applyInstructionsList(docId, restored.lawyerInstructions, restored.logs);
+            showDeleteUndoNotice(docId, popped.seq);
+          })
+          .catch(() => {
+            deletedTaskUndoStackRef.current = [];
+            deleteUndoNoticeIdRef.current = null;
+            notify('Nie udało się przywrócić usuniętego zadania.', 'error');
+          });
+      },
+    });
+  });
+
   const handleDeleteTask = useStableHandler(async (task: LawyerInstructionView): Promise<void> => {
     if (!model) return;
     const docId = model.docId;
     try {
       const out = await hubClient.deleteLawyerInstruction(docId, task.id);
       applyInstructionsList(docId, out.lawyerInstructions, out.logs);
-      notify(`Usunięto zadanie #${task.seq}.`, 'info', {
-        label: 'Cofnij',
-        onClick: () => {
-          void hubClient
-            .restoreLawyerInstruction(docId, task.id)
-            .then((restored) => {
-              applyInstructionsList(docId, restored.lawyerInstructions, restored.logs);
-            })
-            .catch(() => notify('Nie udało się przywrócić usuniętego zadania.', 'error'));
-        },
-      });
+      const undoStillVisible =
+        deleteUndoNoticeIdRef.current !== null && getNoticeSnapshot()?.id === deleteUndoNoticeIdRef.current;
+      const baseStack = undoStillVisible
+        ? deletedTaskUndoStackRef.current.filter((entry) => entry.docId === docId && entry.taskId !== task.id)
+        : [];
+      deletedTaskUndoStackRef.current = [...baseStack, { docId, taskId: task.id, seq: task.seq }];
+      showDeleteUndoNotice(docId);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Nie udało się usunąć zadania dla Asystenta.', 'error');
     }
@@ -1589,6 +1640,30 @@ export default function App() {
     handleJumpToAnchor(matched.anchorId, matched.changeId);
   });
 
+  const handleJumpToLinkedComment = useStableHandler((commentId: string) => {
+    const matched = snapshot?.comments.find((c) => c.id === commentId || c.stableId === commentId);
+    if (!matched) {
+      notify('Powiązany komentarz został już usunięty.');
+      return;
+    }
+    if (matched.author !== 'Asystent' && reviewScope === 'assistant') {
+      onChangeReviewScope('all');
+    } else if (reviewScope === 'needs_attention' && !matched.needsVerification) {
+      onChangeReviewScope('all');
+    }
+    if (matched.anchorId) {
+      handleJumpToAnchor(matched.anchorId);
+    }
+    window.requestAnimationFrame(() => {
+      const card = document.querySelector(
+        `[data-testid="inspector-comment-card"][data-comment-id="${CSS.escape(matched.id)}"]`,
+      );
+      if (card instanceof HTMLElement) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+  });
+
   const handleCancelComposer = useStableHandler(() => {
     setComposerTarget(null);
     window.requestAnimationFrame(() => {
@@ -1614,6 +1689,8 @@ export default function App() {
       onCopyAllForAssistant: handleCopyAllTasks,
       onJumpToTask: handleJumpToTask,
       onJumpToLinkedChange: handleJumpToLinkedChange,
+      onJumpToLinkedComment: handleJumpToLinkedComment,
+      confirmDiscardDraftRef: confirmDiscardComposerDraftRef,
     }),
     [
       snapshot?.lawyerInstructions,
@@ -1632,6 +1709,7 @@ export default function App() {
       handleCopyAllTasks,
       handleJumpToTask,
       handleJumpToLinkedChange,
+      handleJumpToLinkedComment,
     ],
   );
 

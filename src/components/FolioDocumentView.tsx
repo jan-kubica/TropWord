@@ -68,7 +68,7 @@ import {
   SelectionTaskOverlay,
   type SelectionPillPosition,
 } from './SelectionTaskOverlay';
-import { isFolioAppShortcut } from './folio-shortcuts';
+import { isFolioAppShortcut, shouldIgnoreAssignShortcutElement } from './folio-shortcuts';
 
 export { isFolioAppShortcut };
 
@@ -610,8 +610,17 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
       if (isAssignShortcut) {
         if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
         const activeEl = document.activeElement instanceof Element ? document.activeElement : null;
-        if (activeEl && isNonBody(activeEl)) return;
-        if (activeEl?.closest?.('[data-tw-task-ui]')) return;
+        const focusEl = activeEl ?? target;
+        if (focusEl && isNonBody(focusEl)) return;
+        if (focusEl?.closest?.('[data-tw-task-ui]')) return;
+        if (
+          shouldIgnoreAssignShortcutElement(
+            focusEl as HTMLElement | null,
+            Boolean(focusEl && wrapper.current?.contains(focusEl)),
+          )
+        ) {
+          return;
+        }
         const captured = captureLiveSelection() ?? latestSelectionRef.current;
         if (captured) {
           event.preventDefault();

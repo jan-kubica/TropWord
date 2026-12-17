@@ -18,3 +18,18 @@ export function isFolioAppShortcut(
     || (event.shiftKey && !event.altKey && (event.code === 'Period' || event.key === '.' || event.key === '>'))
   );
 }
+
+/**
+ * Returns true when `⌘⇧.` ("Zleć Asystentowi") must stay idle because focus sits in a form field
+ * (e.g. Inspector search input, comment reply box) or a contenteditable outside the Folio body editor.
+ */
+export function shouldIgnoreAssignShortcutElement(
+  el: { tagName?: string; isContentEditable?: boolean } | null,
+  insideEditor: boolean,
+): boolean {
+  if (!el) return false;
+  const tag = (el.tagName ?? '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (el.isContentEditable && !insideEditor) return true;
+  return false;
+}

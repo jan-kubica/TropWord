@@ -278,3 +278,119 @@ test('Zadania dla Asystenta: Option B pill, dictation-first composer, MCP inspec
     await hub.stop();
   }
 });
+
+test('lawyer tasks QA polish: ⌘⇧. idle in search input, stacked delete undo, text_changed repin, retarget draft confirm, comment jump', async ({
+  page,
+}) => {
+  const hub = await startHub(['recenzja-lo']);
+  const modKey = process.platform === 'darwin' ? 'Meta' : 'Control';
+  try {
+    const opened = await api<{ docId: string }>(hub, 'POST', '/api/documents/open', {
+      filePath: 'recenzja-lo.docx',
+    });
+    const docId = opened.docId;
+
+    await openAndWait(page, hub.launchUrl, 1440, 900);
+
+    // 1. ⌘⇧. must NOT open composer while Inspector search input has focus.
+    await dragSelectInBodyParagraph(page, '14 dni');
+    await expect(page.getByTestId('selection-task-pill')).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId('inspector-filter-toggle').click();
+    const searchInput = page.getByTestId('review-search-input');
+    await expect(searchInput).toBeVisible();
+    await searchInput.focus();
+    await page.keyboard.press(`${modKey}+Shift+Period`);
+    await expect(page.getByTestId('task-composer')).toHaveCount(0);
+    await page.getByTestId('inspector-filter-toggle').click();
+
+    // 2. Retargeting a >80-char unsaved dictation draft asks for confirmation and preserves draft when dismissed.
+    await dragSelectInBodyParagraph(page, '14 dni');
+    await page.getByTestId('selection-pill-assign').click();
+    const composer = page.getByTestId('task-composer-textarea');
+    const longDraft =
+      'Proszę bardzo dokładnie doprecyzować termin płatności oraz dodać zastrzeżenie o odsetkach ustawowych za opóźnienie w transakcjach handlowych.';
+    await composer.fill(longDraft);
+
+    let confirmCount = 0;
+    page.once('dialog', async (dialog) => {
+      confirmCount += 1;
+      await dialog.dismiss();
+    });
+    await dragSelectInBodyParagraph(page, 'dwóch');
+    await page.getByTestId('selection-pill-assign').click();
+    expect(confirmCount).toBe(1);
+    await expect(composer).toHaveValue(longDraft);
+
+    // Submit task #1 and add task #2.
+    await composer.press(`${modKey}+Enter`);
+    await expect(page.getByTestId('task-card')).toHaveCount(1, { timeout: 5_000 });
+
+    await dragSelectInBodyParagraph(page, 'dwóch');
+    await page.getByTestId('selection-pill-assign').click();
+    await page.getByTestId('task-composer-textarea').fill('Drugie zadanie do testu cofania.');
+    await page.getByTestId('task-composer-textarea').press(`${modKey}+Enter`);
+    await expect(page.getByTestId('task-card')).toHaveCount(2, { timeout: 5_000 });
+
+    // 3. Delete #1 then immediately delete #2 -> clicking Cofnij twice restores BOTH #2 and #1 with exact seqs.
+    await page.locator('[data-testid="task-card"]').filter({ hasText: '#1' }).getByTestId('task-delete-btn').click();
+    await expect(page.getByTestId('task-card')).toHaveCount(1, { timeout: 5_000 });
+    await page.locator('[data-testid="task-card"]').filter({ hasText: '#2' }).getByTestId('task-delete-btn').click();
+    await expect(page.getByTestId('task-card')).toHaveCount(0, { timeout: 5_000 });
+
+    await expect(page.getByTestId('info-toast-action')).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId('info-toast-action').click(); // restores #2
+    await expect(page.getByTestId('task-card')).toHaveCount(1, { timeout: 5_000 });
+    await expect(page.getByTestId('task-card').first()).toContainText('#2');
+    await expect(page.getByTestId('info-toast-action')).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId('info-toast-action').click(); // restores #1
+    await expect(page.getByTestId('task-card')).toHaveCount(2, { timeout: 5_000 });
+    await expect(page.locator('[data-testid="task-card"]').filter({ hasText: '#1' })).toHaveCount(1);
+    await expect(page.locator('[data-testid="task-card"]').filter({ hasText: '#2' })).toHaveCount(1);
+
+    // 4. Comment-linked task shows "Zobacz komentarz" in Zaproponowane group.
+    const insp = await mcp<{
+      anchors: Array<{ anchorId: string; stableId?: string; visibleText: string }>;
+      lawyerInstructions?: Array<{ id: string; seq: number }>;
+    }>(hub, 'inspect_document', { docId });
+    const task2 = insp.lawyerInstructions!.find((t) => t.seq === 2)!;
+    const targetAnchor = insp.anchors.find((a) => a.visibleText.includes('dwóch'))!;
+    const commentRes = await mcp<{ status: string }>(hub, 'propose_comment', {
+      docId,
+      anchorId: targetAnchor.stableId!,
+      quote: 'dwóch',
+      body: 'Komentarz Asystenta powiązany z zadaniem #2.',
+      category: 'suggestion',
+      instructionIds: [task2.id],
+    });
+    expect(commentRes.status).toBe('applied');
+    const proposedToggle = page.getByTestId('lawyer-tasks-proposed-toggle');
+    await expect(proposedToggle).toContainText('Zaproponowane (1)', { timeout: 10_000 });
+    await proposedToggle.click();
+    const seeCommentBtn = page.getByTestId('lawyer-tasks-proposed-group').getByTestId('task-see-comment-btn');
+    await expect(seeCommentBtn).toBeVisible();
+    await seeCommentBtn.click();
+    await expect(page.getByTestId('inspector-comment-card').first()).toBeVisible();
+
+    // 5. Editing the pinned paragraph triggers text_changed warning WITH a working "Przypnij do zaznaczenia" button.
+    const para1 = page
+      .locator('.lexdocx-folio .layout-page .layout-page-content .layout-paragraph[data-para-id]')
+      .filter({ hasText: '14 dni' })
+      .first();
+    await para1.scrollIntoViewIfNeeded();
+    await dragSelectInBodyParagraph(page, '14 dni');
+    await page.keyboard.insertText('30 dni');
+    await expect(page.getByTestId('folio-save-status').getByText('Poprawki zapisane w Hubie')).toBeVisible({
+      timeout: 15_000,
+    });
+    const anchorWarning = page.getByTestId('task-anchor-warning');
+    await expect(anchorWarning).toBeVisible({ timeout: 10_000 });
+    const repinBtn = anchorWarning.getByTestId('task-repin-btn');
+    await expect(repinBtn).toBeVisible();
+    await dragSelectInBodyParagraph(page, '30 dni');
+    await expect(repinBtn).toBeEnabled({ timeout: 5_000 });
+    await repinBtn.click();
+    await expect(page.getByTestId('task-anchor-warning')).toHaveCount(0, { timeout: 10_000 });
+  } finally {
+    await hub.stop();
+  }
+});

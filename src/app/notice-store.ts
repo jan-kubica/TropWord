@@ -14,6 +14,7 @@ export interface NoticeBanner {
 }
 
 let current: NoticeBanner | null = null;
+let nextNoticeId = 0;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -37,12 +38,14 @@ export function getNoticeSnapshot(): NoticeBanner | null {
   return current;
 }
 
-export function pushNotice(message: string, kind: 'info' | 'error' = 'info', action?: NoticeAction): void {
-  const id = Date.now();
+export function pushNotice(message: string, kind: 'info' | 'error' = 'info', action?: NoticeAction): number {
+  nextNoticeId = Math.max(nextNoticeId + 1, Date.now());
+  const id = nextNoticeId;
   set({ id, kind, message, ...(action ? { action } : {}) });
   setTimeout(() => {
     if (current?.id === id) set(null);
   }, kind === 'error' ? 7000 : action ? 6000 : 3500);
+  return id;
 }
 
 export function dismissNotice(): void {
