@@ -225,7 +225,7 @@ export function LawyerTasksSection({
         )}
 
         {task.quote && (
-          <p className="text-meta text-muted italic line-clamp-2 break-words border-l-2 border-task/40 pl-2">
+          <p className="text-meta text-muted italic line-clamp-2 break-words border-l border-rule pl-2">
             „{task.quote}”
           </p>
         )}
@@ -421,7 +421,7 @@ export function LawyerTasksSection({
               </div>
 
               {composerTarget.quote && (
-                <p className="text-meta text-muted italic truncate border-l-2 border-task/40 pl-2">
+                <p className="text-meta text-muted italic truncate border-l border-rule pl-2">
                   „{composerTarget.quote}”
                 </p>
               )}
