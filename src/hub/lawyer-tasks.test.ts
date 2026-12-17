@@ -599,3 +599,33 @@ test('Reopen clears resolved linked comment thread, delete+restore preserves ver
     assert.equal(/\bp_\d{3,}\b/.test(entry.summary), false, `summary leaked raw anchorId: ${entry.summary}`);
   }
 });
+
+test('Comment-linked task persists commentIdentities in session.json and stays proposed across Hub restart', async (t) => {
+  const { dir, hub, docId, fixtureName, inspect } = await setupFixtureHub(t, 'recenzja-lo.docx');
+  const snap = await inspect();
+  const pay = snap.anchors.find((a) => a.visibleText.includes('14 dni'))!;
+  assert.ok(pay?.stableId);
+
+  const created = await hub.createLawyerInstruction(docId, {
+    instruction: 'Skomentuj termin płatności.',
+    anchor: { stableIds: [pay.stableId!], quote: '14 dni' },
+  });
+  const commentRes = (await hub.executeMcpTool('propose_comment', {
+    docId,
+    anchorId: pay.stableId!,
+    quote: '14 dni',
+    body: 'Warto doprecyzować termin w dniach roboczych.',
+    category: 'suggestion',
+    instructionIds: [created.task.id],
+  })) as ApplyResult & { commentId?: string };
+  assert.equal(commentRes.status, 'applied');
+  assert.equal((await inspect()).lawyerInstructions?.find((x) => x.id === created.task.id)?.status, 'proposed');
+  await hub.close();
+
+  // Reopen in a fresh Hub instance (no internal comments in doc): linked comment identity must survive!
+  const hub2 = new LexDocxHubService(dir, 'r.pr. Jan Testowy', { enableDiskWatch: false });
+  t.after(() => hub2.close());
+  const reopened = (await hub2.executeMcpTool('open_document', { filePath: fixtureName })) as { docId: string };
+  const afterRestart = (await hub2.executeMcpTool('inspect_document', { docId: reopened.docId })) as InspectWithTasks;
+  assert.equal(afterRestart.lawyerInstructions?.find((x) => x.id === created.task.id)?.status, 'proposed');
+});

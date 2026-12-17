@@ -231,6 +231,24 @@ export class LawyerTasksStore {
     return (this.tasks.get(docId)?.items.length ?? 0) > 0;
   }
 
+  hasCommentLinks(docId: string): boolean {
+    const items = this.tasks.get(docId)?.items;
+    if (!items || items.length === 0) return false;
+    return items.some((item) => item.links?.some((link) => link.kind === 'comment'));
+  }
+
+  referencedCommentIds(docId: string): Set<string> {
+    const out = new Set<string>();
+    const items = this.tasks.get(docId)?.items;
+    if (!items) return out;
+    for (const item of items) {
+      for (const link of item.links ?? []) {
+        if (link.kind === 'comment') out.add(link.id);
+      }
+    }
+    return out;
+  }
+
   serializeForSidecar(docId: string): { lawyerInstructions?: LawyerInstruction[]; lawyerInstructionSeq?: number } {
     const state = this.tasks.get(docId);
     if (!state || state.items.length === 0) return {};

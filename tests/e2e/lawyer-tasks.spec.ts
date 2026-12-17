@@ -206,9 +206,13 @@ test('Zadania dla Asystenta: Option B pill, dictation-first composer, MCP inspec
     expect(batchRes.status).toBe('applied');
     expect(batchRes.steps[0]?.linkedInstructionIds).toEqual([taskId]);
 
-    // Task card live-updates to "Zaproponowane" via WebSocket.
-    await expect(taskCard).toContainText('Zaproponowane', { timeout: 10_000 });
-    await expect(taskCard.getByTestId('task-see-change-btn')).toBeVisible();
+    // Task card live-updates to compact collapsible "Zaproponowane (1)" group via WebSocket.
+    const proposedToggle = page.getByTestId('lawyer-tasks-proposed-toggle');
+    await expect(proposedToggle).toContainText('Zaproponowane (1)', { timeout: 10_000 });
+    await proposedToggle.click();
+    const proposedCard = page.getByTestId('lawyer-tasks-proposed-group').getByTestId('task-card').first();
+    await expect(proposedCard).toContainText('Zaproponowane');
+    await expect(proposedCard.getByTestId('task-see-change-btn')).toBeVisible();
 
     // Accept the Assistant change in InspectorPanel -> task transitions to "Zrobione"!
     const changeCard = page.locator(`[data-change-id="${batchRes.steps[0]!.changeId!}"]`).first();

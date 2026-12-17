@@ -89,6 +89,7 @@ export function LawyerTasksSection({
 }: LawyerTasksSectionProps) {
   const anchorLabel = useAnchorLabeler();
   const [expanded, setExpanded] = useState(true);
+  const [showProposed, setShowProposed] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const [draft, setDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -131,8 +132,8 @@ export function LawyerTasksSection({
 
   if (tasks.length === 0 && !composerTarget) return null;
 
-  const activeTasks = tasks.filter((task) => task.status !== 'done');
   const openTasks = tasks.filter((task) => task.status === 'open');
+  const proposedTasks = tasks.filter((task) => task.status === 'proposed');
   const doneTasks = tasks.filter((task) => task.status === 'done');
   const hasListener = assistantListenerCount > 0;
 
@@ -400,20 +401,20 @@ export function LawyerTasksSection({
           )}
           <ListTodo className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--tw-task)' }} aria-hidden="true" />
           <span className="truncate">Zadania dla Asystenta</span>
-          {activeTasks.length > 0 && (
+          {openTasks.length > 0 && (
             <span
               data-testid="lawyer-tasks-count"
               className="px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold leading-none shrink-0"
               style={{ background: 'var(--tw-task-bg)', color: 'var(--tw-task)' }}
             >
-              {activeTasks.length}
+              {openTasks.length}
             </span>
           )}
         </button>
 
-        {activeTasks.length > 0 && (
+        {openTasks.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {onDispatchTasks && openTasks.length > 0 && hasListener && (
+            {onDispatchTasks && hasListener && (
               <button
                 type="button"
                 data-testid="lawyer-tasks-dispatch"
@@ -429,12 +430,12 @@ export function LawyerTasksSection({
             <button
               type="button"
               data-testid="lawyer-tasks-copy-all"
-              onClick={() => onCopyAllForAssistant(activeTasks)}
+              onClick={() => onCopyAllForAssistant(openTasks)}
               title="Skopiuj listę otwartych zadań w Markdown do wklejenia w czacie Asystenta"
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-ui text-[11px] font-medium action-secondary transition-colors shrink-0"
             >
               <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>{hasListener ? `Kopiuj (${activeTasks.length})` : `Kopiuj dla Asystenta (${activeTasks.length})`}</span>
+              <span>{hasListener ? `Kopiuj (${openTasks.length})` : `Kopiuj dla Asystenta (${openTasks.length})`}</span>
             </button>
           </div>
         )}
@@ -596,8 +597,33 @@ export function LawyerTasksSection({
             </div>
           )}
 
-          {activeTasks.length > 0 && (
-            <div className="space-y-1.5">{activeTasks.map(renderTaskCard)}</div>
+          {openTasks.length > 0 && (
+            <div className="space-y-1.5">{openTasks.map(renderTaskCard)}</div>
+          )}
+
+          {proposedTasks.length > 0 && (
+            <div
+              data-testid="lawyer-tasks-proposed-group"
+              className={openTasks.length > 0 ? 'pt-1 border-t border-rule/70 space-y-1.5' : 'space-y-1.5'}
+            >
+              <button
+                type="button"
+                data-testid="lawyer-tasks-proposed-toggle"
+                aria-expanded={showProposed}
+                onClick={() => setShowProposed((open) => !open)}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-check hover:underline transition-colors"
+              >
+                {showProposed ? (
+                  <ChevronDown className="w-3 h-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                )}
+                <span>Zaproponowane ({proposedTasks.length})</span>
+              </button>
+              {showProposed && (
+                <div className="space-y-1.5">{proposedTasks.map(renderTaskCard)}</div>
+              )}
+            </div>
           )}
 
           {doneTasks.length > 0 && (

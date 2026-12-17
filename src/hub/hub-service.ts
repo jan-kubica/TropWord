@@ -1398,7 +1398,10 @@ export class LexDocxHubService {
       decisions: decisionsOverride ?? this.decisions.get(model.docId) ?? [],
       log: logOverride ?? this.logs.get(model.docId) ?? [],
       ...((this.internalComments.get(model.docId)?.length ?? 0) > 0 ? { internalComments: this.internalComments.get(model.docId) } : {}),
-      ...((this.identities.get(model.docId)?.length ?? 0) > 0 && (this.internalComments.get(model.docId)?.length ?? 0) > 0 ? { commentIdentities: this.identities.get(model.docId) } : {}),
+      ...((this.identities.get(model.docId)?.length ?? 0) > 0
+        && ((this.internalComments.get(model.docId)?.length ?? 0) > 0 || this.lawyerTasks.hasCommentLinks(model.docId))
+        ? { commentIdentities: this.identities.get(model.docId) }
+        : {}),
       ...(confirmedAliases.length > 0 ? { confirmedAuthorAliases: confirmedAliases } : {}),
       ...((this.approvedChanges.get(model.docId)?.size ?? 0) > 0
         ? { approvedChangeIds: [...this.approvedChanges.get(model.docId)!.keys()], approvedFingerprints: Object.fromEntries(this.approvedChanges.get(model.docId)!) }
@@ -2694,6 +2697,7 @@ export class LexDocxHubService {
     }
     const marks = this.internalComments.get(docId) ?? [];
     const referenced = new Set(marks.map((mark) => mark.commentId));
+    for (const linkedId of this.lawyerTasks.referencedCommentIds(docId)) referenced.add(linkedId);
     this.identities.set(docId, known.filter((identity) => taken.has(identity) || referenced.has(identity.id)));
     const found = new Set([...taken].map((identity) => identity.id));
     this.foundIdentities.set(docId, found);
