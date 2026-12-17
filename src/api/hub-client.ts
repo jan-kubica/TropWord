@@ -11,6 +11,7 @@ import type {
   ExportResult,
   ExternalChangeNotice,
   LawyerDecisionRecord,
+  LawyerInstructionView,
   LegalAuditReport,
   OpenChangesPerSide,
   OpenChangesPolicy,
@@ -359,6 +360,27 @@ class HubApiClient {
     const payload = pending === 'unknown' ? { pendingParaIds: [], pendingUnknown: true } : { pendingParaIds: pending };
     // R3n D3b: the paragraph with the lawyer's caret, only while the lawyer is active in the window.
     this.ws.send(JSON.stringify({ type: 'editor:flush-ack', docId, flushId, ...payload, ...(caretParaId ? { caretParaId } : {}) }));
+  }
+
+  /**
+   * Zadania dla Asystenta (1A): publishes this window's live selection/caret (RAM only on Hub) or clears it (`null`).
+   */
+  sendSelection(
+    docId: string,
+    selection: {
+      kind: 'range' | 'caret';
+      stableIds: string[];
+      quote: string;
+      quoteTruncated?: boolean;
+      prefix?: string;
+      suffix?: string;
+      docRevision: number;
+      windowHasUnsavedEdits?: boolean;
+    } | null,
+  ): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    if (this.watchedDocId !== docId) return;
+    this.ws.send(JSON.stringify({ type: 'editor:selection', docId, selection }));
   }
 
   subscribeState(listener: (state: HubConnectionState) => void): () => void {
@@ -860,6 +882,110 @@ class HubApiClient {
       throw new Error(hubErrorText(data.error) || 'Nie udało się zapisać kopii sesji.');
     }
     return data as SaveCopyResult & { logs?: SessionLogEntry[] };
+  }
+
+  /** Zadania dla Asystenta (1B): adds a private task to X.asystent.session.json. */
+  async createLawyerInstruction(
+    docId: string,
+    input: {
+      instruction: string;
+      anchor: { stableIds: string[]; quote: string; prefix?: string; suffix?: string };
+    },
+  ): Promise<{ task: LawyerInstructionView; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] }> {
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/instructions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(hubErrorText(data.error) || 'Nie udało się dodać zadania dla Asystenta.');
+    }
+    return data as { task: LawyerInstructionView; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] };
+  }
+
+  /** Zadania dla Asystenta (1B): updates text, done state, or anchor of an existing task. */
+  async updateLawyerInstruction(
+    docId: string,
+    id: string,
+    patch: {
+      instruction?: string;
+      done?: boolean;
+      anchor?: { stableIds: string[]; quote: string; prefix?: string; suffix?: string };
+      expectedUpdatedAt?: string;
+    },
+  ): Promise<{ task: LawyerInstructionView; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] }> {
+    const res = await this.authedFetch(
+      `/api/documents/${encodeURIComponent(docId)}/instructions/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(hubErrorText(data.error) || 'Nie udało się zaktualizować zadania dla Asystenta.') as Error & {
+        status?: number;
+        code?: string;
+      };
+      err.status = res.status;
+      if (typeof data.code === 'string') err.code = data.code;
+      throw err;
+    }
+    return data as { task: LawyerInstructionView; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] };
+  }
+
+  /** Zadania dla Asystenta (1B): deletes a task. */
+  async deleteLawyerInstruction(
+    docId: string,
+    id: string,
+  ): Promise<{ removedId: string; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] }> {
+    const res = await this.authedFetch(
+      `/api/documents/${encodeURIComponent(docId)}/instructions/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(hubErrorText(data.error) || 'Nie udało się usunąć zadania dla Asystenta.');
+    }
+    return data as { removedId: string; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] };
+  }
+
+  /** Zadania dla Asystenta (1B): restores a recently deleted task verbatim (same id, seq, links, done state). */
+  async restoreLawyerInstruction(
+    docId: string,
+    id: string,
+  ): Promise<{ task: LawyerInstructionView; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] }> {
+    const res = await this.authedFetch(
+      `/api/documents/${encodeURIComponent(docId)}/instructions/${encodeURIComponent(id)}/restore`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(hubErrorText(data.error) || 'Nie udało się przywrócić usuniętego zadania.');
+    }
+    return data as { task: LawyerInstructionView; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] };
+  }
+
+  /** Zadania dla Asystenta (1B): deletes all completed tasks (`status === 'done'`). */
+  async clearDoneLawyerInstructions(
+    docId: string,
+  ): Promise<{ removedCount: number; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] }> {
+    const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/instructions/clear-done`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(hubErrorText(data.error) || 'Nie udało się usunąć zrobionych zadań.');
+    }
+    return data as { removedCount: number; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] };
   }
 }
 

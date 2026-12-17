@@ -41,12 +41,12 @@ import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo,
 import { Eye, EyeOff, MessageSquare, X } from 'lucide-react';
 import { IntlProvider } from 'use-intl';
 import { TextSelection } from 'prosemirror-state';
-import { DocxEditor, type DocxEditorRef } from '@stll/folio-react';
+import { DocxEditor, getFolioSelectionViewportRect, type DocxEditorRef } from '@stll/folio-react';
 import { FOLIO_SELECT_PL } from './folio-select-pl';
 import { messages as plMessages } from '@stll/folio-react/messages/pl';
 import '@stll/folio-react/editor.css';
 import { hubClient, type HubWsEvent } from '../api/hub-client';
-import type { WorkMode } from '../core/types';
+import type { LawyerInstructionView, WorkMode } from '../core/types';
 import { FolioSync, type SyncView } from './folio-sync';
 import { CONFLICT_EDITS_TITLE, CONFLICT_LEFTOVER_MESSAGE, conflictEdits, docxParagraphTexts, textDiff, type ConflictEdit } from './conflict-edits';
 import { docxDirtyParagraphs } from './dirty-paragraphs';
@@ -56,6 +56,21 @@ import {
   FOLIO_NON_BODY_SELECTOR,
   sanitizeRevisionIds,
 } from './active-revision-style';
+import { buildTaskMarkerCss } from './task-marker-style';
+import {
+  captureBodySelection,
+  findPassageRangeInParagraph,
+  type CapturedBodySelection,
+  type CapturePmNode,
+} from './selection-capture';
+import {
+  computeSelectionPillPosition,
+  SelectionTaskOverlay,
+  type SelectionPillPosition,
+} from './SelectionTaskOverlay';
+import { isFolioAppShortcut } from './folio-shortcuts';
+
+export { isFolioAppShortcut };
 
 import type { FolioSyncBannerState } from './TopBar';
 export type { FolioSyncBannerState };
@@ -68,6 +83,12 @@ export interface FolioDocumentViewHandle {
   scrollToParaId(paraId: string): boolean;
   /** Stage 3 #1a: scrolls directly to a body [data-revision-id] when mounted, falling back to scrollToParaId. */
   scrollToAnchor(paraId: string, revisionIds?: number[]): boolean;
+  /** Zadania dla Asystenta: scrolls to `paraIdHex` and temporarily highlights the exact quote via Folio's passage highlight overlay (zero PM transaction). */
+  highlightPassage(paraIdHex: string, quote: string, prefix?: string, suffix?: string): boolean;
+  /** Zadania dla Asystenta: captures the current body/table selection or caret (null when outside body). */
+  captureSelection(): CapturedBodySelection | null;
+  /** Returns keyboard focus to the Folio body editor (e.g. after closing the task composer with Esc). */
+  focusEditor(): void;
   /** Saves pending edits and waits for the hub (R3f item B); false: the window must not be left. */
   leave(): Promise<boolean>;
   /** R-WC3: exports the live in-window .docx bytes (including edits not yet accepted by the hub after an external disk change). */
@@ -122,10 +143,20 @@ interface Props {
   sessionLost?: boolean;
   /** QA P1-4: the reason the window's conflict strip shows (null: none), so the app's notice never repeats it. */
   onConflictChange?(reason: string | null): void;
+  /** Zadania dla Asystenta (1B): active task views for right-margin numbered badges (`#1`, `#2`, `1·2`). */
+  lawyerInstructions?: readonly LawyerInstructionView[];
+  /** Zadania dla Asystenta (1A): whether to publish live selection to the Hub over WebSocket (default true). */
+  shareSelectionWithAssistant?: boolean;
+  /** Zadania dla Asystenta: lifts only a boolean flag (when it flips) so App never re-renders on every keystroke or caret move. */
+  onHasSelectionChange?(hasSelection: boolean): void;
+  /** Zadania dla Asystenta: triggered by Option B floating pill, right-click menu, or ⌘⇧. */
+  onRequestAssignTask?(selection: CapturedBodySelection): void;
+  /** Zadania dla Asystenta: 1-click "Kopiuj odnośnik dla Asystenta" from floating pill or right-click menu. */
+  onCopySelectionReference?(selection: CapturedBodySelection): void;
 }
 
 /** The part of folio's ProseMirror view the window uses (the document is immutable: a new object on every change). */
-interface PmNode {
+interface PmNode extends CapturePmNode {
   eq(other: PmNode): boolean;
   isTextblock: boolean;
   isText?: boolean;
@@ -135,11 +166,12 @@ interface PmNode {
   content: { size: number };
   textBetween(from: number, to: number, blockSeparator?: string, leafText?: string): string;
   descendants(fn: (node: PmNode, pos: number) => boolean | void): void;
+  nodesBetween(from: number, to: number, fn: (node: PmNode, pos: number) => boolean | void): void;
 }
 interface PmView {
   state: {
     doc: PmNode;
-    selection: { head: number; $head: { depth: number; node(depth: number): PmNode; start(depth: number): number } };
+    selection: { from: number; to: number; head: number; $head: { depth: number; node(depth: number): PmNode; start(depth: number): number } };
     tr: { setSelection(selection: unknown): unknown };
   };
   editable: boolean;
@@ -149,6 +181,14 @@ interface PmView {
   focus(): void;
   hasFocus(): boolean;
 }
+
+const CONTEXT_MENU_ASSIGN_ID = 'tw-assign-assistant-task';
+const CONTEXT_MENU_COPY_REF_ID = 'tw-copy-assistant-ref';
+
+const TASK_CONTEXT_MENU_ITEMS = [
+  { id: CONTEXT_MENU_ASSIGN_ID, label: 'Zleć Asystentowi…', requiresSelection: false },
+  { id: CONTEXT_MENU_COPY_REF_ID, label: 'Kopiuj odnośnik dla Asystenta', requiresSelection: false },
+] as const;
 
 /** R3p B1: held text not typed yet, per document, for this browser tab (survives a document switch and a reload). */
 const UNPLACED_KEY = (docId: string) => `lexdocx:unplaced:${docId}`;
@@ -370,13 +410,39 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
     outerAlertMessage = null,
     sessionLost = false,
     onConflictChange,
+    lawyerInstructions,
+    shareSelectionWithAssistant = true,
+    onHasSelectionChange,
+    onRequestAssignTask,
+    onCopySelectionReference,
   },
   handle,
 ) {
   const editorRef = useRef<DocxEditorRef>(null);
   const pmView = useRef<PmView | null>(null);
+  const folioContainerRef = useRef<HTMLDivElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
   const zoomMenuRef = useRef<HTMLDivElement>(null);
+  const [pillPos, setPillPos] = useState<SelectionPillPosition | null>(null);
+  const latestSelectionRef = useRef<CapturedBodySelection | null>(null);
+  const lastHasSelectionRef = useRef(false);
+  const selectionPublishTimerRef = useRef<number | null>(null);
+  const pillTimerRef = useRef<number | null>(null);
+  const pillRafRef = useRef<number | null>(null);
+  const passageHighlightTimerRef = useRef<number | null>(null);
+  const shareSelectionRef = useRef(shareSelectionWithAssistant);
+  shareSelectionRef.current = shareSelectionWithAssistant;
+  const onHasSelectionChangeRef = useRef(onHasSelectionChange);
+  onHasSelectionChangeRef.current = onHasSelectionChange;
+  const reportHasSelection = useCallback((next: boolean) => {
+    if (lastHasSelectionRef.current === next) return;
+    lastHasSelectionRef.current = next;
+    onHasSelectionChangeRef.current?.(next);
+  }, []);
+  const onRequestAssignTaskRef = useRef(onRequestAssignTask);
+  onRequestAssignTaskRef.current = onRequestAssignTask;
+  const onCopySelectionReferenceRef = useRef(onCopySelectionReference);
+  onCopySelectionReferenceRef.current = onCopySelectionReference;
   /** Input is refused from the start (initial fetch) until the editor is attached, and while hub bytes load. */
   const inputBlocked = useRef(true);
   const [caretMoved, setCaretMoved] = useState(false);
@@ -410,6 +476,191 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
   const onConflictChangeRef = useRef(onConflictChange);
   onConflictChangeRef.current = onConflictChange;
   const activeRevisionCss = useMemo(() => buildActiveRevisionStyleCss(activeRevisionIds), [activeRevisionIds]);
+  const taskMarkerCss = useMemo(() => buildTaskMarkerCss(lawyerInstructions), [lawyerInstructions]);
+
+  const hideSelectionPill = useCallback(() => {
+    if (pillTimerRef.current !== null) {
+      window.clearTimeout(pillTimerRef.current);
+      pillTimerRef.current = null;
+    }
+    if (pillRafRef.current !== null) {
+      window.cancelAnimationFrame(pillRafRef.current);
+      pillRafRef.current = null;
+    }
+    setPillPos(null);
+  }, []);
+
+  const captureLiveSelection = useCallback((): CapturedBodySelection | null => {
+    const activeEl = document.activeElement instanceof Element ? document.activeElement : null;
+    if (activeEl && isNonBody(activeEl)) return null;
+    const current = (editorRef.current?.getEditorRef()?.getView() as unknown as PmView | null | undefined) ?? pmView.current;
+    if (!current) return null;
+    const { from, to } = current.state.selection;
+    return captureBodySelection(current.state.doc, from, to);
+  }, []);
+
+  // When the user disables selection sharing in McpConnectModal, immediately clear the hub's 1A RAM selection.
+  useEffect(() => {
+    if (!shareSelectionWithAssistant) {
+      if (selectionPublishTimerRef.current !== null) {
+        window.clearTimeout(selectionPublishTimerRef.current);
+        selectionPublishTimerRef.current = null;
+      }
+      hubClient.sendSelection(docId, null);
+    }
+  }, [docId, shareSelectionWithAssistant]);
+
+  // Clear timers & passage highlight on unmount or docId change.
+  useEffect(() => () => {
+    if (selectionPublishTimerRef.current !== null) window.clearTimeout(selectionPublishTimerRef.current);
+    if (pillTimerRef.current !== null) window.clearTimeout(pillTimerRef.current);
+    if (pillRafRef.current !== null) window.cancelAnimationFrame(pillRafRef.current);
+    if (passageHighlightTimerRef.current !== null) window.clearTimeout(passageHighlightTimerRef.current);
+    hubClient.sendSelection(docId, null);
+  }, [docId]);
+
+  const scheduleSelectionPill = useCallback(() => {
+    hideSelectionPill();
+    pillTimerRef.current = window.setTimeout(() => {
+      pillTimerRef.current = null;
+      let attempts = 0;
+      const measure = () => {
+        const current = (editorRef.current?.getEditorRef()?.getView() as unknown as PmView | null | undefined) ?? pmView.current;
+        const container = folioContainerRef.current;
+        if (!current || !container) {
+          setPillPos(null);
+          return;
+        }
+        const { from, to } = current.state.selection;
+        if (from === to) {
+          setPillPos(null);
+          return;
+        }
+        const rect = getFolioSelectionViewportRect(current as never);
+        if (!rect) {
+          if (attempts < 2) {
+            attempts += 1;
+            pillRafRef.current = window.requestAnimationFrame(measure);
+          } else {
+            setPillPos(null);
+          }
+          return;
+        }
+        setPillPos(computeSelectionPillPosition(rect, container.getBoundingClientRect()));
+      };
+      measure();
+    }, 120);
+  }, [hideSelectionPill]);
+
+  const handleSelectionTextChange = useCallback(
+    (sel: { from: number; to: number; text: string }) => {
+      const current = (editorRef.current?.getEditorRef()?.getView() as unknown as PmView | null | undefined) ?? pmView.current;
+      const activeEl = document.activeElement instanceof Element ? document.activeElement : null;
+      if (!current || (activeEl && isNonBody(activeEl))) {
+        latestSelectionRef.current = null;
+        reportHasSelection(false);
+        hideSelectionPill();
+        if (shareSelectionRef.current) hubClient.sendSelection(docId, null);
+        return;
+      }
+
+      const captured = captureBodySelection(current.state.doc, sel.from, sel.to);
+      latestSelectionRef.current = captured;
+      reportHasSelection(Boolean(captured));
+
+      if (captured && captured.kind === 'range' && captured.quote.trim().length > 0) {
+        scheduleSelectionPill();
+      } else {
+        hideSelectionPill();
+      }
+
+      if (selectionPublishTimerRef.current !== null) {
+        window.clearTimeout(selectionPublishTimerRef.current);
+      }
+      if (!shareSelectionRef.current) return;
+      selectionPublishTimerRef.current = window.setTimeout(() => {
+        selectionPublishTimerRef.current = null;
+        if (!shareSelectionRef.current) return;
+        const latest = latestSelectionRef.current;
+        if (!latest) {
+          hubClient.sendSelection(docId, null);
+          return;
+        }
+        hubClient.sendSelection(docId, {
+          ...latest,
+          docRevision: syncRef.current.currentRevision(),
+          ...(syncRef.current.hasUnsaved() || Boolean(editorRef.current?.hasPendingChanges())
+            ? { windowHasUnsavedEdits: true }
+            : {}),
+        });
+      }, 180);
+    },
+    [docId, hideSelectionPill, reportHasSelection, scheduleSelectionPill],
+  );
+
+  // Auto-hide Option B pill on keydown (ignoring bare modifier keys & Mod+C) or contextmenu, and handle ⌘⇧. (`code === 'Period'`) in capture phase.
+  useEffect(() => {
+    const isModifierOnlyKey = (key: string) =>
+      key === 'Meta' || key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'AltGraph';
+    const onCaptureKeyDown = (event: KeyboardEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const mod = event.metaKey || event.ctrlKey;
+      const isAssignShortcut =
+        mod && event.shiftKey && !event.altKey && (event.code === 'Period' || event.key === '.' || event.key === '>');
+      if (isAssignShortcut) {
+        if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+        const activeEl = document.activeElement instanceof Element ? document.activeElement : null;
+        if (activeEl && isNonBody(activeEl)) return;
+        if (activeEl?.closest?.('[data-tw-task-ui]')) return;
+        const captured = captureLiveSelection() ?? latestSelectionRef.current;
+        if (captured) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          hideSelectionPill();
+          onRequestAssignTaskRef.current?.(captured);
+        }
+        return;
+      }
+      if (isModifierOnlyKey(event.key)) return;
+      if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') return;
+      if (!target?.closest?.('[data-tw-task-ui]')) {
+        hideSelectionPill();
+      }
+    };
+    const onCaptureContextMenu = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && wrapper.current?.contains(target)) {
+        hideSelectionPill();
+      }
+    };
+    document.addEventListener('keydown', onCaptureKeyDown, true);
+    document.addEventListener('contextmenu', onCaptureContextMenu, true);
+    return () => {
+      document.removeEventListener('keydown', onCaptureKeyDown, true);
+      document.removeEventListener('contextmenu', onCaptureContextMenu, true);
+    };
+  }, [captureLiveSelection, hideSelectionPill]);
+
+  const handleCustomContextAction = useCallback(
+    (actionId: string, selectionRange: { from: number; to: number }) => {
+      hideSelectionPill();
+      const current = (editorRef.current?.getEditorRef()?.getView() as unknown as PmView | null | undefined) ?? pmView.current;
+      if (!current) return;
+      const captured =
+        captureBodySelection(current.state.doc, selectionRange.from, selectionRange.to) ??
+        captureLiveSelection() ??
+        latestSelectionRef.current;
+      if (!captured) return;
+      latestSelectionRef.current = captured;
+      reportHasSelection(Boolean(captured));
+      if (actionId === CONTEXT_MENU_ASSIGN_ID) {
+        onRequestAssignTaskRef.current?.(captured);
+      } else if (actionId === CONTEXT_MENU_COPY_REF_ID) {
+        onCopySelectionReferenceRef.current?.(captured);
+      }
+    },
+    [captureLiveSelection, hideSelectionPill, reportHasSelection],
+  );
 
   // Stage 3 #1b: capture-phase click on any body [data-revision-id] selects the matching card in InspectorPanel
   // without interfering with Folio's native caret/focus behavior.
@@ -744,9 +995,41 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
       return scrollToParaIdProtected(paraId);
     };
 
+    const highlightPassage = (paraIdHex: string, quote: string, prefix?: string, suffix?: string): boolean => {
+      const cleanHex = paraIdHex.trim().replace(/^pid_/i, '').toUpperCase();
+      if (!cleanHex) return false;
+      const scrolled = scrollToParaIdProtected(cleanHex);
+      const current = (editorRef.current?.getEditorRef()?.getView() as unknown as PmView | null | undefined) ?? pmView.current;
+      if (current) {
+        const range = findPassageRangeInParagraph(current.state.doc, cleanHex, quote, prefix, suffix);
+        if (range) {
+          editorRef.current?.getEditorRef()?.setPassageHighlight(range);
+          if (passageHighlightTimerRef.current !== null) window.clearTimeout(passageHighlightTimerRef.current);
+          passageHighlightTimerRef.current = window.setTimeout(() => {
+            passageHighlightTimerRef.current = null;
+            editorRef.current?.clearPassageHighlight();
+          }, 3500);
+          return true;
+        }
+      }
+      return scrolled;
+    };
+
     return {
       scrollToParaId: scrollToParaIdProtected,
       scrollToAnchor,
+      highlightPassage,
+      captureSelection: () => captureLiveSelection() ?? latestSelectionRef.current,
+      focusEditor: () => {
+        const viewInstance = (editorRef.current?.getEditorRef()?.getView() as unknown as { focus?: () => void } | null | undefined)
+          ?? (pmView.current as unknown as { focus?: () => void } | null);
+        if (typeof viewInstance?.focus === 'function') {
+          viewInstance.focus();
+          return;
+        }
+        const pmEl = wrapper.current?.querySelector<HTMLElement>('.ProseMirror');
+        pmEl?.focus();
+      },
       leave: () => syncRef.current.leave(),
       exportCurrentBytes: async () => {
         const buf = (await syncRef.current.downloadBytes()) ?? (await editorRef.current?.save());
@@ -892,6 +1175,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
       // R3h: only the lawyer's input counts (a script's execCommand or synthetic event is not typing).
       if (!event.isTrusted) return;
       const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest?.('[data-tw-task-ui]')) return;
       const root = wrapper.current;
       const surface = target?.closest?.('.ProseMirror') ?? null;
       // Aimed at the window, not at the LexDocx panel: the page itself, the window, or an editing surface.
@@ -901,14 +1185,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
       const key = event instanceof KeyboardEvent ? event.key : '';
       if (event.type === 'keyup') keyCounted = false;
       const composing = event instanceof KeyboardEvent && (event.isComposing || key === 'Process');
-      const isAppShortcut = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && (
-        key.toLowerCase() === 'c'
-        || key.toLowerCase() === 'k'
-        || key.toLowerCase() === 's'
-        || key === '\\'
-        || event.code === 'Backslash'
-        || (event.altKey && (key.toLowerCase() === 'r' || event.code === 'KeyR'))
-      );
+      const isAppShortcut = event instanceof KeyboardEvent && isFolioAppShortcut(event);
       let edit = false;
       if (event.type === 'keydown') {
         edit = !composing && !isAppShortcut && (key.length === 1 || key === 'Enter' || key === 'Backspace' || key === 'Delete' || key === 'Tab');
@@ -1000,6 +1277,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
     // header/footer slot or note editor).
     const guardClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest?.('[data-tw-task-ui]')) return;
       if (target && wrapper.current?.contains(target)) lastActivity.current = Date.now();
       if (!target || event.detail < 2 || !wrapper.current?.contains(target) || !isNonBody(target)) return;
       event.preventDefault();
@@ -1135,7 +1413,7 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
   const zoomPercent = Math.round(zoom * 100);
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden" data-testid="folio-view" data-doc-id={docId} data-work-mode={mode} data-save-status={status} data-doc-revision={view.revision}>
+    <div ref={folioContainerRef} className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden" data-testid="folio-view" data-doc-id={docId} data-work-mode={mode} data-save-status={status} data-doc-revision={view.revision}>
       {conflict && !sessionLost && (outerAlertMessage ? (
         // QA P1-4: the app's red banner (external change, hub restart) already explains the situation: the strip keeps its
         // actions (download, reload from the hub) but is a calm note, not a second red banner with the same reason.
@@ -1233,6 +1511,9 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
         {activeRevisionCss && (
           <style data-testid="active-revision-style">{activeRevisionCss}</style>
         )}
+        {taskMarkerCss && (
+          <style data-testid="task-marker-style">{taskMarkerCss}</style>
+        )}
         {switching && (
           <div data-testid="folio-switching" className="absolute inset-0 z-40 cursor-wait" aria-hidden="true" />
         )}
@@ -1261,7 +1542,11 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
             }}
             onScrollTopChange={(top) => {
               scrollTop.current = top;
+              hideSelectionPill();
             }}
+            onSelectionTextChange={handleSelectionTextChange}
+            customContextMenuItems={TASK_CONTEXT_MENU_ITEMS}
+            onCustomContextAction={handleCustomContextAction}
             onChange={() => {
               // Only a signal for the status and the autosave; whether there is something to save is decided by
               // comparing content (folio-sync.ts).
@@ -1381,6 +1666,20 @@ const FolioDocumentViewInner = forwardRef<FolioDocumentViewHandle, Props>(functi
           </div>
         )}
       </div>
+      {/* Option B floating selection pill mounted OUTSIDE Folio's wrapper ref so capture guards never intercept it */}
+      <SelectionTaskOverlay
+        position={pillPos}
+        onAssignTask={() => {
+          const captured = latestSelectionRef.current ?? captureLiveSelection();
+          hideSelectionPill();
+          if (captured) onRequestAssignTaskRef.current?.(captured);
+        }}
+        onCopyReference={() => {
+          const captured = latestSelectionRef.current ?? captureLiveSelection();
+          hideSelectionPill();
+          if (captured) onCopySelectionReferenceRef.current?.(captured);
+        }}
+      />
     </div>
   );
 });

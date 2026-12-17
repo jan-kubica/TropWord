@@ -88,6 +88,8 @@ interface ExportClientModalProps {
   exportListsReady?: boolean;
   /** A30: the revision of the document now; a file generated for another revision is not offered for download. */
   docRevision?: number;
+  /** Zadania dla Asystenta: count of open tasks (shown as a calm 1-line privacy reassurance). */
+  openLawyerTasksCount?: number;
   onClose: () => void;
   onExport: (mode: ExportMode, lawyerAuthor: string, options?: ExportOptions) => Promise<ExportResult>;
   onExportPdf?: (lawyerAuthor: string, options?: ExportPdfOptions) => Promise<ExportPdfResult>;
@@ -156,6 +158,7 @@ export function ExportClientModal({
   initialPdfResultRevision,
   initialDocxExists = null,
   initialDocxExistsRevision,
+  openLawyerTasksCount = 0,
 }: ExportClientModalProps) {
   const anchorLabel = useAnchorLabeler();
   const openAssistantProposals = trackedChanges.filter((change) => change.author === 'Asystent' && !change.approved && !/^part:/.test(change.changeId)).length;
@@ -1138,6 +1141,25 @@ export function ExportClientModal({
               </div>
             )}
             </div>
+            {openLawyerTasksCount > 0 && (
+              <p
+                data-testid="export-lawyer-tasks-reassurance"
+                className="text-meta text-muted flex items-center gap-1.5 pt-1"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--tw-task)' }} aria-hidden="true" />
+                <span>
+                  {`Masz ${openLawyerTasksCount} ${
+                    openLawyerTasksCount === 1
+                      ? 'otwarte zadanie'
+                      : openLawyerTasksCount % 10 >= 2 &&
+                          openLawyerTasksCount % 10 <= 4 &&
+                          (openLawyerTasksCount % 100 < 10 || openLawyerTasksCount % 100 >= 20)
+                        ? 'otwarte zadania'
+                        : 'otwartych zadań'
+                  } dla Asystenta — pozostają prywatne i nie trafią do żadnego pliku.`}
+                </span>
+              </p>
+            )}
           </div>
 
           {/* Pinned Footer Buttons */}

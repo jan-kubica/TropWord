@@ -63,6 +63,11 @@
   --unc-bg2: #fce6e8;
   --gap-bg2: #e8e5fc;
   --cli-bg2: var(--g3);
+
+  /* Zadania dla Asystenta (violet task palette) */
+  --tw-task: #6f3ae3;
+  --tw-on-task: #ffffff;
+  --tw-task-bg: #f3f2fe;
 }
 
 @media screen and (prefers-color-scheme: dark) {
@@ -120,6 +125,10 @@
     --unc-bg2: #552b2b;
     --gap-bg2: #3a3458;
     --cli-bg2: var(--g3);
+
+    --tw-task: #9d8cff;
+    --tw-on-task: #120e24;
+    --tw-task-bg: #2d2945;
   }
 }
 
@@ -177,6 +186,10 @@
   --unc-bg2: #552b2b;
   --gap-bg2: #3a3458;
   --cli-bg2: var(--g3);
+
+  --tw-task: #9d8cff;
+  --tw-on-task: #120e24;
+  --tw-task-bg: #2d2945;
 }
 
 @media print {
@@ -304,6 +317,10 @@
   --color-neutral-dot: var(--s-cli);
   --color-neutral-soft: var(--cli-bg);
   --color-neutral-strong: var(--cli-bg2);
+
+  /* Zadania dla Asystenta */
+  --color-task: var(--tw-task);
+  --color-task-soft: var(--tw-task-bg);
 }
 
 @layer base {

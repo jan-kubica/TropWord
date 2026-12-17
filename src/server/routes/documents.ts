@@ -1,5 +1,12 @@
 import express from 'express';
-import { DocumentNotFoundError, ExternalChangeError, ReloadConfirmationRequiredError } from '../../hub/hub-service';
+import {
+  DocumentNotFoundError,
+  ExternalChangeError,
+  LawyerTaskConflictError,
+  LawyerTaskNotFoundError,
+  LawyerTaskValidationError,
+  ReloadConfirmationRequiredError,
+} from '../../hub/hub-service';
 import type { WorkMode } from '../../core/types';
 import type { ServerRouteContext } from './route-context';
 
@@ -84,7 +91,11 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
     }
     // PR4: read the stamp before building the snapshot, so a state emitted meanwhile is never shadowed by this one.
     const stateSeq = hub.currentStateSeq(activeId);
-    const snapshot = await hub.executeMcpTool('inspect_document', { docId: activeId });
+    const snapshot = await hub.getActiveSnapshot(activeId);
+    if (!snapshot) {
+      res.json({ active: null, hubEpoch: hub.hubEpoch });
+      return;
+    }
     const audit = hub.getAudit(activeId);
     const externalChange = hub.checkExternalChange(activeId, 'watch');
     res.json({
@@ -211,6 +222,96 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
         return;
       }
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się zapisać decyzji o aliasie autora.' });
+    }
+  });
+
+  // Zadania dla Asystenta (1B): private lawyer task queue (persisted only in X.asystent.session.json).
+  app.post('/api/documents/:docId/instructions', requireAuth, async (req, res) => {
+    try {
+      const out = await hub.createLawyerInstruction(req.params.docId, {
+        instruction: req.body?.instruction,
+        anchor: req.body?.anchor,
+      });
+      res.status(201).json({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) });
+    } catch (err) {
+      if (err instanceof DocumentNotFoundError) {
+        res.status(404).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof LawyerTaskValidationError) {
+        res.status(400).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się dodać zadania dla Asystenta.' });
+    }
+  });
+
+  app.post('/api/documents/:docId/instructions/clear-done', requireAuth, async (req, res) => {
+    try {
+      const out = await hub.clearDoneLawyerInstructions(req.params.docId);
+      res.json({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) });
+    } catch (err) {
+      if (err instanceof DocumentNotFoundError) {
+        res.status(404).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się usunąć zrobionych zadań.' });
+    }
+  });
+
+  app.patch('/api/documents/:docId/instructions/:id', requireAuth, async (req, res) => {
+    try {
+      const out = await hub.updateLawyerInstruction(req.params.docId, req.params.id, {
+        instruction: req.body?.instruction,
+        done: req.body?.done,
+        anchor: req.body?.anchor,
+        expectedUpdatedAt: req.body?.expectedUpdatedAt,
+      });
+      res.json({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) });
+    } catch (err) {
+      if (err instanceof LawyerTaskConflictError) {
+        res.status(409).json({ ok: false, code: err.code, error: err.message, currentUpdatedAt: err.currentUpdatedAt });
+        return;
+      }
+      if (err instanceof DocumentNotFoundError || err instanceof LawyerTaskNotFoundError) {
+        res.status(404).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof LawyerTaskValidationError) {
+        res.status(400).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się zaktualizować zadania dla Asystenta.' });
+    }
+  });
+
+  app.delete('/api/documents/:docId/instructions/:id', requireAuth, async (req, res) => {
+    try {
+      const out = await hub.deleteLawyerInstruction(req.params.docId, req.params.id);
+      res.json({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) });
+    } catch (err) {
+      if (err instanceof DocumentNotFoundError || err instanceof LawyerTaskNotFoundError) {
+        res.status(404).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się usunąć zadania dla Asystenta.' });
+    }
+  });
+
+  app.post('/api/documents/:docId/instructions/:id/restore', requireAuth, async (req, res) => {
+    try {
+      const out = await hub.restoreLawyerInstruction(req.params.docId, req.params.id);
+      res.json({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) });
+    } catch (err) {
+      if (err instanceof DocumentNotFoundError || err instanceof LawyerTaskNotFoundError) {
+        res.status(404).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof LawyerTaskValidationError) {
+        res.status(400).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się przywrócić usuniętego zadania.' });
     }
   });
 

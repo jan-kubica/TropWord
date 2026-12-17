@@ -17,6 +17,9 @@ interface McpConnectModalProps {
   onClose: () => void;
   onExecuteTool: (tool: string, args: Record<string, unknown>) => Promise<unknown>;
   initialTab?: 'runner' | 'config';
+  /** Zadania dla Asystenta (1A): opt-out toggle for live selection sharing over WebSocket (default true). */
+  shareSelectionWithAssistant?: boolean;
+  onChangeShareSelectionWithAssistant?: (enabled: boolean) => void;
 }
 
 export interface PresetCall {
@@ -263,6 +266,8 @@ export function McpConnectModal({
   onClose,
   onExecuteTool,
   initialTab = 'runner',
+  shareSelectionWithAssistant = true,
+  onChangeShareSelectionWithAssistant,
 }: McpConnectModalProps) {
   const anchorLabel = useAnchorLabeler();
   const [tab, setTab] = useState<'runner' | 'config'>(initialTab);
@@ -381,6 +386,22 @@ export function McpConnectModal({
             Konfiguracja: Claude Desktop · Codex · T3 Code
           </button>
         </div>
+
+        {onChangeShareSelectionWithAssistant && (
+          <div className="px-6 py-2.5 border-b border-rule bg-paper shrink-0 flex items-center justify-between gap-4">
+            <label className="flex items-center gap-2 text-label text-ink cursor-pointer select-none">
+              <input
+                type="checkbox"
+                data-testid="share-selection-toggle"
+                checked={shareSelectionWithAssistant}
+                onChange={(e) => onChangeShareSelectionWithAssistant(e.target.checked)}
+                className="accent-primary"
+              />
+              <span className="font-medium">Udostępniaj Asystentowi bieżące zaznaczenie</span>
+            </label>
+            <span className="text-meta text-muted shrink-0">tylko w RAM, bez zapisu na dysk</span>
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
           {tab === 'runner' ? (

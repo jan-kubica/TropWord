@@ -57,6 +57,11 @@ const verificationSchema = z.object({
   verifier: z.object({ name: z.string(), version: z.string() }).optional(),
 }).describe(verificationFlagDescription);
 
+const instructionIdsSchema = z
+  .array(z.string())
+  .optional()
+  .describe('Opcjonalnie: identyfikatory zadań dla Asystenta (lawyerInstructions[].id z inspect_document), na które odpowiada ta propozycja.');
+
 const batchEditArgsSchema = z.object({
   anchorId: z.string().describe('Preferowane: stały identyfikator akapitu stableId (pid_<8 znaków hex>) z inspect_document; akceptuje też kotwicę pozycyjną (p_001, tbl_0.r_1.c_2.p_0).'),
   oldText: z.string(),
@@ -68,6 +73,7 @@ const batchEditArgsSchema = z.object({
   legalBasis: z.array(z.string()).optional(),
   author: z.unknown().optional(),
   verifications: z.array(verificationSchema).optional(),
+  instructionIds: instructionIdsSchema,
 });
 
 const batchInsertArgsSchema = z.object({
@@ -79,6 +85,7 @@ const batchInsertArgsSchema = z.object({
   legalBasis: z.array(z.string()).optional(),
   author: z.unknown().optional(),
   verifications: z.array(verificationSchema).optional(),
+  instructionIds: instructionIdsSchema,
 });
 
 const batchCommentArgsSchema = z.object({
@@ -90,6 +97,7 @@ const batchCommentArgsSchema = z.object({
   legalBasis: z.array(z.string()).optional(),
   author: z.unknown().optional(),
   verifications: z.array(verificationSchema).optional(),
+  instructionIds: instructionIdsSchema,
 });
 
 const batchStepSchema = z.discriminatedUnion('tool', [
@@ -153,7 +161,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
     'inspect_document',
     {
       description:
-        'Zwraca ustrukturyzowany snapshot dokumentu z kotwicami pozycyjnymi akapitów (anchorId: p_001, tbl_0.r_1.c_2.p_0) oraz stałymi identyfikatorami akapitów (stableId: pid_<8 znaków hex>, np. pid_1A000001). Preferuj stableId w narzędziach propose_* — nie przesuwa się przy wstawianiu ani usuwaniu akapitów; kotwice pozycyjne p_NNN nadal działają, ale przesuwają się przy każdej zmianie liczby akapitów.',
+        'Zwraca ustrukturyzowany snapshot dokumentu z kotwicami pozycyjnymi akapitów (anchorId: p_001, tbl_0.r_1.c_2.p_0) oraz stałymi identyfikatorami akapitów (stableId: pid_<8 znaków hex>, np. pid_1A000001). Gdy prawnik ma zaznaczony fragment w oknie lub zlecił prywatne zadania w kolejce „Zadania dla Asystenta”, zwraca też pola lawyerSelection oraz lawyerInstructions. Preferuj stableId w narzędziach propose_* — nie przesuwa się przy wstawianiu ani usuwaniu akapitów; kotwice pozycyjne p_NNN nadal działają, ale przesuwają się przy każdej zmianie liczby akapitów.',
       inputSchema: z.object({
         docId: z.string().optional().describe('ID dokumentu zwrócone przez open_document'),
         sectionFilter: z.string().optional().describe('Opcjonalny filtr sekcji, frazy, kotwicy lub stableId'),
@@ -182,6 +190,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         legalBasis: z.array(z.string()).optional(),
         author: z.unknown().optional(),
         verifications: z.array(verificationSchema).optional(),
+        instructionIds: instructionIdsSchema,
         expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu propozycja jest odrzucana'),
       }),
       outputSchema: permissiveOutputSchema,
@@ -205,6 +214,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         legalBasis: z.array(z.string()).optional(),
         author: z.unknown().optional(),
         verifications: z.array(verificationSchema).optional(),
+        instructionIds: instructionIdsSchema,
         expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu propozycja jest odrzucana'),
       }),
       outputSchema: permissiveOutputSchema,
@@ -228,6 +238,7 @@ function createMcpServer(callHubTool: HubToolCaller): McpServer {
         legalBasis: z.array(z.string()).optional(),
         author: z.unknown().optional(),
         verifications: z.array(verificationSchema).optional(),
+        instructionIds: instructionIdsSchema,
         expectedDocRevision: z.number().int().optional().describe('Opcjonalnie: docRevision z inspect_document; przy innej wersji dokumentu propozycja jest odrzucana'),
       }),
       outputSchema: permissiveOutputSchema,

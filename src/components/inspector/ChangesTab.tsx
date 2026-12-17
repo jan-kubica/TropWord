@@ -11,6 +11,7 @@ import { ChangeCard } from './ChangeCard';
 import { ParagraphChangeGroup } from './ParagraphChangeGroup';
 import { CommentsSummary } from './CommentsSummary';
 import { HandoffSteps } from './HandoffSteps';
+import { LawyerTasksSection, type LawyerTasksSectionProps } from './LawyerTasksSection';
 import { describeRemainingChanges, type ReviewHandoffExportInfo } from './inspector-format';
 import { ScopeFilterRow, SearchFilterDrawer } from './InspectorTabsHeader';
 
@@ -67,6 +68,7 @@ interface ChangesTabProps {
   onReplyComment?: (commentId: string, body: string) => Promise<void | boolean>;
   onDeleteAssistantThread?: (comment: CommentThread) => void;
   onSetCommentInternal?: (commentId: string, internal: boolean) => void;
+  lawyerTasksProps?: LawyerTasksSectionProps;
 }
 
 /** Changes tab body: scope row, filter drawer, paragraph-grouped change cards, folded technical changes, comments, bulk-accept footer. */
@@ -122,6 +124,7 @@ export function ChangesTab({
   onReplyComment,
   onDeleteAssistantThread,
   onSetCommentInternal,
+  lawyerTasksProps,
 }: ChangesTabProps) {
   const anchorLabel = useAnchorLabeler();
   const [showTechnicalChanges, setShowTechnicalChanges] = useState(false);
@@ -230,6 +233,9 @@ export function ChangesTab({
 
 
           <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2">
+            {/* Zadania dla Asystenta: renders null at 0 tasks & composer closed */}
+            {lawyerTasksProps && <LawyerTasksSection {...lawyerTasksProps} />}
+
             {/* Pinned lostInternalMarks alert at TOP of Changes stream so export blockers are never buried */}
             {lostInternalMarks && lostInternalMarks.length > 0 && onSetCommentInternal && (
               <div

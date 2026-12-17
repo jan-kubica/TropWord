@@ -1,0 +1,226 @@
+/**
+ * E2E (Chromium): "Zadania dla Asystenta" (1A live selection + 1B private task queue + Option B floating pill + dictation-first UX).
+ *
+ * Verifies:
+ * 1. Text selection on A4 -> Option B floating pill appears -> click "Zleć Asystentowi" -> textarea auto-focused ->
+ *    multi-line Polish dictated text (bare Enter = newline, ⌘↵/Ctrl+↵ = submit) -> #1 right-margin badge style,
+ *    zero dirty/autosave (`data-save-status="saved"`), bottom-right 💬 comment count untouched.
+ * 2. MCP `inspect_document` returns `lawyerSelection` + `lawyerInstructions` -> `propose_batch` with `instructionIds`
+ *    transitions task `open` -> `proposed` -> accepting the change transitions task -> `done`.
+ * 3. Right-click "Zleć Asystentowi…" and `⌘⇧.` shortcut open the composer cleanly.
+ * 4. Narrow `830×900` split-screen layout: floating pill & inspector tasks section have zero clipping/overflow.
+ * 5. Direct dictation/paste into a body paragraph on A4 works cleanly without being dropped.
+ */
+import { test, expect, type Page } from '@playwright/test';
+import { api, mcp, startHub } from './hub';
+
+async function openAndWait(page: Page, url: string, width = 1440, height = 900) {
+  await page.setViewportSize({ width, height });
+  await page.goto(url);
+  await expect(page.getByTestId('folio-view')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('folio-save-status').getByText('Poprawki zapisane w Hubie')).toBeVisible({
+    timeout: 20_000,
+  });
+}
+
+/** Selects text inside the first visible body paragraph matching `needle` by dragging across its rendered text rect. */
+async function dragSelectInBodyParagraph(page: Page, needle: string): Promise<void> {
+  const para = page
+    .locator('.lexdocx-folio .layout-page .layout-page-content .layout-paragraph[data-para-id]')
+    .filter({ hasText: needle })
+    .first();
+  await expect(para).toBeVisible({ timeout: 15_000 });
+  await para.scrollIntoViewIfNeeded();
+  const box = await para.boundingBox();
+  expect(box).toBeTruthy();
+  const y = box!.y + Math.min(box!.height / 2, 10);
+  const startX = box!.x + 12;
+  const endX = box!.x + Math.min(box!.width - 12, 180);
+  await page.mouse.move(startX, y);
+  await page.mouse.down();
+  await page.mouse.move(endX, y, { steps: 6 });
+  await page.mouse.up();
+}
+
+test('Zadania dla Asystenta: Option B pill, dictation-first composer, MCP inspect+propose_batch lifecycle, right-click, ⌘⇧., 830px split-screen, and A4 paste', async ({
+  page,
+}) => {
+  const hub = await startHub(['recenzja-lo']);
+  try {
+    const opened = await api<{ docId: string }>(hub, 'POST', '/api/documents/open', {
+      filePath: 'recenzja-lo.docx',
+    });
+    const docId = opened.docId;
+
+    await openAndWait(page, hub.launchUrl, 1440, 900);
+
+    // At 0 tasks, lawyer-tasks-section is completely absent (100% identical to pre-feature UI).
+    await expect(page.getByTestId('lawyer-tasks-section')).toHaveCount(0);
+
+    // Record initial bottom-right 💬 comment count to prove zero confusion with Word comments.
+    const commentsBtn = page.getByTestId('canvas-comments-btn');
+    await expect(commentsBtn).toBeVisible();
+    const initialCommentCountText = (await commentsBtn.textContent())?.trim();
+
+    // 1. Drag-select text in body paragraph containing "14 dni" -> Option B floating pill appears.
+    await dragSelectInBodyParagraph(page, '14 dni');
+    const pill = page.getByTestId('selection-task-pill');
+    await expect(pill).toBeVisible({ timeout: 5_000 });
+
+    // Wait briefly for 180 ms debounced 1A WebSocket selection to reach the Hub.
+    await expect
+      .poll(
+        async () => {
+          const insp = await mcp<{ lawyerSelection?: { kind: string; quote: string; stableIds: string[] } }>(
+            hub,
+            'inspect_document',
+            { docId },
+          );
+          return insp.lawyerSelection?.kind === 'range' && insp.lawyerSelection.stableIds.length > 0;
+        },
+        { timeout: 5_000 },
+      )
+      .toBe(true);
+
+    // Click "Zleć Asystentowi" on Option B floating pill -> textarea auto-focused!
+    await page.getByTestId('selection-pill-assign').click();
+    const textarea = page.getByTestId('task-composer-textarea');
+    await expect(textarea).toBeVisible();
+    await expect(textarea).toBeFocused();
+
+    // Dictation-first ergonomics: bare Enter inserts a newline and does NOT prematurely submit.
+    await textarea.fill('Zmień termin płatności na 21 dni.');
+    await textarea.press('Enter');
+    await textarea.type('Dodaj zastrzeżenie o dniach roboczych.');
+    await expect(textarea).toBeVisible();
+    const draftVal = await textarea.inputValue();
+    expect(draftVal).toContain('\n');
+
+    // Submit with ControlOrMeta+Enter!
+    const modKey = process.platform === 'darwin' ? 'Meta' : 'Control';
+    await textarea.press(`${modKey}+Enter`);
+
+    // Verify #1 task card appears, #1 right-margin marker style is mounted, save-status stays saved, 💬 count unchanged.
+    const taskCard = page.getByTestId('task-card').first();
+    await expect(taskCard).toBeVisible({ timeout: 10_000 });
+    await expect(taskCard).toContainText('#1');
+    await expect(taskCard).toContainText('Otwarte');
+    await expect(taskCard).toContainText('Zmień termin płatności na 21 dni.');
+    await expect(taskCard).toContainText('Dodaj zastrzeżenie o dniach roboczych.');
+
+    const markerStyle = page.getByTestId('task-marker-style');
+    await expect(markerStyle).toHaveCount(1);
+    const markerCss = (await markerStyle.textContent()) ?? '';
+    expect(markerCss).toContain('content: "#1"');
+    expect(markerCss).toContain('::after');
+    expect(markerCss).not.toContain('::before');
+
+    await expect(page.getByTestId('folio-view')).toHaveAttribute('data-save-status', 'saved');
+    expect((await commentsBtn.textContent())?.trim()).toBe(initialCommentCountText);
+
+    // 2. MCP inspect_document sees both lawyerSelection + lawyerInstructions -> propose_batch links task -> open -> proposed -> accept -> done!
+    const insp = await mcp<{
+      anchors: Array<{ anchorId: string; stableId?: string; visibleText: string }>;
+      lawyerSelection?: { quote: string; stableIds: string[] };
+      lawyerInstructions?: Array<{ id: string; seq: number; status: string }>;
+      openInstructionsCount?: number;
+    }>(hub, 'inspect_document', { docId });
+
+    expect(insp.lawyerSelection).toBeTruthy();
+    expect(insp.openInstructionsCount).toBe(1);
+    expect(insp.lawyerInstructions?.length).toBe(1);
+    const taskId = insp.lawyerInstructions![0]!.id;
+    const payAnchor = insp.anchors.find((a) => a.visibleText.includes('14 dni'))!;
+    expect(payAnchor?.stableId).toBeTruthy();
+
+    const batchRes = await mcp<{ status: string; steps: Array<{ changeId?: string; linkedInstructionIds?: string[] }> }>(
+      hub,
+      'propose_batch',
+      {
+        docId,
+        steps: [
+          {
+            stepId: 's1',
+            tool: 'propose_edit',
+            args: {
+              anchorId: payAnchor.stableId!,
+              oldText: '14 dni',
+              newText: '21 dni roboczych',
+              reason: 'Wydłużenie terminu zgodnie z zadaniem prawnika.',
+              instructionIds: [taskId],
+            },
+          },
+        ],
+      },
+    );
+    expect(batchRes.status).toBe('applied');
+    expect(batchRes.steps[0]?.linkedInstructionIds).toEqual([taskId]);
+
+    // Task card live-updates to "Zaproponowane" via WebSocket.
+    await expect(taskCard).toContainText('Zaproponowane', { timeout: 10_000 });
+    await expect(taskCard.getByTestId('task-see-change-btn')).toBeVisible();
+
+    // Accept the Assistant change in InspectorPanel -> task transitions to "Zrobione"!
+    const changeCard = page.locator(`[data-change-id="${batchRes.steps[0]!.changeId!}"]`).first();
+    await expect(changeCard).toBeVisible({ timeout: 10_000 });
+    await changeCard.getByRole('button', { name: /Przyjmij/i }).click();
+
+    await expect(page.getByTestId('lawyer-tasks-done-toggle')).toContainText('Zrobione (1)', { timeout: 10_000 });
+
+    // 3a. Verify right-click native Folio context menu "Zleć Asystentowi…" opens composer.
+    const para2 = page
+      .locator('.lexdocx-folio .layout-page .layout-page-content .layout-paragraph[data-para-id]')
+      .filter({ hasText: 'dwóch' })
+      .first();
+    await para2.scrollIntoViewIfNeeded();
+    await para2.click({ button: 'right' });
+    const ctxItem = page.getByRole('menuitem', { name: 'Zleć Asystentowi…' });
+    await expect(ctxItem).toBeVisible({ timeout: 5_000 });
+    await ctxItem.click();
+    await expect(page.getByTestId('task-composer-textarea')).toBeVisible();
+    await expect(page.getByTestId('task-composer-textarea')).toBeFocused();
+    await page.getByTestId('task-composer-textarea').press('Escape');
+    await expect(page.getByTestId('task-composer')).toHaveCount(0);
+
+    // 3b. Verify keyboard shortcut ⌘⇧. (`ControlOrMeta+Shift+Period`) opens composer cleanly.
+    await dragSelectInBodyParagraph(page, 'dwóch');
+    await expect(pill).toBeVisible({ timeout: 5_000 });
+    await page.keyboard.press(`${modKey}+Shift+Period`);
+    await expect(page.getByTestId('task-composer-textarea')).toBeVisible();
+    await expect(page.getByTestId('task-composer-textarea')).toBeFocused();
+    await page.getByTestId('task-composer-textarea').press('Escape');
+    await expect(page.getByTestId('task-composer')).toHaveCount(0);
+
+    // 4. Narrow 830×900 split-screen layout: no clipping of floating pill or horizontal overflow of task section.
+    await page.setViewportSize({ width: 830, height: 900 });
+    await dragSelectInBodyParagraph(page, 'dwóch');
+    await expect(pill).toBeVisible({ timeout: 5_000 });
+    const pillBox = await pill.boundingBox();
+    expect(pillBox).toBeTruthy();
+    expect(pillBox!.x).toBeGreaterThanOrEqual(0);
+    expect(pillBox!.x + pillBox!.width).toBeLessThanOrEqual(830);
+
+    const sectionOverflow = await page.getByTestId('lawyer-tasks-section').evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(sectionOverflow.scrollWidth).toBeLessThanOrEqual(sectionOverflow.clientWidth + 2);
+
+    // 5. Dictation (trusted beforeinput insertText) directly into a paragraph on the A4 page works without being dropped.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await para2.scrollIntoViewIfNeeded();
+    await para2.click();
+    await page.keyboard.insertText(' podyktowana klauzula testowa');
+    await expect(page.getByTestId('folio-dropped-input')).toHaveCount(0);
+    await expect(
+      page.locator('.lexdocx-folio .layout-page .layout-page-content').filter({ hasText: 'podyktowana klauzula testowa' }).first(),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('folio-save-status').getByText('Poprawki zapisane w Hubie')).toBeVisible({
+      timeout: 15_000,
+    });
+    const afterDictation = await mcp<{ anchors: Array<{ visibleText: string }> }>(hub, 'inspect_document', { docId });
+    expect(afterDictation.anchors.some((a) => a.visibleText.includes('podyktowana klauzula testowa'))).toBe(true);
+  } finally {
+    await hub.stop();
+  }
+});

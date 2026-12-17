@@ -451,6 +451,11 @@ export interface DocumentSnapshot {
    * paragraph by its real place ("akapit 7") without the anchors themselves. Absent on full snapshots (read `anchors`).
    */
   anchorOrder?: string[];
+  /**
+   * Zadania dla Asystenta (additive): the lawyer's private task queue (1B) as reconciled views, including `done` ones.
+   * Hub RAM + X.asystent.session.json only; never written to any .docx/.pdf. Kept on slim snapshots too (tiny). Absent when empty.
+   */
+  lawyerInstructions?: LawyerInstructionView[];
   comments: CommentThread[];
 }
 
@@ -466,6 +471,8 @@ export interface ProposeEditInput {
   legalBasis?: string[];
   verifications?: CitationVerification[];
   author?: string;
+  /** Zadania dla Asystenta (additive): tasks of the lawyer (`lawyerInstructions[].id`) this proposal answers; linked fail-open after the commit. */
+  instructionIds?: string[];
 }
 
 export interface ValidatedEditCommand {
@@ -498,6 +505,8 @@ export interface ProposeInsertParagraphInput {
    * that has moved is refused (re-run inspect_document) instead of landing in the wrong place.
    */
   afterText?: string;
+  /** Zadania dla Asystenta (additive): see ProposeEditInput.instructionIds. */
+  instructionIds?: string[];
 }
 
 export interface ValidatedInsertParagraphCommand {
@@ -525,6 +534,8 @@ export interface ProposeCommentInput {
   legalBasis?: string[];
   verifications?: CitationVerification[];
   author?: string;
+  /** Zadania dla Asystenta (additive): see ProposeEditInput.instructionIds. */
+  instructionIds?: string[];
 }
 
 export interface ValidatedCommentCommand {
@@ -554,6 +565,10 @@ export interface ApplyResult {
   needsVerification?: boolean;
   detectedCitations?: string[];
   verifications?: CitationVerification[];
+  /** Zadania dla Asystenta (additive): the tasks of the lawyer this proposal was linked to. */
+  linkedInstructionIds?: string[];
+  /** Zadania dla Asystenta (additive): fail-open notes (e.g. an unknown task id); the proposal itself is never refused for them. */
+  instructionWarnings?: string[];
 }
 
 export type ProposeBatchStepTool = 'propose_edit' | 'propose_comment' | 'propose_insert_paragraph';
@@ -605,6 +620,10 @@ export interface BatchStepResult {
   verifications?: CitationVerification[];
   verificationDisplay?: string[];
   reason?: string;
+  /** Zadania dla Asystenta (additive): see ApplyResult.linkedInstructionIds. */
+  linkedInstructionIds?: string[];
+  /** Zadania dla Asystenta (additive): see ApplyResult.instructionWarnings. */
+  instructionWarnings?: string[];
 }
 
 export interface ProposeBatchResult {
@@ -993,3 +1012,77 @@ export type ExportPdfResult =
       /** R-PDF-F (additive): fonts used in the document that will be substituted during PDF export. */
       missingFonts?: PdfMissingFont[];
     };
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Zadania dla Asystenta (lawyer -> assistant working instructions). Private: Hub RAM and X.asystent.session.json only.
+// They are NOT Word comments and are never written to any .docx, .pdf or session-log summary.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** 1A (Hub RAM only, never persisted): the passage the lawyer currently has selected (or the paragraph of the caret). */
+export interface ActiveSelection {
+  kind: 'range' | 'caret';
+  /** `pid_<8 HEX>` of the body/table paragraphs touched (1..50), in document order. */
+  stableIds: string[];
+  /** Visible text of the selection (<= 1000 chars); empty for a caret. */
+  quote: string;
+  quoteTruncated?: boolean;
+  prefix?: string;
+  suffix?: string;
+  docRevision: number;
+  windowHasUnsavedEdits?: boolean;
+  capturedAt: string;
+}
+
+/** What `inspect_document` returns as `lawyerSelection`. */
+export interface ActiveSelectionView extends ActiveSelection {
+  anchorId?: string;
+  locationLabel?: string;
+  ageSeconds: number;
+  stale: boolean;
+}
+
+export type LawyerInstructionAnchorState = 'ok' | 'text_changed' | 'missing';
+export type LawyerInstructionStatus = 'open' | 'proposed' | 'done';
+
+export interface LawyerInstructionLink {
+  kind: 'change' | 'comment';
+  id: string;
+  at: string;
+  docRevision: number;
+  /** Updated on resolveChange: accepted proposals complete the task, rejected ones return it to `open`. */
+  outcome?: 'pending' | 'accepted' | 'rejected';
+}
+
+/** 1B (persisted ONLY in X.asystent.session.json). */
+export interface LawyerInstruction {
+  id: string;
+  seq: number;
+  instruction: string;
+  anchor: { stableIds: string[]; quote: string; prefix?: string; suffix?: string; textHash?: string };
+  locationLabelAtPin: string;
+  docRevisionAtPin: number;
+  createdAt: string;
+  updatedAt: string;
+  doneAt?: string;
+  links?: LawyerInstructionLink[];
+}
+
+export interface LawyerInstructionView {
+  id: string;
+  seq: number;
+  instruction: string;
+  status: LawyerInstructionStatus;
+  stableIds: string[];
+  anchorId?: string;
+  locationLabel: string;
+  quote: string;
+  prefix?: string;
+  suffix?: string;
+  anchorState: LawyerInstructionAnchorState;
+  mergedIntoStableId?: string;
+  createdAt: string;
+  updatedAt: string;
+  linkedChangeIds?: string[];
+  linkedCommentIds?: string[];
+}

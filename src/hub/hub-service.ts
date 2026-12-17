@@ -24,6 +24,7 @@ import type {
   ExternalChangeNotice,
   ExternalWorkingCopyWarning,
   LawyerDecisionRecord,
+  LawyerInstructionView,
   LegalAuditReport,
   OpenChangesPerSide,
   OpenChangesPolicy,
@@ -181,6 +182,19 @@ import {
 import type { HubHost } from './service/hub-host';
 import { ExternalWatch } from './service/external-watch';
 import { CompareService } from './service/compare-service';
+import { LAWYER_INSTRUCTIONS_NOTE } from '../core/lawyer-tasks';
+import {
+  LawyerTaskConflictError,
+  LawyerTaskNotFoundError,
+  LawyerTasksStore,
+  LawyerTaskValidationError,
+} from './lawyer-tasks-store';
+
+export {
+  LawyerTaskConflictError,
+  LawyerTaskNotFoundError,
+  LawyerTaskValidationError,
+};
 
 export {
   DocumentNotFoundError,
@@ -368,6 +382,8 @@ export class LexDocxHubService {
   private readonly externalWatch: ExternalWatch;
   /** PR10: R6 / R6b workspace compare, redline downloads and redline preview. */
   private readonly compare: CompareService;
+  /** Zadania dla Asystenta (1A live selection in RAM + 1B private task queue persisted in sidecar only). */
+  private readonly lawyerTasks = new LawyerTasksStore();
   /** R-WC4: size, mtime and sha256 of each .klient.docx / .final.docx written by this hub session, keyed by outputPath. */
   private exportStamps = new Map<string, FileStamp>();
   /** R3: asks the editing windows of a document to save before an agent's operation (set by the server). */
@@ -1128,6 +1144,15 @@ export class LexDocxHubService {
       reset,
       originalEntries,
     });
+    if (reset) {
+      const resetSnap = await this.snapshotOf(session, 'none');
+      this.lawyerTasks.preserveAcrossReload(docId, resetSnap, {
+        fallbackRawList: raw?.lawyerInstructions,
+        fallbackRawSeq: raw?.lawyerInstructionSeq,
+        reset: true,
+      });
+      if (this.lawyerTasks.hasTasks(docId)) this.persistSession(session);
+    }
 
     // R4g D10: the lawyer learns at opening that the export will refuse this package, not at the end of the work.
     const namespaceWarning = await namespaceBindingWarning(session.lastGoodBytes).catch(() => undefined);
@@ -1205,6 +1230,7 @@ export class LexDocxHubService {
       this.confirmedAuthorAliases.delete(docId);
       this.approvedChanges.delete(docId);
       if (!raw) {
+        if (!reset) this.lawyerTasks.loadFromSidecar(docId, undefined, undefined);
         // D17 / M1: carry forward in-memory history on reset or reload without sidecar; fresh open gets initial ledger.
         if (reset || previousInMemoryLedger || previousCommittedEntries) {
           this.paragraphIdLedgers.set(
@@ -1279,6 +1305,9 @@ export class LexDocxHubService {
       if (raw.decisions) this.decisions.set(docId, raw.decisions);
       if (Array.isArray(raw.internalComments)) this.internalComments.set(docId, raw.internalComments);
       if (Array.isArray(raw.commentIdentities)) this.identities.set(docId, raw.commentIdentities);
+      if (!reset) {
+        this.lawyerTasks.loadFromSidecar(docId, raw.lawyerInstructions, raw.lawyerInstructionSeq);
+      }
       if (!reset && Array.isArray(raw.confirmedAuthorAliases)) {
         const cleanedAliases = Array.from(
           new Set(
@@ -1374,6 +1403,7 @@ export class LexDocxHubService {
         ? { approvedChangeIds: [...this.approvedChanges.get(model.docId)!.keys()], approvedFingerprints: Object.fromEntries(this.approvedChanges.get(model.docId)!) }
         : {}),
       ...(this.paragraphIdLedgers.get(model.docId) ? { paragraphIds: this.paragraphIdLedgers.get(model.docId) } : {}),
+      ...this.lawyerTasks.serializeForSidecar(model.docId),
     };
 
     if (model.sessionPath) {
@@ -1440,6 +1470,11 @@ export class LexDocxHubService {
       defaultAuthor: this.defaultAuthor,
       confirmedAliases,
     });
+    const lawyerInstructions = this.lawyerTasks.reconcile(
+      docId,
+      { anchors: raw.anchors, trackedChanges, comments },
+      this.paragraphIdLedgers.get(docId),
+    );
     const snapshot = {
       ...raw,
       trackedChanges,
@@ -1449,6 +1484,7 @@ export class LexDocxHubService {
       ...(lostMarks.length > 0 ? { lostInternalMarks: lostMarks } : {}),
       ...(authorAliasWarnings.length > 0 ? { authorAliasWarnings } : {}),
       ...(confirmedAliases.length > 0 ? { confirmedAuthorAliases: confirmedAliases } : {}),
+      ...(lawyerInstructions.length > 0 ? { lawyerInstructions } : {}),
     };
     if (lists === 'none') return snapshot;
     const revision = session.projection.docRevision;
@@ -1894,6 +1930,11 @@ export class LexDocxHubService {
           externalReload: externalDiskChange,
           originalEntries,
         });
+        const reloadedSnap = await this.snapshotOf(nextSession, 'none');
+        this.lawyerTasks.preserveAcrossReload(docId, reloadedSnap, {
+          fallbackRawList: raw.lawyerInstructions,
+          fallbackRawSeq: raw.lawyerInstructionSeq,
+        });
       } else {
         const prevLedger = mergeParagraphIdLedgers(
           parsePersistedLedger(raw?.paragraphIds),
@@ -1920,6 +1961,12 @@ export class LexDocxHubService {
         this.internalComments.delete(docId);
         this.identities.delete(docId);
         this.foundIdentities.delete(docId);
+        const reloadedSnap = await this.snapshotOf(nextSession, 'none');
+        this.lawyerTasks.preserveAcrossReload(docId, reloadedSnap, {
+          fallbackRawList: raw?.lawyerInstructions,
+          fallbackRawSeq: raw?.lawyerInstructionSeq,
+        });
+        if (this.lawyerTasks.hasTasks(docId)) this.persistSession(nextSession);
       }
 
       this.savedFrom.delete(docId);
@@ -2037,6 +2084,7 @@ export class LexDocxHubService {
         });
         const approved = this.approvedChanges.get(docId);
         if (approved) for (const id of changeIds) approved.delete(id);
+        this.lawyerTasks.recordChangeOutcomes(docId, changeIds, action === 'reject' ? 'rejected' : 'accepted');
         this.persistSession(session);
       }
 
@@ -2353,7 +2401,10 @@ export class LexDocxHubService {
       const byId = new Map(before.trackedChanges.map((change) => [change.changeId, change]));
       const listed = new Set(byId.keys());
       const outcome = this.applyOneApproval(docId, session, byId, listed, this.ownAuthors(docId), changeId);
-      if (outcome.ok) this.persistSession(session);
+      if (outcome.ok) {
+        this.lawyerTasks.recordChangeOutcomes(docId, outcome.changeIds, 'accepted');
+        this.persistSession(session);
+      }
       const result = outcome.result;
       const decision = outcome.ok ? outcome.decision : undefined;
       const snapshot = await this.snapshotOf(session);
@@ -2411,6 +2462,9 @@ export class LexDocxHubService {
           }
           approvedCount += 1;
           approvedChangeIds.push(...outcome.changeIds);
+          if (this.lawyerTasks.recordChangeOutcomes(docId, outcome.changeIds, 'accepted')) {
+            mutated = true;
+          }
           if (outcome.decision) {
             decisions.push(outcome.decision);
             mutated = true;
@@ -2538,6 +2592,7 @@ export class LexDocxHubService {
       if (count > 0 && !blocked) {
         const approvedNow = this.approvedChanges.get(docId);
         if (approvedNow) for (const id of committedIds) approvedNow.delete(id);
+        this.lawyerTasks.recordChangeOutcomes(docId, committedIds, accepted ? 'accepted' : 'rejected');
         decision = this.appendDecision(docId, {
           decidedBy: this.defaultAuthor,
           action: accepted ? 'accept_all_by_author' : 'reject_all_by_author',
@@ -2805,6 +2860,220 @@ export class LexDocxHubService {
       this.emitState(docId, model, snapshot, audit);
       return { model, snapshot, audit };
     });
+  }
+
+  /**
+   * Zadania dla Asystenta (1A): updates the live selection/caret of one editing window in RAM only (never persisted).
+   */
+  setWindowSelection(docId: string, windowId: string, selection: unknown): void {
+    this.lawyerTasks.setSelection(docId, windowId, selection);
+  }
+
+  /**
+   * Zadania dla Asystenta (1A): drops any live selection belonging to a window that disconnected or changed document.
+   */
+  clearWindowSelection(windowId: string): void {
+    this.lawyerTasks.clearWindow(windowId);
+  }
+
+  /**
+   * Full snapshot for the browser window (`GET /api/documents/active`), keeping all lawyer tasks (`open`, `proposed`,
+   * `done`) and omitting MCP-only fields (`lawyerSelection`, `lawyerInstructionsNote`).
+   */
+  async getActiveSnapshot(docId: string): Promise<DocumentSnapshot | null> {
+    const session = this.sessions.get(docId);
+    if (!session) return null;
+    const snapshot = await this.snapshotOf(session, 'full');
+    const storyAnchors = await this.storyAnchorsOf(session);
+    return {
+      ...snapshot,
+      ...(storyAnchors.length > 0 ? { storyAnchors } : {}),
+      trackedChanges: snapshot.trackedChanges.map((change) => ({
+        ...change,
+        verificationDisplay: change.verifications.map(formatVerificationDisplay),
+      })),
+      comments: snapshot.comments.map((comment) => ({
+        ...comment,
+        verificationDisplay: comment.verifications?.map(formatVerificationDisplay),
+        replies: comment.replies.map((reply) => ({
+          ...reply,
+          verificationDisplay: reply.verifications?.map(formatVerificationDisplay),
+        })),
+      })),
+    };
+  }
+
+  private humanTaskPlace(snapshot: Pick<DocumentSnapshot, 'anchors'>, rawLabel?: string): string {
+    const label = (rawLabel ?? '').trim();
+    if (!label) return 'dokument';
+    const anchorIds = snapshot.anchors.map((anchor) => anchor.anchorId);
+    return humanizeLawyerMessage(label, anchorIds);
+  }
+
+  /** Zadania dla Asystenta (1B): adds a private task to X.asystent.session.json without modifying any .docx file. */
+  async createLawyerInstruction(
+    docId: string,
+    input: { instruction?: unknown; anchor?: unknown },
+  ): Promise<{ task: LawyerInstructionView; lawyerInstructions: LawyerInstructionView[] }> {
+    return this.withWindowsFlushed(docId, () =>
+      this.enqueueForDoc(docId, async () => {
+        const session = this.sessions.get(docId);
+        if (!session) throw new DocumentNotFoundError(docId);
+        const snapshot = await this.snapshotOf(session, 'none');
+        const { created, views } = this.lawyerTasks.create(
+          docId,
+          input,
+          snapshot,
+          this.paragraphIdLedgers.get(docId),
+        );
+        const createdView = views.find((view) => view.id === created.id)!;
+        const place = this.humanTaskPlace(snapshot, createdView.locationLabel || created.locationLabelAtPin);
+        // Privacy guard: NEVER log instruction text, quote text, or internal `li_` ids in session logs.
+        this.appendLog(docId, {
+          tool: 'lawyer_task',
+          status: 'applied',
+          ...(createdView.anchorId ? { anchorId: createdView.anchorId } : {}),
+          summary: `Dodano zadanie dla Asystenta #${created.seq} (${place}).`,
+        });
+        this.persistSession(session);
+        this.emit({ type: 'doc:instructions', docId, payload: { lawyerInstructions: views } });
+        return { task: createdView, lawyerInstructions: views };
+      }),
+    );
+  }
+
+  /** Zadania dla Asystenta (1B): edits text, marks done/reopened, or re-pins anchor of a private task. */
+  async updateLawyerInstruction(
+    docId: string,
+    id: string,
+    patch: { instruction?: unknown; done?: unknown; anchor?: unknown; expectedUpdatedAt?: unknown },
+  ): Promise<{ task: LawyerInstructionView; lawyerInstructions: LawyerInstructionView[] }> {
+    const run = () =>
+      this.enqueueForDoc(docId, async () => {
+        const session = this.sessions.get(docId);
+        if (!session) throw new DocumentNotFoundError(docId);
+        const snapshot = await this.snapshotOf(session, 'none');
+        const { updated, views } = this.lawyerTasks.update(
+          docId,
+          id,
+          patch,
+          snapshot,
+          this.paragraphIdLedgers.get(docId),
+        );
+        const updatedView = views.find((view) => view.id === updated.id)!;
+        const actionLabel =
+          patch.done === true
+            ? 'Oznaczono jako zrobione'
+            : patch.done === false
+              ? 'Wznowiono'
+              : patch.anchor !== undefined
+                ? 'Przypięto ponownie'
+                : 'Zaktualizowano';
+        const place = this.humanTaskPlace(snapshot, updatedView.locationLabel || updated.locationLabelAtPin);
+        // Privacy guard: NEVER log instruction text, quote text, or internal `li_` ids in session logs.
+        this.appendLog(docId, {
+          tool: 'lawyer_task',
+          status: 'applied',
+          ...(updatedView.anchorId ? { anchorId: updatedView.anchorId } : {}),
+          summary: `${actionLabel} zadanie dla Asystenta #${updated.seq} (${place}).`,
+        });
+        this.persistSession(session);
+        this.emit({ type: 'doc:instructions', docId, payload: { lawyerInstructions: views } });
+        return { task: updatedView, lawyerInstructions: views };
+      });
+    return patch.anchor !== undefined ? this.withWindowsFlushed(docId, run) : run();
+  }
+
+  /** Zadania dla Asystenta (1B): deletes one private task from X.asystent.session.json. */
+  async deleteLawyerInstruction(
+    docId: string,
+    id: string,
+  ): Promise<{ removedId: string; lawyerInstructions: LawyerInstructionView[] }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new DocumentNotFoundError(docId);
+      const snapshot = await this.snapshotOf(session, 'none');
+      const { removed, views } = this.lawyerTasks.remove(
+        docId,
+        id,
+        snapshot,
+        this.paragraphIdLedgers.get(docId),
+      );
+      const place = this.humanTaskPlace(snapshot, removed.locationLabelAtPin);
+      this.appendLog(docId, {
+        tool: 'lawyer_task',
+        status: 'applied',
+        summary: `Usunięto zadanie dla Asystenta #${removed.seq} (${place}).`,
+      });
+      this.persistSession(session);
+      this.emit({ type: 'doc:instructions', docId, payload: { lawyerInstructions: views } });
+      return { removedId: removed.id, lawyerInstructions: views };
+    });
+  }
+
+  /** Zadania dla Asystenta (1B): restores a recently deleted task verbatim (same id, seq, links, done state). */
+  async restoreLawyerInstruction(
+    docId: string,
+    id: string,
+  ): Promise<{ task: LawyerInstructionView; lawyerInstructions: LawyerInstructionView[] }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new DocumentNotFoundError(docId);
+      const snapshot = await this.snapshotOf(session, 'none');
+      const { restored, views } = this.lawyerTasks.restore(
+        docId,
+        id,
+        snapshot,
+        this.paragraphIdLedgers.get(docId),
+      );
+      const restoredView = views.find((view) => view.id === restored.id)!;
+      const place = this.humanTaskPlace(snapshot, restoredView.locationLabel || restored.locationLabelAtPin);
+      this.appendLog(docId, {
+        tool: 'lawyer_task',
+        status: 'applied',
+        ...(restoredView.anchorId ? { anchorId: restoredView.anchorId } : {}),
+        summary: `Przywrócono zadanie dla Asystenta #${restored.seq} (${place}).`,
+      });
+      this.persistSession(session);
+      this.emit({ type: 'doc:instructions', docId, payload: { lawyerInstructions: views } });
+      return { task: restoredView, lawyerInstructions: views };
+    });
+  }
+
+  /** Zadania dla Asystenta (1B): clears all completed (`done`) private tasks. */
+  async clearDoneLawyerInstructions(
+    docId: string,
+  ): Promise<{ removedCount: number; lawyerInstructions: LawyerInstructionView[] }> {
+    return this.enqueueForDoc(docId, async () => {
+      const session = this.sessions.get(docId);
+      if (!session) throw new DocumentNotFoundError(docId);
+      const snapshot = await this.snapshotOf(session, 'none');
+      const { removedCount, views } = this.lawyerTasks.clearDone(
+        docId,
+        snapshot,
+        this.paragraphIdLedgers.get(docId),
+      );
+      if (removedCount > 0) {
+        this.appendLog(docId, {
+          tool: 'lawyer_task',
+          status: 'applied',
+          summary: `Usunięto zrobione zadania dla Asystenta (liczba: ${removedCount}).`,
+        });
+        this.persistSession(session);
+        this.emit({ type: 'doc:instructions', docId, payload: { lawyerInstructions: views } });
+      }
+      return { removedCount, lawyerInstructions: views };
+    });
+  }
+
+  private resolveLinkedCommentId(snapshot: Pick<DocumentSnapshot, 'comments'>, commentId: string): string {
+    for (const thread of snapshot.comments) {
+      if (thread.id === commentId || thread.stableId === commentId) return thread.stableId ?? thread.id;
+      for (const reply of thread.replies) {
+        if (reply.id === commentId || reply.stableId === commentId) return thread.stableId ?? thread.id;
+      }
+    }
+    return commentId;
   }
 
   /**
@@ -4266,6 +4535,10 @@ export class LexDocxHubService {
         // R-WC5 (G4, additive): suspected default/variant author aliases and confirmed own aliases for this document.
         ...(opened.snapshot.authorAliasWarnings?.length ? { authorAliasWarnings: opened.snapshot.authorAliasWarnings } : {}),
         ...(opened.snapshot.confirmedAuthorAliases?.length ? { confirmedAuthorAliases: opened.snapshot.confirmedAuthorAliases } : {}),
+        ...(() => {
+          const openInstructionsCount = (opened.snapshot.lawyerInstructions ?? []).filter((t) => t.status === 'open').length;
+          return openInstructionsCount > 0 ? { openInstructionsCount } : {};
+        })(),
         anchorCount: opened.snapshot.anchors.length,
         trackedChangesCount: opened.snapshot.trackedChanges.length,
         commentsCount: opened.snapshot.comments.length,
@@ -4302,6 +4575,13 @@ export class LexDocxHubService {
         return true;
       });
 
+      // Zadania dla Asystenta (additive, never filtered by sectionFilter): 1A live selection + 1B open/proposed queue.
+      const lawyerSelection = this.lawyerTasks.getActiveSelection(docId, snapshot.anchors);
+      const activeInstructions = (snapshot.lawyerInstructions ?? []).filter(
+        (task) => task.status === 'open' || task.status === 'proposed',
+      );
+      const openInstructionsCount = activeInstructions.filter((task) => task.status === 'open').length;
+
       return {
         docId: snapshot.docId,
         fileName: snapshot.fileName,
@@ -4326,6 +4606,10 @@ export class LexDocxHubService {
         // R-WC5 (G4, additive): suspected default/variant author aliases and confirmed own aliases for this document.
         ...(snapshot.authorAliasWarnings?.length ? { authorAliasWarnings: snapshot.authorAliasWarnings } : {}),
         ...(snapshot.confirmedAuthorAliases?.length ? { confirmedAuthorAliases: snapshot.confirmedAuthorAliases } : {}),
+        ...(lawyerSelection ? { lawyerSelection } : {}),
+        ...(activeInstructions.length > 0 ? { lawyerInstructions: activeInstructions } : {}),
+        ...(openInstructionsCount > 0 ? { openInstructionsCount } : {}),
+        ...(lawyerSelection || activeInstructions.length > 0 ? { lawyerInstructionsNote: LAWYER_INSTRUCTIONS_NOTE } : {}),
         // R4h C (additive): the paragraphs of headers, footers, footnotes and endnotes, with their part. Read-only.
         ...(await this.storyAnchorsOf(initialSession).then((list) => list.length > 0 ? { storyAnchors: list } : {})),
         trackedChanges: snapshot.trackedChanges.map((change) => ({
@@ -4459,6 +4743,13 @@ export class LexDocxHubService {
             ? editOf(anchorId, matchStart, matchEnd, newText)
             : undefined);
           if (blocked) return { status: 'rejected', reason: blocked };
+          const linkOutcome = this.lawyerTasks.linkProposal(docId, resolvedArgs.instructionIds, {
+            kind: 'change',
+            id: result.changeId ?? `draft:${validation.command.anchorId}:${model.docRevision}`,
+            docRevision: model.docRevision,
+            outcome: result.changeId ? 'pending' : 'accepted',
+          });
+          if (linkOutcome.changed) this.persistSession(session);
           this.appendLog(docId, {
             tool: 'propose_edit',
             status: 'applied',
@@ -4474,6 +4765,11 @@ export class LexDocxHubService {
           const audit = this.auditFor(docId, model);
           this.audits.set(docId, audit);
           this.emitState(docId, model, snapshot, audit);
+          return {
+            ...result,
+            ...(linkOutcome.linkedInstructionIds.length > 0 ? { linkedInstructionIds: linkOutcome.linkedInstructionIds } : {}),
+            ...(linkOutcome.instructionWarnings.length > 0 ? { instructionWarnings: linkOutcome.instructionWarnings } : {}),
+          };
         }
         return result;
       }
@@ -4516,6 +4812,13 @@ export class LexDocxHubService {
             ? { anchorId: result.anchorId!, start: 0, end: 0, delta: 0, newParagraph: true }
             : undefined);
           if (blocked) return { status: 'rejected', reason: blocked };
+          const linkOutcome = this.lawyerTasks.linkProposal(docId, resolvedArgs.instructionIds, {
+            kind: 'change',
+            id: result.changeId ?? `draft:${result.anchorId ?? validation.command.afterAnchorId}:${model.docRevision}`,
+            docRevision: model.docRevision,
+            outcome: result.changeId ? 'pending' : 'accepted',
+          });
+          if (linkOutcome.changed) this.persistSession(session);
           this.appendLog(docId, {
             tool: 'propose_insert_paragraph',
             status: 'applied',
@@ -4531,6 +4834,11 @@ export class LexDocxHubService {
           const audit = this.auditFor(docId, model);
           this.audits.set(docId, audit);
           this.emitState(docId, model, snapshot, audit);
+          return {
+            ...result,
+            ...(linkOutcome.linkedInstructionIds.length > 0 ? { linkedInstructionIds: linkOutcome.linkedInstructionIds } : {}),
+            ...(linkOutcome.instructionWarnings.length > 0 ? { instructionWarnings: linkOutcome.instructionWarnings } : {}),
+          };
         }
         return result;
       }
@@ -4569,6 +4877,17 @@ export class LexDocxHubService {
         if (result.status === 'applied') {
           const blocked = await this.commitSession(session, []);
           if (blocked) return { status: 'rejected', reason: blocked };
+          const hasInstructionIds = Array.isArray(resolvedArgs.instructionIds) && resolvedArgs.instructionIds.length > 0;
+          const preLinkSnap = hasInstructionIds && result.commentId ? await this.snapshotOf(session, 'none') : null;
+          const linkedCommentId = result.commentId && preLinkSnap
+            ? this.resolveLinkedCommentId(preLinkSnap, result.commentId)
+            : result.commentId ?? `comment:${validation.command.anchorId}:${model.docRevision}`;
+          const linkOutcome = this.lawyerTasks.linkProposal(docId, resolvedArgs.instructionIds, {
+            kind: 'comment',
+            id: linkedCommentId,
+            docRevision: model.docRevision,
+          });
+          if (linkOutcome.changed) this.persistSession(session);
           this.appendLog(docId, {
             tool: 'propose_comment',
             status: 'applied',
@@ -4585,6 +4904,11 @@ export class LexDocxHubService {
           const audit = this.auditFor(docId, model);
           this.audits.set(docId, audit);
           this.emitState(docId, model, snapshot, audit);
+          return {
+            ...result,
+            ...(linkOutcome.linkedInstructionIds.length > 0 ? { linkedInstructionIds: linkOutcome.linkedInstructionIds } : {}),
+            ...(linkOutcome.instructionWarnings.length > 0 ? { instructionWarnings: linkOutcome.instructionWarnings } : {}),
+          };
         }
         return result;
       }
@@ -5224,10 +5548,37 @@ export class LexDocxHubService {
       };
     }
 
+    // Post-commit fail-open linking of batch steps to lawyer tasks (rollback-safe: never reached if commit failed).
+    let anyTaskLinked = false;
+    const preLinkSnap = batchRes.steps.some((_, i) => {
+      const validated = validatedSteps[i]!;
+      return validated.tool === 'propose_comment' && Array.isArray(resolvedStepArgs.get(validated.index)?.args.instructionIds);
+    })
+      ? await this.snapshotOf(session, 'none')
+      : null;
+
+    const linkedStepsOut: BatchStepResult[] = [];
     // Log one entry per step identically to N single proposals.
     for (let i = 0; i < batchRes.steps.length; i += 1) {
       const stepOut = batchRes.steps[i]!;
       const validated = validatedSteps[i]!;
+      const rawStepInstructionIds = resolvedStepArgs.get(validated.index)?.args.instructionIds;
+      const linkOutcome = validated.tool === 'propose_comment'
+        ? this.lawyerTasks.linkProposal(docId, rawStepInstructionIds, {
+            kind: 'comment',
+            id: stepOut.commentId && preLinkSnap
+              ? this.resolveLinkedCommentId(preLinkSnap, stepOut.commentId)
+              : stepOut.commentId ?? `comment:${stepOut.anchorId ?? ''}:${model.docRevision}`,
+            docRevision: model.docRevision,
+          })
+        : this.lawyerTasks.linkProposal(docId, rawStepInstructionIds, {
+            kind: 'change',
+            id: stepOut.changeId ?? `draft:${stepOut.anchorId ?? ''}:${model.docRevision}`,
+            docRevision: model.docRevision,
+            outcome: stepOut.changeId ? 'pending' : 'accepted',
+          });
+      if (linkOutcome.changed) anyTaskLinked = true;
+
       if (validated.tool === 'propose_edit') {
         this.appendLog(docId, {
           tool: 'propose_edit',
@@ -5266,7 +5617,14 @@ export class LexDocxHubService {
           verifications: validated.command.verifications,
         });
       }
+      const { afterAnchorId: _ignored, ...rest } = stepOut;
+      linkedStepsOut.push({
+        ...rest,
+        ...(linkOutcome.linkedInstructionIds.length > 0 ? { linkedInstructionIds: linkOutcome.linkedInstructionIds } : {}),
+        ...(linkOutcome.instructionWarnings.length > 0 ? { instructionWarnings: linkOutcome.instructionWarnings } : {}),
+      });
     }
+    if (anyTaskLinked) this.persistSession(session);
 
     const snapshot = await this.snapshotOf(session);
     const audit = this.auditFor(docId, model);
@@ -5276,7 +5634,7 @@ export class LexDocxHubService {
     return {
       status: 'applied',
       docRevision: batchRes.docRevision,
-      steps: batchRes.steps.map(({ afterAnchorId: _ignored, ...rest }) => rest),
+      steps: linkedStepsOut,
     };
   }
 

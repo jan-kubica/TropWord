@@ -1,0 +1,214 @@
+/**
+ * UI & pure helper unit tests for "Zadania dla Asystenta":
+ * - buildTaskMarkerCss (right-margin ::after badges, stacked 1·2, secondary bar, hex sanitization, non-body & print exclusions, never ::before)
+ * - formatTasksForAssistant & formatSelectionReference
+ * - InspectorPanel / ChangesTab renders ZERO task chrome at 0 tasks & composer closed, and renders section when tasks >= 1
+ * - isFolioAppShortcut accepts ⌘⇧. (`Period`) and rejects ⌘⇧L
+ * - captureBodySelection skips tracked deletion marks & clips prefix/suffix
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { LawyerInstructionView } from '../core/types';
+import { formatSelectionReference, formatTasksForAssistant } from '../core/lawyer-tasks';
+import { buildTaskMarkerCss } from './task-marker-style';
+import { isFolioAppShortcut } from './folio-shortcuts';
+import { InspectorPanel } from './InspectorPanel';
+import { captureBodySelection, findPassageRangeInParagraph, type CapturePmNode } from './selection-capture';
+import { computeSelectionPillPosition } from './SelectionTaskOverlay';
+
+function makeTask(seq: number, overrides: Partial<LawyerInstructionView> = {}): LawyerInstructionView {
+  return {
+    id: `li_0000000${seq}`,
+    seq,
+    instruction: `Zadanie numer ${seq}`,
+    status: 'open',
+    stableIds: ['pid_1A2B3C4D'],
+    anchorId: 'p_001',
+    locationLabel: '§ 2 ust. 1',
+    quote: 'termin płatności 14 dni',
+    anchorState: 'ok',
+    createdAt: '2026-12-17T08:00:00Z',
+    updatedAt: '2026-12-17T08:00:00Z',
+    ...overrides,
+  };
+}
+
+test('buildTaskMarkerCss: right-margin ::after badges, stacked 1·2, secondary bar, sanitization, non-body/print hide, never ::before', () => {
+  assert.equal(buildTaskMarkerCss([]), '');
+  assert.equal(buildTaskMarkerCss([makeTask(1, { status: 'done' })]), '');
+
+  const css = buildTaskMarkerCss([
+    makeTask(1, { stableIds: ['pid_1a2b3c4d', 'pid_5e6f7a8b'] }),
+    makeTask(2, { stableIds: ['pid_1A2B3C4D'] }),
+    makeTask(3, { stableIds: ['pid_INVALID!'] }),
+  ]);
+
+  assert.match(css, /\[data-para-id="1A2B3C4D" i\]::after/);
+  assert.match(css, /content: "1·2"/);
+  assert.match(css, /right: -22px/);
+  assert.match(css, /\[data-para-id="5E6F7A8B" i\]::after/);
+  assert.match(css, /right: -16px/);
+  assert.match(css, /@media print/);
+  assert.match(css, /content: none !important/);
+  assert.doesNotMatch(css, /INVALID/);
+  assert.doesNotMatch(css, /::before/);
+});
+
+test('formatTasksForAssistant & formatSelectionReference produce clean Polish Markdown without comment terminology', () => {
+  const md = formatTasksForAssistant('Umowa.docx', 3, [makeTask(1), makeTask(2, { stableIds: ['pid_99999999'], quote: '' })]);
+  assert.match(md, /## Zadania dla Asystenta — Umowa\.docx \(wersja 3\)/);
+  assert.match(md, /### Zadanie #1 — § 2 ust\. 1/);
+  assert.match(md, /instructionId: li_00000001/);
+  assert.match(md, /stableId: pid_1A2B3C4D/);
+  assert.match(md, /> „termin płatności 14 dni”/);
+  assert.doesNotMatch(md, /komentarz|wątek|uwaga/i);
+
+  const ref = formatSelectionReference('§ 3', ['pid_1A2B3C4D'], 'kara umowna 10%');
+  assert.match(ref, /Fragment dokumentu: § 3 \(stableId: pid_1A2B3C4D\)/);
+  assert.match(ref, /> „kara umowna 10%”/);
+});
+
+test('InspectorPanel / ChangesTab renders ZERO task UI at 0 tasks & composer closed, and renders section when tasks >= 1', () => {
+  const baseProps = {
+    trackedChanges: [],
+    comments: [],
+    audit: null,
+    activeTab: 'changes' as const,
+    activeChangeId: null,
+    isAuditing: false,
+    onChangeTab: () => undefined,
+    onJumpToAnchor: () => undefined,
+    onAcceptChange: () => undefined,
+    onRejectChange: () => undefined,
+    onAcceptAllAi: () => undefined,
+    onRunAudit: () => undefined,
+    onResolveComment: () => undefined,
+  };
+
+  const noopTaskProps = {
+    composerTarget: null,
+    hasCurrentSelection: false,
+    onCancelComposer: () => undefined,
+    onCreateTask: async () => true,
+    onUpdateTask: async () => true,
+    onRepinTask: async () => true,
+    onDeleteTask: async () => undefined,
+    onClearDone: async () => undefined,
+    onCopyAllForAssistant: () => undefined,
+    onJumpToTask: () => undefined,
+    onJumpToLinkedChange: () => undefined,
+  };
+
+  const htmlZero = renderToStaticMarkup(
+    createElement(InspectorPanel, {
+      ...baseProps,
+      lawyerTasksProps: { ...noopTaskProps, tasks: [] },
+    }),
+  );
+  assert.equal(htmlZero.includes('lawyer-tasks-section'), false, '0 tasks + composer closed renders null');
+
+  const htmlOne = renderToStaticMarkup(
+    createElement(InspectorPanel, {
+      ...baseProps,
+      lawyerTasksProps: { ...noopTaskProps, tasks: [makeTask(1)] },
+    }),
+  );
+  assert.equal(htmlOne.includes('lawyer-tasks-section'), true, '1 task renders LawyerTasksSection');
+  assert.equal(htmlOne.includes('Zadania dla Asystenta'), true);
+  assert.equal(htmlOne.includes('Kopiuj dla Asystenta (1)'), true);
+  assert.equal(htmlOne.includes('#1'), true);
+  // Strict zero-confusion check inside the task section markup.
+  const sectionSlice = htmlOne.slice(htmlOne.indexOf('lawyer-tasks-section'), htmlOne.indexOf('</section>'));
+  assert.doesNotMatch(sectionSlice, /komentarz|wątek|uwaga|polecenia/i);
+});
+
+test('isFolioAppShortcut whitelists ⌘⇧. (`Period`) and never binds ⌘⇧L', () => {
+  assert.equal(
+    isFolioAppShortcut({ metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, key: '>', code: 'Period' }),
+    true,
+  );
+  assert.equal(
+    isFolioAppShortcut({ metaKey: false, ctrlKey: true, shiftKey: true, altKey: false, key: '.', code: 'Period' }),
+    true,
+  );
+  assert.equal(
+    isFolioAppShortcut({ metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, key: 'L', code: 'KeyL' }),
+    false,
+  );
+});
+
+test('captureBodySelection skips tracked deletion marks and findPassageRangeInParagraph maps quote to PM range', () => {
+  // Synthetic 1-paragraph PM doc: "Ala " + <del>"stara "</del> + "ma kota"
+  const children: Array<{ node: CapturePmNode; relPos: number }> = [
+    {
+      relPos: 0,
+      node: {
+        isText: true,
+        text: 'Ala ',
+        content: { size: 4 },
+        nodesBetween: () => undefined,
+        descendants: () => undefined,
+      },
+    },
+    {
+      relPos: 4,
+      node: {
+        isText: true,
+        text: 'stara ',
+        marks: [{ type: { name: 'deletion' } }],
+        content: { size: 6 },
+        nodesBetween: () => undefined,
+        descendants: () => undefined,
+      },
+    },
+    {
+      relPos: 10,
+      node: {
+        isText: true,
+        text: 'ma kota',
+        content: { size: 7 },
+        nodesBetween: () => undefined,
+        descendants: () => undefined,
+      },
+    },
+  ];
+  const para: CapturePmNode = {
+    isTextblock: true,
+    attrs: { paraId: '1a2b3c4d' },
+    content: { size: 17 },
+    nodesBetween: () => undefined,
+    descendants: (fn) => {
+      for (const c of children) fn(c.node, c.relPos);
+    },
+  };
+  const doc: CapturePmNode = {
+    content: { size: 19 },
+    nodesBetween: (_from, _to, fn) => {
+      fn(para, 0);
+    },
+    descendants: (fn) => {
+      fn(para, 0);
+    },
+  };
+
+  // Block starts at pos 1; selecting [1, 18] covers entire paragraph, skipping "stara ".
+  const sel = captureBodySelection(doc, 1, 18);
+  assert.ok(sel);
+  assert.equal(sel.kind, 'range');
+  assert.deepEqual(sel.stableIds, ['pid_1A2B3C4D']);
+  assert.equal(sel.quote, 'Ala ma kota');
+
+  // Passage lookup finds "ma kota" at PM positions [11, 18] (after pos 1 + relPos 10).
+  const range = findPassageRangeInParagraph(doc, '1a2b3c4d', 'ma kota');
+  assert.deepEqual(range, { from: 11, to: 18 });
+
+  // Pill positioning flips below when near top (< 48px) and clamps inside 830px container.
+  const flipped = computeSelectionPillPosition(
+    { left: 10, right: 60, top: 20, bottom: 38, width: 50, height: 18 },
+    { left: 0, top: 0, width: 500, height: 800 },
+  );
+  assert.equal(flipped?.placement, 'below');
+  assert.ok((flipped?.left ?? -1) >= 8);
+});

@@ -46,6 +46,8 @@ export function attachLiveSync({
   const connectedBrowsers = new Set<WebSocket>();
   /** R3 / BEZ-09: the document each window watches; events of a document go only to its windows (audit A7). */
   const subscriptions = new Map<WebSocket, { docId: string; flush: boolean; slimModel: boolean; slimSnapshot: boolean }>();
+  /** Zadania dla Asystenta (1A): ephemeral per-WebSocket window id for RAM-only live selection tracking. */
+  const windowIds = new Map<WebSocket, string>();
 
   const send = (ws: WebSocket, data: unknown) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(typeof data === 'string' ? data : JSON.stringify(data));
@@ -124,6 +126,8 @@ export function attachLiveSync({
   };
   const dropWindow = (ws: WebSocket) => {
     subscriptions.delete(ws);
+    const windowId = windowIds.get(ws);
+    if (windowId) hub.clearWindowSelection(windowId);
     for (const [, entry] of pendingFlushes) {
       entry.caret.delete(ws);
       if (entry.waiting.delete(ws) && entry.waiting.size === 0) entry.done();
@@ -178,11 +182,13 @@ export function attachLiveSync({
 
   wss.on('connection', (ws, req: http.IncomingMessage) => {
     connectedBrowsers.add(ws);
+    const windowId = crypto.randomBytes(6).toString('hex');
+    windowIds.set(ws, windowId);
     watchSessionExpiry(ws, req);
     broadcast({ type: 'clients:count', payload: { count: connectedBrowsers.size } } as { docId?: string });
 
     ws.on('message', (raw) => {
-      let message: { type?: unknown; docId?: unknown; flush?: unknown; slimModel?: unknown; slimSnapshot?: unknown; flushId?: unknown; pendingParaIds?: unknown; pendingUnknown?: unknown; caretParaId?: unknown };
+      let message: { type?: unknown; docId?: unknown; flush?: unknown; slimModel?: unknown; slimSnapshot?: unknown; flushId?: unknown; pendingParaIds?: unknown; pendingUnknown?: unknown; caretParaId?: unknown; selection?: unknown };
       try {
         message = JSON.parse(String(raw));
       } catch {
@@ -190,6 +196,8 @@ export function attachLiveSync({
       }
       if (message.type === 'subscribe') {
         if (typeof message.docId === 'string' && message.docId) {
+          const prevDocId = subscriptions.get(ws)?.docId;
+          if (prevDocId && prevDocId !== message.docId) hub.clearWindowSelection(windowId);
           subscriptions.set(ws, { docId: message.docId, flush: message.flush === true, slimModel: message.slimModel === true, slimSnapshot: message.slimSnapshot === true });
           // R3d: the window (and the tests) can wait for this instead of a wall-clock delay.
           send(ws, { type: 'subscribed', docId: message.docId, payload: {
@@ -202,12 +210,17 @@ export function attachLiveSync({
         }
       } else if (message.type === 'editor:flush-ack') {
         acknowledgeFlush(ws, message.flushId, message.docId, message.pendingParaIds, message.pendingUnknown, message.caretParaId);
+      } else if (message.type === 'editor:selection') {
+        if (typeof message.docId === 'string' && message.docId && subscriptions.get(ws)?.docId === message.docId) {
+          hub.setWindowSelection(message.docId, windowId, message.selection);
+        }
       }
     });
 
     ws.on('close', () => {
       connectedBrowsers.delete(ws);
       dropWindow(ws);
+      windowIds.delete(ws);
       broadcast({ type: 'clients:count', payload: { count: connectedBrowsers.size } } as { docId?: string });
     });
   });

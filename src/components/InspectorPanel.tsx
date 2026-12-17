@@ -22,6 +22,7 @@ import {
 } from './review-flow';
 import { AuditTab } from './inspector/AuditTab';
 import { ChangesTab } from './inspector/ChangesTab';
+import type { LawyerTasksSectionProps } from './inspector/LawyerTasksSection';
 import { InspectorTabsHeader } from './inspector/InspectorTabsHeader';
 import {
   buildHandoffExportNotices,
@@ -81,6 +82,8 @@ interface InspectorPanelProps {
   onOpenExportModal?: () => void;
   /** Stage 3 #1b: true while focus is inside the ProseMirror document editor (review shortcuts A/R/J/K paused). */
   editorHasFocus?: boolean;
+  /** Zadania dla Asystenta: optional collapsible task queue mounted at top of ChangesTab (renders null when empty). */
+  lawyerTasksProps?: LawyerTasksSectionProps;
 }
 
 function InspectorPanelImpl({
@@ -120,6 +123,7 @@ function InspectorPanelImpl({
   exportInfo,
   onOpenExportModal,
   editorHasFocus = false,
+  lawyerTasksProps,
 }: InspectorPanelProps) {
   const trackedChanges = useMemo(
     () => collapseCompanionParagraphMarks(rawTrackedChanges),
@@ -443,6 +447,7 @@ function InspectorPanelImpl({
           onReplyComment={onReplyComment}
           onDeleteAssistantThread={onDeleteAssistantThread}
           onSetCommentInternal={onSetCommentInternal}
+          lawyerTasksProps={lawyerTasksProps}
         />
       )}
 

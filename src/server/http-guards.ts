@@ -93,7 +93,18 @@ export const isDocumentModel = (value: unknown): value is DocumentModel =>
  * changes, comments, export lists, warnings, docRevision) is kept as is. The hub's snapshot is never mutated.
  */
 export function slimSnapshotForFolio<T extends Pick<DocumentSnapshot, 'anchors'>>(snapshot: T): T {
-  const { storyAnchors: _storyAnchors, ...rest } = snapshot as T & { storyAnchors?: unknown };
+  const {
+    storyAnchors: _storyAnchors,
+    activeSelection: _activeSelection,
+    lawyerSelection: _lawyerSelection,
+    lawyerInstructionsNote: _lawyerInstructionsNote,
+    ...rest
+  } = snapshot as T & {
+    storyAnchors?: unknown;
+    activeSelection?: unknown;
+    lawyerSelection?: unknown;
+    lawyerInstructionsNote?: unknown;
+  };
   // QA R4: the ids alone, in document order (~10 B a paragraph), give the cards the paragraph's real place.
   const anchorOrder = (snapshot.anchors as Array<{ anchorId: string }>).map((anchor) => anchor.anchorId);
   return { ...rest, anchors: [], anchorsOmitted: true, anchorOrder } as unknown as T;

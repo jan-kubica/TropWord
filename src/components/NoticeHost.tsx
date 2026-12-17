@@ -60,6 +60,20 @@ export function NoticeHost({ variant, suppressExternalChangeDuplicate = false, s
     >
       <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-confirm-dot" aria-hidden="true" />
       <span className="leading-snug break-words min-w-0">{notice.message}</span>
+      {notice.action && (
+        <button
+          type="button"
+          data-testid="info-toast-action"
+          onClick={() => {
+            const fn = notice.action?.onClick;
+            dismissNotice();
+            fn?.();
+          }}
+          className="px-2 py-0.5 rounded-ui bg-white/15 hover:bg-white/25 text-on-tooltip text-meta font-medium shrink-0 transition-colors"
+        >
+          {notice.action.label}
+        </button>
+      )}
       <button
         type="button"
         onClick={dismissNotice}

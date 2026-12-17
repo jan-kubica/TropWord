@@ -13,6 +13,7 @@ const SHORTCUT_ROWS = [
   { keyLabel: 'R', description: 'Odrzuć zaznaczoną zmianę' },
   { keyLabel: '/', description: 'Otwórz wyszukiwanie i filtry w panelu zmian' },
   { keyLabel: '⌘K / Ctrl+K', description: 'Otwórz paletę poleceń' },
+  { keyLabel: '⌘⇧. / Ctrl+Shift+.', description: 'Zleć Asystentowi zaznaczony fragment' },
   { keyLabel: '⌘⌥R / Ctrl+Alt+R', description: 'Pokaż lub ukryj pasek formatowania' },
   { keyLabel: '⌘\\ / Ctrl+\\', description: 'Pokaż lub ukryj konspekt dokumentu' },
   { keyLabel: '⌘S / Ctrl+S', description: 'Zapisz kopię roboczą' },

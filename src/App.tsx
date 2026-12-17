@@ -8,6 +8,7 @@ import type {
   ExportOptions,
   ExportPdfOptions,
   ExternalChangeNotice,
+  LawyerInstructionView,
   LegalAuditReport,
   RedlinePreviewData,
   SessionLogEntry,
@@ -75,6 +76,15 @@ export const ACCEPTED_MANY_MESSAGE = (count: number) =>
 
 /** R3h item 4: the document the window last showed (this tab only); a reload reopens it. */
 const WINDOW_DOC_KEY = 'lexdocx.window.docId';
+/** Zadania dla Asystenta (1A): opt-out toggle persisted in localStorage (default on). */
+const SHARE_SELECTION_KEY = 'tropword.shareSelectionWithAssistant';
+const readShareSelectionPref = (): boolean => {
+  try {
+    return window.localStorage.getItem(SHARE_SELECTION_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+};
 /** D15: the hub's sentence about a comment kept where the decided text was ("Komentarz … zostawiono w akapicie N."), after the window's own words. It comes from the reply's `retainedCommentsNote`, not from decisionMessage. */
 export const withKeptCommentNote = (message: string, retainedCommentsNote?: string): string =>
   retainedCommentsNote ? `${message} ${retainedCommentsNote}` : message;
@@ -108,6 +118,9 @@ import { isEditableTarget } from './components/review-flow';
 import { useReviewFlow } from './components/useReviewFlow';
 import { useStableHandler } from './components/useStableHandler';
 import { polishCount } from './core/polish';
+import { formatSelectionReference, formatTasksForAssistant } from './core/lawyer-tasks';
+import type { CapturedBodySelection } from './components/selection-capture';
+import type { LawyerTasksSectionProps, TaskComposerTarget } from './components/inspector/LawyerTasksSection';
 import { isDarkThemeActive, toggleThemePreference } from './theme';
 import { NoticeHost } from './components/NoticeHost';
 import { dismissNotice, dismissNoticeIf, pushNotice } from './app/notice-store';
@@ -184,6 +197,9 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<'changes' | 'audit'>('changes');
   const [activeChangeId, setActiveChangeId] = useState<string | null>(null);
   const [editorHasFocus, setEditorHasFocus] = useState(false);
+  const [shareSelectionWithAssistant, setShareSelectionWithAssistant] = useState<boolean>(readShareSelectionPref);
+  const [hasCurrentSelection, setHasCurrentSelection] = useState(false);
+  const [composerTarget, setComposerTarget] = useState<TaskComposerTarget | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isAuditing, setIsAuditing] = useState(false);
 
@@ -461,6 +477,18 @@ export default function App() {
         };
         if (p?.model) {
           applyDocState({ ...p, stateSeq: event.stateSeq, hubEpoch: event.hubEpoch }, { transition: true });
+        }
+      } else if (event.type === 'doc:instructions') {
+        const p = event.payload as { lawyerInstructions?: LawyerInstructionView[] } | null;
+        if (p && Array.isArray(p.lawyerInstructions)) {
+          setSnapshot((prev) =>
+            prev && (!event.docId || prev.docId === event.docId)
+              ? {
+                  ...prev,
+                  lawyerInstructions: p.lawyerInstructions!.length > 0 ? p.lawyerInstructions : undefined,
+                }
+              : prev,
+          );
         }
       } else if (event.type === 'audit:report') {
         setAudit(event.payload as LegalAuditReport);
@@ -768,6 +796,8 @@ export default function App() {
   useEffect(() => {
     shownDocId.current = currentDocId;
     setHubSessionLost((lost) => (lost && lost.docId !== currentDocId ? null : lost));
+    setComposerTarget(null);
+    setHasCurrentSelection(false);
     if (!currentDocId) return;
     try {
       window.sessionStorage.setItem(WINDOW_DOC_KEY, currentDocId);
@@ -1279,6 +1309,248 @@ export default function App() {
     autoCollapsedSidebarForCommentsRef.current = false;
     setSidebarOpen((v) => !v);
   }, []);
+
+  const handleChangeShareSelection = useCallback((enabled: boolean) => {
+    setShareSelectionWithAssistant(enabled);
+    try {
+      window.localStorage.setItem(SHARE_SELECTION_KEY, enabled ? 'true' : 'false');
+    } catch {
+      // Storage unavailable
+    }
+  }, []);
+
+  const copyPlainText = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall through to execCommand fallback
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const resolveSelectionLocationLabel = (selection: CapturedBodySelection): string => {
+    const firstStable = selection.stableIds[0];
+    const matched = firstStable ? snapshot?.anchors.find((a) => a.stableId === firstStable) : undefined;
+    if (matched?.locationLabel) return matched.locationLabel;
+    return selection.kind === 'range' ? 'Zaznaczony fragment' : 'Bieżący akapit';
+  };
+
+  const handleRequestAssignTask = useStableHandler((selection: CapturedBodySelection) => {
+    if (redlinePreview || !model) return;
+    setSidebarOpen(true);
+    setInspectorTab('changes');
+    setComposerTarget({
+      stableIds: selection.stableIds,
+      quote: selection.quote,
+      ...(selection.prefix ? { prefix: selection.prefix } : {}),
+      ...(selection.suffix ? { suffix: selection.suffix } : {}),
+      locationLabel: resolveSelectionLocationLabel(selection),
+    });
+  });
+
+  const handleCopySelectionReference = useStableHandler((selection: CapturedBodySelection) => {
+    const label = resolveSelectionLocationLabel(selection);
+    const md = formatSelectionReference(label, selection.stableIds, selection.quote);
+    void copyPlainText(md).then((ok) => {
+      if (ok) notify('Skopiowano odnośnik fragmentu dla Asystenta.');
+      else notify('Nie udało się skopiować odnośnika do schowka.', 'error');
+    });
+  });
+
+  const applyInstructionsList = useCallback((docId: string, list: LawyerInstructionView[], nextLogs?: SessionLogEntry[]) => {
+    setSnapshot((prev) =>
+      prev && prev.docId === docId
+        ? { ...prev, lawyerInstructions: list.length > 0 ? list : undefined }
+        : prev,
+    );
+    if (nextLogs) setLogs(nextLogs);
+  }, []);
+
+  const handleCreateTask = useStableHandler(async (instruction: string, target: TaskComposerTarget): Promise<boolean> => {
+    if (!model) return false;
+    try {
+      const out = await hubClient.createLawyerInstruction(model.docId, {
+        instruction,
+        anchor: {
+          stableIds: target.stableIds,
+          quote: target.quote,
+          ...(target.prefix ? { prefix: target.prefix } : {}),
+          ...(target.suffix ? { suffix: target.suffix } : {}),
+        },
+      });
+      applyInstructionsList(model.docId, out.lawyerInstructions, out.logs);
+      setComposerTarget(null);
+      notify(`Dodano zadanie dla Asystenta #${out.task.seq}.`);
+      return true;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się dodać zadania dla Asystenta.', 'error');
+      return false;
+    }
+  });
+
+  const handleUpdateTask = useStableHandler(
+    async (id: string, patch: { instruction?: string; done?: boolean; expectedUpdatedAt?: string }): Promise<boolean> => {
+      if (!model) return false;
+      try {
+        const out = await hubClient.updateLawyerInstruction(model.docId, id, patch);
+        applyInstructionsList(model.docId, out.lawyerInstructions, out.logs);
+        return true;
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Nie udało się zaktualizować zadania dla Asystenta.', 'error');
+        return false;
+      }
+    },
+  );
+
+  const handleRepinTask = useStableHandler(async (task: LawyerInstructionView): Promise<boolean> => {
+    if (!model) return false;
+    const sel = folioRef.current?.captureSelection() ?? null;
+    if (!sel) {
+      notify('Zaznacz najpierw akapit lub fragment w dokumencie, aby przypiąć zadanie.', 'error');
+      return false;
+    }
+    try {
+      const out = await hubClient.updateLawyerInstruction(model.docId, task.id, {
+        anchor: {
+          stableIds: sel.stableIds,
+          quote: sel.quote,
+          ...(sel.prefix ? { prefix: sel.prefix } : {}),
+          ...(sel.suffix ? { suffix: sel.suffix } : {}),
+        },
+        expectedUpdatedAt: task.updatedAt,
+      });
+      applyInstructionsList(model.docId, out.lawyerInstructions, out.logs);
+      notify(`Przypięto ponownie zadanie #${task.seq}.`);
+      return true;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się przypiąć zadania.', 'error');
+      return false;
+    }
+  });
+
+  const handleDeleteTask = useStableHandler(async (task: LawyerInstructionView): Promise<void> => {
+    if (!model) return;
+    const docId = model.docId;
+    try {
+      const out = await hubClient.deleteLawyerInstruction(docId, task.id);
+      applyInstructionsList(docId, out.lawyerInstructions, out.logs);
+      notify(`Usunięto zadanie #${task.seq}.`, 'info', {
+        label: 'Cofnij',
+        onClick: () => {
+          void hubClient
+            .restoreLawyerInstruction(docId, task.id)
+            .then((restored) => {
+              applyInstructionsList(docId, restored.lawyerInstructions, restored.logs);
+            })
+            .catch(() => notify('Nie udało się przywrócić usuniętego zadania.', 'error'));
+        },
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się usunąć zadania dla Asystenta.', 'error');
+    }
+  });
+
+  const handleClearDoneTasks = useStableHandler(async (): Promise<void> => {
+    if (!model) return;
+    try {
+      const out = await hubClient.clearDoneLawyerInstructions(model.docId);
+      applyInstructionsList(model.docId, out.lawyerInstructions, out.logs);
+      if (out.removedCount > 0) {
+        notify(`Usunięto zrobione zadania (${out.removedCount}).`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się usunąć zrobionych zadań.', 'error');
+    }
+  });
+
+  const handleCopyAllTasks = useStableHandler((tasks: readonly LawyerInstructionView[]) => {
+    if (!model || tasks.length === 0) return;
+    const md = formatTasksForAssistant(model.fileName, model.docRevision, tasks);
+    void copyPlainText(md).then((ok) => {
+      if (ok) notify(`Skopiowano zadania dla Asystenta (${tasks.length}) do schowka.`);
+      else notify('Nie udało się skopiować zadań do schowka.', 'error');
+    });
+  });
+
+  const handleJumpToTask = useStableHandler((task: LawyerInstructionView) => {
+    const stableId = task.mergedIntoStableId ?? task.stableIds[0];
+    if (!stableId) return;
+    const hex = stableId.replace(/^pid_/i, '');
+    const ok = folioRef.current?.highlightPassage(hex, task.quote, task.prefix, task.suffix);
+    if (!ok && task.anchorId) {
+      handleJumpToAnchor(task.anchorId);
+    }
+  });
+
+  const handleJumpToLinkedChange = useStableHandler((changeId: string) => {
+    const matched = snapshot?.trackedChanges.find((c) => c.changeId === changeId);
+    if (!matched) {
+      notify('Powiązana zmiana została już rozstrzygnięta.');
+      return;
+    }
+    if ((matched.author !== 'Asystent' || matched.approved) && reviewScope === 'assistant') {
+      onChangeReviewScope('all');
+    }
+    handleJumpToAnchor(matched.anchorId, matched.changeId);
+  });
+
+  const handleCancelComposer = useStableHandler(() => {
+    setComposerTarget(null);
+    window.requestAnimationFrame(() => {
+      folioRef.current?.focusEditor();
+    });
+  });
+
+  const lawyerTasksProps = useMemo<LawyerTasksSectionProps>(
+    () => ({
+      tasks: snapshot?.lawyerInstructions ?? [],
+      composerTarget,
+      hasCurrentSelection,
+      onCancelComposer: handleCancelComposer,
+      onCreateTask: handleCreateTask,
+      onUpdateTask: handleUpdateTask,
+      onRepinTask: handleRepinTask,
+      onDeleteTask: handleDeleteTask,
+      onClearDone: handleClearDoneTasks,
+      onCopyAllForAssistant: handleCopyAllTasks,
+      onJumpToTask: handleJumpToTask,
+      onJumpToLinkedChange: handleJumpToLinkedChange,
+    }),
+    [
+      snapshot?.lawyerInstructions,
+      composerTarget,
+      hasCurrentSelection,
+      handleCancelComposer,
+      handleCreateTask,
+      handleUpdateTask,
+      handleRepinTask,
+      handleDeleteTask,
+      handleClearDoneTasks,
+      handleCopyAllTasks,
+      handleJumpToTask,
+      handleJumpToLinkedChange,
+    ],
+  );
+
+  const openLawyerTasksCount = useMemo(
+    () => (snapshot?.lawyerInstructions ?? []).filter((task) => task.status === 'open').length,
+    [snapshot?.lawyerInstructions],
+  );
   /**
    * R6: opens a `.redline.docx` file in read-only preview without creating `.asystent.*` or a session.
    * When leaving the live Folio editor, flushes pending edits first via `leave()` so no typing is lost.
@@ -1412,6 +1684,23 @@ export default function App() {
         disabled: isRedlinePreview || isSaving,
         onSelect: () => {
           void handleSaveWorkingCopy();
+        },
+      },
+      {
+        id: 'assign-assistant-task',
+        label: 'Zleć Asystentowi zaznaczony fragment',
+        description: 'Dodaj prywatne zadanie dla Asystenta do zaznaczonego fragmentu lub akapitu',
+        shortcut: '⌘⇧.',
+        keywords: 'zleć asystentowi zadanie fragment kolejka prywatne',
+        disabled: isRedlinePreview || !windowReady,
+        onSelect: () => {
+          const captured = folioRef.current?.captureSelection() ?? null;
+          if (!captured) {
+            notify('Kliknij w treść dokumentu lub zaznacz fragment, aby zlecić zadanie Asystentowi.', 'error');
+            return;
+          }
+          // Open after CommandPaletteModal unmounts so its focus restoration does not steal focus from the textarea.
+          window.setTimeout(() => handleRequestAssignTask(captured), 0);
         },
       },
       {
@@ -1861,6 +2150,11 @@ export default function App() {
                 onConflictChange={setFolioConflictReason}
                 outerAlertMessage={hubSessionLost ? hubSessionLost.reason : (externalChange?.message ?? null)}
                 sessionLost={Boolean(hubSessionLost)}
+                lawyerInstructions={snapshot.lawyerInstructions}
+                shareSelectionWithAssistant={shareSelectionWithAssistant}
+                onHasSelectionChange={setHasCurrentSelection}
+                onRequestAssignTask={handleRequestAssignTask}
+                onCopySelectionReference={handleCopySelectionReference}
               />
             </Suspense>
           )}
@@ -1944,6 +2238,7 @@ export default function App() {
                 exportInfo={handoffExportInfo}
                 onOpenExportModal={handleOpenExportModal}
                 editorHasFocus={editorHasFocus}
+                lawyerTasksProps={lawyerTasksProps}
                 {...reviewFlow.inspectorProps}
               />
             )}
@@ -1975,6 +2270,7 @@ export default function App() {
           assistantCommentCount={snapshot.assistantComments}
           exportListsReady={snapshot.exportInfoRevision === snapshot.docRevision}
           docRevision={snapshot.docRevision}
+          openLawyerTasksCount={openLawyerTasksCount}
           onClose={() => setShowExportModal(false)}
           onExport={handleExportForClient}
           onExportPdf={handleExportPdf}
@@ -2037,6 +2333,8 @@ export default function App() {
           logs={logs}
           onClose={() => setShowMcpModal(false)}
           onExecuteTool={handleExecuteMcpTool}
+          shareSelectionWithAssistant={shareSelectionWithAssistant}
+          onChangeShareSelectionWithAssistant={handleChangeShareSelection}
         />
       )}
 

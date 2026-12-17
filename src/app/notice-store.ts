@@ -1,10 +1,16 @@
 // External store for the transient toast/banner. Lives outside React state so that `notify(...)` never re-renders
 // `App`, `FolioDocumentView` or `InspectorPanel`; only `NoticeHost` subscribes to it.
 
+export interface NoticeAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface NoticeBanner {
   id: number;
   kind: 'info' | 'error';
   message: string;
+  action?: NoticeAction;
 }
 
 let current: NoticeBanner | null = null;
@@ -31,12 +37,12 @@ export function getNoticeSnapshot(): NoticeBanner | null {
   return current;
 }
 
-export function pushNotice(message: string, kind: 'info' | 'error' = 'info'): void {
+export function pushNotice(message: string, kind: 'info' | 'error' = 'info', action?: NoticeAction): void {
   const id = Date.now();
-  set({ id, kind, message });
+  set({ id, kind, message, ...(action ? { action } : {}) });
   setTimeout(() => {
     if (current?.id === id) set(null);
-  }, kind === 'error' ? 7000 : 3500);
+  }, kind === 'error' ? 7000 : action ? 6000 : 3500);
 }
 
 export function dismissNotice(): void {

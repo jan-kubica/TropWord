@@ -1,4 +1,4 @@
-import type { DocumentSnapshot, LawyerDecisionRecord, PdfMissingFont, SessionLogEntry, WorkMode, ZipLeakAudit } from '../core/types';
+import type { DocumentSnapshot, LawyerDecisionRecord, LawyerInstruction, PdfMissingFont, SessionLogEntry, WorkMode, ZipLeakAudit } from '../core/types';
 import type { SessionMetadata } from '../core/engine-session';
 import type { EditorFlushAck } from './editor-sync';
 import type { ChangeContentFingerprint } from './sidecar-repair';
@@ -68,6 +68,10 @@ export interface PersistedSessionSidecar {
   approvedFingerprints?: Record<string, string>;
   /** D17 (additive): permanent paragraph stableId ledger (epoch, issued, removed/merged) for this session. Absent in older sidecars. */
   paragraphIds?: ParagraphIdLedger;
+  /** Zadania dla Asystenta (1B, additive): lawyer's private task queue. Persisted ONLY here, never in any .docx/.pdf. Absent when empty. */
+  lawyerInstructions?: LawyerInstruction[];
+  /** Zadania dla Asystenta (1B, additive): monotonic task numbering counter (#1, #2...). Absent when empty. */
+  lawyerInstructionSeq?: number;
 }
 
 /**
@@ -96,7 +100,7 @@ export interface CommentIdentity {
 }
 
 export interface HubEvent {
-  type: 'doc:state' | 'audit:report' | 'session:log' | 'clients:count' | 'doc:revision' | 'editor:flush' | 'editor:release' | 'doc:external_change' | 'doc:opened';
+  type: 'doc:state' | 'doc:instructions' | 'audit:report' | 'session:log' | 'clients:count' | 'doc:revision' | 'editor:flush' | 'editor:release' | 'doc:external_change' | 'doc:opened';
   docId?: string;
   /** PR4: per-document monotonic sequence number of a `doc:state` event (envelope only, never in the payload). */
   stateSeq?: number;
