@@ -157,12 +157,74 @@ export function LawyerTasksSection({
     return () => window.cancelAnimationFrame(frame);
   }, [editingId]);
 
-  if (tasks.length === 0 && !composerTarget) return null;
-
   const openTasks = tasks.filter((task) => task.status === 'open');
   const proposedTasks = tasks.filter((task) => task.status === 'proposed');
   const doneTasks = tasks.filter((task) => task.status === 'done');
   const hasListener = assistantListenerCount > 0;
+
+  const listenerBar = (
+    <div
+      data-testid="lawyer-tasks-listener-bar"
+      className="px-2 py-1 rounded-ui bg-paper/70 border border-rule/80 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-muted"
+    >
+      <span
+        data-testid="lawyer-tasks-listener-status"
+        data-listening={hasListener ? 'true' : 'false'}
+        data-t3-bound={t3ThreadBound ? 'true' : 'false'}
+        title={
+          t3ThreadBound
+            ? 'Podpięto rozmowę T3 Code (t3 thread send). Czat pozostaje wolny bez przycisku Stop, a kliknięcie „Wyślij” automatycznie rozpocznie nową turę Asystenta.'
+            : hasListener
+              ? 'Asystent AI nasłuchuje na Twoje zadania (tropword --wait-for-tasks). Kliknij „Wyślij do Asystenta” lub naciśnij ⌘⇧↵.'
+              : 'Żaden czat nie jest podpięty. W T3 Code poproś o „podepnij rozmowę” (tropword --bind-t3 — czat zostaje wolny), w innym narzędziu użyj „Kopiuj dla Asystenta” albo tropword --wait-for-tasks.'
+        }
+        className="inline-flex items-center gap-1.5 min-w-0"
+      >
+        <span
+          className="w-2 h-2 rounded-full shrink-0"
+          style={{ background: hasListener ? 'var(--s-ok)' : 'var(--border)' }}
+          aria-hidden="true"
+        />
+        <span className={hasListener ? 'text-heading font-medium truncate' : 'truncate'}>
+          {t3ThreadBound ? 'Połączono z T3 Code' : hasListener ? 'Asystent nasłuchuje' : 'Brak nasłuchu w czacie'}
+        </span>
+      </span>
+      <div className="inline-flex items-center gap-2 shrink-0">
+        {hasListener && onToggleAutoSend && (
+          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0">
+            <input
+              type="checkbox"
+              data-testid="lawyer-tasks-autosend"
+              checked={autoSendTasks}
+              onChange={(e) => onToggleAutoSend(e.target.checked)}
+              className="rounded border-edge"
+            />
+            <span>Wysyłaj od razu</span>
+          </label>
+        )}
+        {t3ThreadBound && onUnbindT3Thread && (
+          <button
+            type="button"
+            data-testid="lawyer-tasks-unbind-t3"
+            onClick={() => void onUnbindT3Thread()}
+            title="Odłącz podpiętą rozmowę T3 Code"
+            className="text-[11px] text-muted hover:text-danger transition-colors shrink-0"
+          >
+            Odłącz
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  if (tasks.length === 0 && !composerTarget) {
+    if (!t3ThreadBound) return null;
+    return (
+      <div data-testid="lawyer-tasks-t3-bar" data-tw-task-ui="true">
+        {listenerBar}
+      </div>
+    );
+  }
 
   const triggerDispatch = async () => {
     if (!onDispatchTasks || dispatching || openTasks.length === 0) return;
@@ -498,60 +560,7 @@ export function LawyerTasksSection({
 
       {expanded && (
         <div className="p-2 space-y-2">
-          {(hasListener || openTasks.length > 0) && (
-            <div
-              data-testid="lawyer-tasks-listener-bar"
-              className="px-2 py-1 rounded-ui bg-paper/70 border border-rule/80 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-muted"
-            >
-              <span
-                data-testid="lawyer-tasks-listener-status"
-                data-listening={hasListener ? 'true' : 'false'}
-                data-t3-bound={t3ThreadBound ? 'true' : 'false'}
-                title={
-                  t3ThreadBound
-                    ? 'Podpięto rozmowę T3 Code (t3 thread send). Czat pozostaje wolny bez przycisku Stop, a kliknięcie „Wyślij” automatycznie rozpocznie nową turę Asystenta.'
-                    : hasListener
-                      ? 'Asystent AI nasłuchuje na Twoje zadania (tropword --wait-for-tasks). Kliknij „Wyślij do Asystenta” lub naciśnij ⌘⇧↵.'
-                      : 'Żaden czat nie jest podpięty. W T3 Code poproś o „podepnij rozmowę” (tropword --bind-t3 — czat zostaje wolny), w innym narzędziu użyj „Kopiuj dla Asystenta” albo tropword --wait-for-tasks.'
-                }
-                className="inline-flex items-center gap-1.5 min-w-0"
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ background: hasListener ? 'var(--s-ok)' : 'var(--border)' }}
-                  aria-hidden="true"
-                />
-                <span className={hasListener ? 'text-heading font-medium truncate' : 'truncate'}>
-                  {t3ThreadBound ? 'Połączono z T3 Code' : hasListener ? 'Asystent nasłuchuje' : 'Brak nasłuchu w czacie'}
-                </span>
-              </span>
-              <div className="inline-flex items-center gap-2 shrink-0">
-                {hasListener && onToggleAutoSend && (
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0">
-                    <input
-                      type="checkbox"
-                      data-testid="lawyer-tasks-autosend"
-                      checked={autoSendTasks}
-                      onChange={(e) => onToggleAutoSend(e.target.checked)}
-                      className="rounded border-edge"
-                    />
-                    <span>Wysyłaj od razu</span>
-                  </label>
-                )}
-                {t3ThreadBound && onUnbindT3Thread && (
-                  <button
-                    type="button"
-                    data-testid="lawyer-tasks-unbind-t3"
-                    onClick={() => void onUnbindT3Thread()}
-                    title="Odłącz podpiętą rozmowę T3 Code"
-                    className="text-[11px] text-muted hover:text-danger transition-colors shrink-0"
-                  >
-                    Odłącz
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
+          {(hasListener || openTasks.length > 0) && listenerBar}
           {composerTarget && (
             <div
               data-testid="task-composer"

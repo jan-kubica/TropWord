@@ -1593,9 +1593,9 @@ export default function App() {
       const out = await hubClient.unbindT3Thread();
       setAssistantListenerCount(out.listenerCount);
       setT3ThreadBound(out.t3Bound);
-      notify('Odłączono wątek T3 Code.');
+      notify('Odłączono rozmowę T3 Code.');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Nie udało się odłączyć wątku T3 Code.', 'error');
+      notify(err instanceof Error ? err.message : 'Nie udało się odłączyć rozmowy T3 Code.', 'error');
     }
   });
 
@@ -1606,14 +1606,14 @@ export default function App() {
       if (out.logs) setLogs(out.logs);
       if (out.deliveryError) {
         notify(
-          `Nie udało się wybudzić T3 Code (${out.deliveryError}) — użyj „Kopiuj dla Asystenta” albo podepnij wątek ponownie.`,
+          `Nie udało się wybudzić T3 Code (${out.deliveryError}) — użyj „Kopiuj dla Asystenta” albo podepnij rozmowę ponownie.`,
           'error',
         );
       } else if (out.deliveredCount > 0) {
         notify(`Wysłano zadania dla Asystenta (${out.taskCount}) — Asystent właśnie nad nimi pracuje.`);
       } else {
         notify(
-          `Zadania (${out.taskCount}) są gotowe, ale żaden czat nie jest podpięty — użyj „Kopiuj dla Asystenta” albo podepnij wątek T3 Code.`,
+          `Zadania (${out.taskCount}) są gotowe, ale żaden czat nie jest podpięty — użyj „Kopiuj dla Asystenta” albo podepnij rozmowę T3 Code.`,
           'info',
         );
       }
@@ -2538,6 +2538,8 @@ export default function App() {
           onExecuteTool={handleExecuteMcpTool}
           shareSelectionWithAssistant={shareSelectionWithAssistant}
           onChangeShareSelectionWithAssistant={handleChangeShareSelection}
+          t3ThreadBound={t3ThreadBound}
+          onUnbindT3Thread={handleUnbindT3Thread}
         />
       )}
 

@@ -182,6 +182,22 @@ test('LawyerTasksSection shows re-pin button on text_changed and jump button on 
   assert.equal(htmlCommentLinked.includes('data-testid="task-see-comment-btn"'), true);
   assert.equal(htmlCommentLinked.includes('Zobacz komentarz'), true);
 
+  // At 0 tasks + T3 Code bound, compact listener bar renders live with "Połączono z T3 Code" & "Odłącz" without full task section chrome.
+  const htmlT3Zero = renderToStaticMarkup(
+    createElement(LawyerTasksSection, {
+      ...noop,
+      tasks: [],
+      assistantListenerCount: 1,
+      t3ThreadBound: true,
+      onUnbindT3Thread: async () => undefined,
+    }),
+  );
+  assert.equal(htmlT3Zero.includes('data-testid="lawyer-tasks-t3-bar"'), true);
+  assert.equal(htmlT3Zero.includes('Połączono z T3 Code'), true);
+  assert.equal(htmlT3Zero.includes('data-t3-bound="true"'), true);
+  assert.equal(htmlT3Zero.includes('data-testid="lawyer-tasks-unbind-t3"'), true);
+  assert.equal(htmlT3Zero.includes('data-testid="lawyer-tasks-section"'), false);
+
   // Consecutive pushNotice calls in the same millisecond produce distinct monotonic ids.
   resetNoticeStoreForTests();
   const id1 = pushNotice('Usunięto zadanie #1.');

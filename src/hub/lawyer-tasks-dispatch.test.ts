@@ -20,6 +20,7 @@ import { parseMcpArgs } from '../mcp/hub-connection';
 import {
   buildCleanT3Env,
   formatT3DispatchPointer,
+  polishT3SendError,
   T3ThreadBridge,
   validateT3ThreadTarget,
 } from './t3-thread-bridge';
@@ -336,6 +337,13 @@ test('T3ThreadBridge: validation guards, sanitized env, privacy-safe pointer, de
   fs.chmodSync(persistPath, 0o644);
   const rejected = new T3ThreadBridge({ persistPath, checkExecutable: true });
   assert.equal(rejected.getTarget(), null);
+
+  // Polish error localization translates common English launcher stderr cleanly.
+  assert.equal(polishT3SendError('T3 Code is not running', 1), 'aplikacja T3 Code nie jest uruchomiona');
+  assert.equal(polishT3SendError('Error: thread not found', 1), 'nie znaleziono podpiętej rozmowy w T3 Code');
+  assert.equal(polishT3SendError('spawn /bad/t3 ENOENT', null), 'nie znaleziono programu t3 na dysku');
+  assert.equal(polishT3SendError('Permission denied', 126), 'brak uprawnień do uruchomienia programu t3');
+  assert.equal(polishT3SendError('unknown failure', 2), 'program t3 zakończył się błędem (kod 2)');
 });
 
 test('Idle-safe T3 Code bind (`--bind-t3`) + dispatch invokes local `t3 thread send` without leaking into sidecar', async (t: TestContext) => {

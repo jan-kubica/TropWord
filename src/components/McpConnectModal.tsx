@@ -20,6 +20,9 @@ interface McpConnectModalProps {
   /** Zadania dla Asystenta (1A): opt-out toggle for live selection sharing over WebSocket (default true). */
   shareSelectionWithAssistant?: boolean;
   onChangeShareSelectionWithAssistant?: (enabled: boolean) => void;
+  /** True when a local T3 Code thread is bound for idle-safe `t3 thread send` wakeups. */
+  t3ThreadBound?: boolean;
+  onUnbindT3Thread?: () => Promise<void>;
 }
 
 export interface PresetCall {
@@ -268,6 +271,8 @@ export function McpConnectModal({
   initialTab = 'runner',
   shareSelectionWithAssistant = true,
   onChangeShareSelectionWithAssistant,
+  t3ThreadBound = false,
+  onUnbindT3Thread,
 }: McpConnectModalProps) {
   const anchorLabel = useAnchorLabeler();
   const [tab, setTab] = useState<'runner' | 'config'>(initialTab);
@@ -388,18 +393,41 @@ export function McpConnectModal({
         </div>
 
         {onChangeShareSelectionWithAssistant && (
-          <div className="px-6 py-2.5 border-b border-rule bg-paper shrink-0 flex items-center justify-between gap-4">
-            <label className="flex items-center gap-2 text-label text-ink cursor-pointer select-none">
-              <input
-                type="checkbox"
-                data-testid="share-selection-toggle"
-                checked={shareSelectionWithAssistant}
-                onChange={(e) => onChangeShareSelectionWithAssistant(e.target.checked)}
-                className="accent-primary"
-              />
-              <span className="font-medium">Udostępniaj Asystentowi bieżące zaznaczenie</span>
-            </label>
-            <span className="text-meta text-muted shrink-0">tylko w RAM, bez zapisu na dysk</span>
+          <div className="px-6 py-2.5 border-b border-rule bg-paper shrink-0 space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <label className="flex items-center gap-2 text-label text-ink cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  data-testid="share-selection-toggle"
+                  checked={shareSelectionWithAssistant}
+                  onChange={(e) => onChangeShareSelectionWithAssistant(e.target.checked)}
+                  className="accent-primary"
+                />
+                <span className="font-medium">Udostępniaj Asystentowi bieżące zaznaczenie</span>
+              </label>
+              <span className="text-meta text-muted shrink-0">tylko w RAM, bez zapisu na dysk</span>
+            </div>
+            {t3ThreadBound && (
+              <div
+                data-testid="mcp-modal-t3-status"
+                className="flex items-center justify-between gap-4 text-meta text-muted"
+              >
+                <span className="inline-flex items-center gap-1.5 text-heading font-medium">
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: 'var(--s-ok)' }} aria-hidden="true" />
+                  <span>Połączono z T3 Code — „Wyślij” wybudza rozmowę bez blokowania czatu</span>
+                </span>
+                {onUnbindT3Thread && (
+                  <button
+                    type="button"
+                    data-testid="mcp-modal-unbind-t3"
+                    onClick={() => void onUnbindT3Thread()}
+                    className="text-meta text-muted hover:text-danger font-medium transition-colors shrink-0"
+                  >
+                    Odłącz
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

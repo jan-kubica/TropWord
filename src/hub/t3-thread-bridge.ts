@@ -142,6 +142,30 @@ export function formatT3DispatchPointer(event: TaskDispatchEvent): string {
   ].join('\n');
 }
 
+/** Translates common English `t3` launcher stderr / spawn errors into clean Polish for UI toasts. */
+export function polishT3SendError(rawDetail: string | undefined, exitCode: number | null): string {
+  const detail = (rawDetail ?? '').trim();
+  if (/przekroczono limit czasu|timed?\s*out|ETIMEDOUT/i.test(detail)) {
+    return 'przekroczono czas oczekiwania na odpowiedź T3 Code';
+  }
+  if (/not running|no running|ECONNREFUSED|connect\s+ENOENT|socket.*not found|server is not running/i.test(detail)) {
+    return 'aplikacja T3 Code nie jest uruchomiona';
+  }
+  if (/thread.*not found|unknown thread|no such thread|cannot find thread/i.test(detail)) {
+    return 'nie znaleziono podpiętej rozmowy w T3 Code';
+  }
+  if (/spawn .* ENOENT|ENOENT/i.test(detail)) {
+    return 'nie znaleziono programu t3 na dysku';
+  }
+  if (/EACCES|permission denied/i.test(detail)) {
+    return 'brak uprawnień do uruchomienia programu t3';
+  }
+  if (exitCode !== null && exitCode !== 0) {
+    return `program t3 zakończył się błędem (kod ${exitCode})`;
+  }
+  return 'nie udało się połączyć z aplikacją T3 Code';
+}
+
 /** Default OS runner spawning `t3 thread send <threadId> -` with `shell: false` and stdin message. */
 export const defaultT3SendRunner: T3SendRunner = ({ target, args, stdin, env, timeoutMs }) =>
   new Promise<T3SendOutcome>((resolve) => {
@@ -322,7 +346,7 @@ export class T3ThreadBridge {
       this.sentSeqs.delete(event.dispatchSeq);
       return {
         delivered: false,
-        error: outcome.error || 'Nie udało się wysłać powiadomienia do wątku T3 Code.',
+        error: polishT3SendError(outcome.stderr || outcome.error, outcome.exitCode),
       };
     }
     return { delivered: true };
