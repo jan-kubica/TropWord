@@ -22,7 +22,7 @@ test('RH3 parseMcpArgs reads every documented flag, also in --flag=value form, r
   );
   assert.deepEqual(parsed, {
     workspace: '/home/jan/sprawy', port: 43123, author: 'r.pr. Jan Kowalski',
-    noOpen: true, printUrl: true, unknown: ['--dziwny'],
+    noOpen: true, printUrl: true, waitForTasks: false, unknown: ['--dziwny'],
   });
   assert.equal(parseMcpArgs(['--workspace', '/abs/sprawy'], '/home/jan').workspace, '/abs/sprawy');
   assert.equal(parseMcpArgs(['--port', '0']).port, undefined);
