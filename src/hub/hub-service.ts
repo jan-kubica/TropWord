@@ -189,6 +189,7 @@ import {
   LawyerTasksStore,
   LawyerTaskValidationError,
 } from './lawyer-tasks-store';
+import { T3ThreadBridge, type T3SendRunner, type T3ThreadTarget } from './t3-thread-bridge';
 
 export {
   LawyerTaskConflictError,
@@ -384,6 +385,8 @@ export class LexDocxHubService {
   private readonly compare: CompareService;
   /** Zadania dla Asystenta (1A live selection in RAM + 1B private task queue persisted in sidecar only). */
   private readonly lawyerTasks = new LawyerTasksStore();
+  /** Idle-safe T3 Code push bridge (`t3 thread send <threadId> -`) — zero blocking turn in chat. */
+  private readonly t3Bridge: T3ThreadBridge;
   /** R-WC4: size, mtime and sha256 of each .klient.docx / .final.docx written by this hub session, keyed by outputPath. */
   private exportStamps = new Map<string, FileStamp>();
   /** R3: asks the editing windows of a document to save before an agent's operation (set by the server). */
@@ -394,9 +397,19 @@ export class LexDocxHubService {
   constructor(
     workspaceDir: string,
     defaultAuthor = '',
-    options: { watchDebounceMs?: number; enableDiskWatch?: boolean; onRememberAuthor?: (author: string) => void } = {},
+    options: {
+      watchDebounceMs?: number;
+      enableDiskWatch?: boolean;
+      onRememberAuthor?: (author: string) => void;
+      t3TargetFile?: string;
+      t3SendRunner?: T3SendRunner;
+    } = {},
   ) {
     this.onRememberAuthor = options.onRememberAuthor;
+    this.t3Bridge = new T3ThreadBridge({
+      persistPath: options.t3TargetFile,
+      runner: options.t3SendRunner,
+    });
     const host = this.createHost();
     this.externalWatch = new ExternalWatch(host, options);
     this.compare = new CompareService(host);
@@ -3045,9 +3058,66 @@ export class LexDocxHubService {
     });
   }
 
-  /** Zadania dla Asystenta: number of active `--wait-for-tasks` listeners connected to the Hub. */
+  private emitTaskListenersStatus(waitCountOverride?: number): void {
+    const waitForTasksCount = waitCountOverride ?? this.lawyerTasks.getListenerCount();
+    const target = this.t3Bridge.getTarget();
+    const t3Bound = target !== null;
+    this.emit({
+      type: 'tasks:listeners',
+      payload: {
+        count: waitForTasksCount + (t3Bound ? 1 : 0),
+        waitForTasksCount,
+        t3Bound,
+        ...(target ? { t3ThreadId: target.threadId } : {}),
+      },
+    });
+  }
+
+  /** Zadania dla Asystenta: number of ready push targets (`--wait-for-tasks` + bound T3 Code thread). */
   getTaskListenerCount(docId?: string): number {
-    return this.lawyerTasks.getListenerCount(docId);
+    return this.lawyerTasks.getListenerCount(docId) + (this.t3Bridge.isBound() ? 1 : 0);
+  }
+
+  /** Zadania dla Asystenta: detailed push-channel status (waiters + idle-safe T3 Code thread). */
+  getTaskListenerStatus(docId?: string): {
+    listenerCount: number;
+    waitForTasksCount: number;
+    t3Bound: boolean;
+    t3ThreadId?: string;
+    lastDispatchSeq: number;
+  } {
+    const waitForTasksCount = this.lawyerTasks.getListenerCount(docId);
+    const target = this.t3Bridge.getTarget();
+    const t3Bound = target !== null;
+    return {
+      listenerCount: waitForTasksCount + (t3Bound ? 1 : 0),
+      waitForTasksCount,
+      t3Bound,
+      ...(target ? { t3ThreadId: target.threadId } : {}),
+      lastDispatchSeq: this.lawyerTasks.getLastDispatchSeq(),
+    };
+  }
+
+  /** Binds a local T3 Code thread for idle-safe `t3 thread send` wakeups (never stored in .session.json). */
+  bindT3Thread(input: { threadId?: unknown; cliPath?: unknown; baseDir?: unknown }): T3ThreadTarget {
+    try {
+      const target = this.t3Bridge.bind(input);
+      this.emitTaskListenersStatus();
+      return target;
+    } catch (err) {
+      throw new LawyerTaskValidationError(err instanceof Error ? err.message : 'Nieprawidłowa konfiguracja wątku T3 Code.');
+    }
+  }
+
+  /** Unbinds the active T3 Code thread target. */
+  unbindT3Thread(): boolean {
+    const removed = this.t3Bridge.unbind();
+    if (removed) this.emitTaskListenersStatus();
+    return removed;
+  }
+
+  getT3ThreadTarget(): T3ThreadTarget | null {
+    return this.t3Bridge.getTarget();
   }
 
   /** Zadania dla Asystenta: latest RAM-only dispatch sequence number. */
@@ -3067,14 +3137,14 @@ export class LexDocxHubService {
     return this.lawyerTasks.waitForDispatch({
       ...options,
       onCountChange: (count) => {
-        this.emit({ type: 'tasks:listeners', payload: { count } });
+        this.emitTaskListenersStatus(count);
       },
     });
   }
 
   /**
-   * Zadania dla Asystenta: flushes open browser edits and wakes all attached `--wait-for-tasks` watchers with the
-   * document's current open tasks (RAM-only bridge signal, never written to .docx/.pdf).
+   * Zadania dla Asystenta: flushes open browser edits and wakes attached `--wait-for-tasks` watchers or,
+   * when no blocking watcher is parked, dispatches an idle-safe pointer via `t3 thread send`.
    */
   async dispatchLawyerInstructions(
     docId: string,
@@ -3084,6 +3154,8 @@ export class LexDocxHubService {
     dispatchSeq: number;
     listenerCount: number;
     deliveredCount: number;
+    deliveredVia: 'wait' | 't3' | 'none';
+    deliveryError?: string;
     taskCount: number;
     dispatchedAt: string;
   }> {
@@ -3101,9 +3173,9 @@ export class LexDocxHubService {
         if (openTasks.length === 0) {
           throw new LawyerTaskValidationError('Brak otwartych zadań dla Asystenta do wysłania.');
         }
-        const listenerCount = this.lawyerTasks.getListenerCount(docId);
+        const listenerCount = this.getTaskListenerCount(docId);
         const selection = this.lawyerTasks.getActiveSelection(docId, snapshot.anchors);
-        const { event, deliveredCount } = this.lawyerTasks.dispatch(
+        const { event, deliveredCount: waitDeliveredCount } = this.lawyerTasks.dispatch(
           {
             docId,
             fileName: session.projection.fileName,
@@ -3113,9 +3185,21 @@ export class LexDocxHubService {
             ...(selection ? { selection } : {}),
           },
           (count) => {
-            this.emit({ type: 'tasks:listeners', payload: { count } });
+            this.emitTaskListenersStatus(count);
           },
         );
+        let deliveredCount = waitDeliveredCount;
+        let deliveredVia: 'wait' | 't3' | 'none' = waitDeliveredCount > 0 ? 'wait' : 'none';
+        let deliveryError: string | undefined;
+        if (waitDeliveredCount === 0 && this.t3Bridge.isBound()) {
+          const t3Out = await this.t3Bridge.sendDispatch(event);
+          if (t3Out.delivered) {
+            deliveredCount = 1;
+            deliveredVia = 't3';
+          } else {
+            deliveryError = t3Out.error;
+          }
+        }
         // Privacy guard: NEVER log instruction text, quote text, or internal `li_` ids in session logs.
         this.appendLog(docId, {
           tool: 'lawyer_task',
@@ -3127,6 +3211,8 @@ export class LexDocxHubService {
           dispatchSeq: event.dispatchSeq,
           listenerCount,
           deliveredCount,
+          deliveredVia,
+          ...(deliveryError ? { deliveryError } : {}),
           taskCount: openTasks.length,
           dispatchedAt: event.dispatchedAt,
         };

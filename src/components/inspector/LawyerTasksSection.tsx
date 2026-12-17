@@ -38,9 +38,12 @@ export interface LawyerTasksSectionProps {
   tasks: readonly LawyerInstructionView[];
   composerTarget: TaskComposerTarget | null;
   hasCurrentSelection: boolean;
-  /** Number of active `tropword --wait-for-tasks` watchers listening on the local Hub. */
+  /** Number of active push targets (`--wait-for-tasks` watchers + bound T3 Code thread). */
   assistantListenerCount?: number;
-  /** When true and a watcher is listening, submitting a new task immediately dispatches it to the Assistant. */
+  /** True when a local T3 Code thread is bound for idle-safe `t3 thread send` wakeups. */
+  t3ThreadBound?: boolean;
+  onUnbindT3Thread?: () => Promise<void>;
+  /** When true and a push target is ready, submitting a new task immediately dispatches it to the Assistant. */
   autoSendTasks?: boolean;
   onToggleAutoSend?: (enabled: boolean) => void;
   onDispatchTasks?: () => Promise<boolean>;
@@ -77,6 +80,8 @@ export function LawyerTasksSection({
   composerTarget,
   hasCurrentSelection,
   assistantListenerCount = 0,
+  t3ThreadBound = false,
+  onUnbindT3Thread,
   autoSendTasks = false,
   onToggleAutoSend,
   onDispatchTasks,
@@ -501,10 +506,13 @@ export function LawyerTasksSection({
               <span
                 data-testid="lawyer-tasks-listener-status"
                 data-listening={hasListener ? 'true' : 'false'}
+                data-t3-bound={t3ThreadBound ? 'true' : 'false'}
                 title={
-                  hasListener
-                    ? 'Asystent AI nasłuchuje na Twoje zadania (tropword --wait-for-tasks). Kliknij „Wyślij do Asystenta” lub naciśnij ⌘⇧↵.'
-                    : 'Żaden Asystent nie nasłuchuje w tle. Napisz na czacie „nasłuchuj na zadania” (uruchomi tropword --wait-for-tasks) albo użyj „Kopiuj dla Asystenta”.'
+                  t3ThreadBound
+                    ? 'Podpięto rozmowę T3 Code (t3 thread send). Czat pozostaje wolny bez przycisku Stop, a kliknięcie „Wyślij” automatycznie rozpocznie nową turę Asystenta.'
+                    : hasListener
+                      ? 'Asystent AI nasłuchuje na Twoje zadania (tropword --wait-for-tasks). Kliknij „Wyślij do Asystenta” lub naciśnij ⌘⇧↵.'
+                      : 'Żaden czat nie jest podpięty. W T3 Code poproś o „podepnij rozmowę” (tropword --bind-t3 — czat zostaje wolny), w innym narzędziu użyj „Kopiuj dla Asystenta” albo tropword --wait-for-tasks.'
                 }
                 className="inline-flex items-center gap-1.5 min-w-0"
               >
@@ -514,21 +522,34 @@ export function LawyerTasksSection({
                   aria-hidden="true"
                 />
                 <span className={hasListener ? 'text-heading font-medium truncate' : 'truncate'}>
-                  {hasListener ? 'Asystent nasłuchuje' : 'Brak nasłuchu w czacie'}
+                  {t3ThreadBound ? 'Połączono z T3 Code' : hasListener ? 'Asystent nasłuchuje' : 'Brak nasłuchu w czacie'}
                 </span>
               </span>
-              {hasListener && onToggleAutoSend && (
-                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0">
-                  <input
-                    type="checkbox"
-                    data-testid="lawyer-tasks-autosend"
-                    checked={autoSendTasks}
-                    onChange={(e) => onToggleAutoSend(e.target.checked)}
-                    className="rounded border-edge"
-                  />
-                  <span>Wysyłaj od razu</span>
-                </label>
-              )}
+              <div className="inline-flex items-center gap-2 shrink-0">
+                {hasListener && onToggleAutoSend && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0">
+                    <input
+                      type="checkbox"
+                      data-testid="lawyer-tasks-autosend"
+                      checked={autoSendTasks}
+                      onChange={(e) => onToggleAutoSend(e.target.checked)}
+                      className="rounded border-edge"
+                    />
+                    <span>Wysyłaj od razu</span>
+                  </label>
+                )}
+                {t3ThreadBound && onUnbindT3Thread && (
+                  <button
+                    type="button"
+                    data-testid="lawyer-tasks-unbind-t3"
+                    onClick={() => void onUnbindT3Thread()}
+                    title="Odłącz podpiętą rozmowę T3 Code"
+                    className="text-[11px] text-muted hover:text-danger transition-colors shrink-0"
+                  >
+                    Odłącz
+                  </button>
+                )}
+              </div>
             </div>
           )}
           {composerTarget && (

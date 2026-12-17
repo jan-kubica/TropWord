@@ -209,6 +209,7 @@ export default function App() {
   const [shareSelectionWithAssistant, setShareSelectionWithAssistant] = useState<boolean>(readShareSelectionPref);
   const [autoSendTasks, setAutoSendTasks] = useState<boolean>(readAutoSendTasksPref);
   const [assistantListenerCount, setAssistantListenerCount] = useState(0);
+  const [t3ThreadBound, setT3ThreadBound] = useState(false);
   const [hasCurrentSelection, setHasCurrentSelection] = useState(false);
   const [composerTarget, setComposerTarget] = useState<TaskComposerTarget | null>(null);
   const confirmDiscardComposerDraftRef = useRef<(() => boolean) | null>(null);
@@ -505,9 +506,12 @@ export default function App() {
           );
         }
       } else if (event.type === 'tasks:listeners') {
-        const p = event.payload as { count?: unknown } | null;
+        const p = event.payload as { count?: unknown; t3Bound?: unknown } | null;
         if (p && typeof p.count === 'number' && Number.isFinite(p.count)) {
           setAssistantListenerCount(Math.max(0, Math.trunc(p.count)));
+        }
+        if (p && typeof p.t3Bound === 'boolean') {
+          setT3ThreadBound(p.t3Bound);
         }
       } else if (event.type === 'audit:report') {
         setAudit(event.payload as LegalAuditReport);
@@ -551,6 +555,7 @@ export default function App() {
         ]);
         if (!active) return;
         setAssistantListenerCount(listeners.listenerCount);
+        setT3ThreadBound(listeners.t3Bound);
         setWorkspaceFiles(ws.files);
         setRedlineFiles(ws.redlineFiles ?? []);
 
@@ -1459,11 +1464,18 @@ export default function App() {
               [out.task.id],
             );
             if (sent.logs) setLogs(sent.logs);
-            notify(
-              sent.deliveredCount > 0
-                ? `Wysłano zadanie #${out.task.seq} do Asystenta.`
-                : `Dodano zadanie dla Asystenta #${out.task.seq}.`,
-            );
+            if (sent.deliveryError) {
+              notify(
+                `Dodano zadanie #${out.task.seq}, ale nie udało się wybudzić T3 Code: ${sent.deliveryError}`,
+                'error',
+              );
+            } else {
+              notify(
+                sent.deliveredCount > 0
+                  ? `Wysłano zadanie #${out.task.seq} do Asystenta.`
+                  : `Dodano zadanie dla Asystenta #${out.task.seq}.`,
+              );
+            }
             return true;
           } catch {
             // Fall back to standard created toast if dispatch failed.
@@ -1576,16 +1588,32 @@ export default function App() {
     }
   });
 
+  const handleUnbindT3Thread = useStableHandler(async (): Promise<void> => {
+    try {
+      const out = await hubClient.unbindT3Thread();
+      setAssistantListenerCount(out.listenerCount);
+      setT3ThreadBound(out.t3Bound);
+      notify('Odłączono wątek T3 Code.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się odłączyć wątku T3 Code.', 'error');
+    }
+  });
+
   const handleDispatchTasks = useStableHandler(async (): Promise<boolean> => {
     if (!model) return false;
     try {
       const out = await hubClient.dispatchLawyerInstructions(model.docId, 'manual');
       if (out.logs) setLogs(out.logs);
-      if (out.deliveredCount > 0) {
+      if (out.deliveryError) {
+        notify(
+          `Nie udało się wybudzić T3 Code (${out.deliveryError}) — użyj „Kopiuj dla Asystenta” albo podepnij wątek ponownie.`,
+          'error',
+        );
+      } else if (out.deliveredCount > 0) {
         notify(`Wysłano zadania dla Asystenta (${out.taskCount}) — Asystent właśnie nad nimi pracuje.`);
       } else {
         notify(
-          `Zadania (${out.taskCount}) są gotowe, ale żaden Asystent nie nasłuchuje — użyj „Kopiuj dla Asystenta” albo włącz nasłuch na czacie.`,
+          `Zadania (${out.taskCount}) są gotowe, ale żaden czat nie jest podpięty — użyj „Kopiuj dla Asystenta” albo podepnij wątek T3 Code.`,
           'info',
         );
       }
@@ -1677,6 +1705,8 @@ export default function App() {
       composerTarget,
       hasCurrentSelection,
       assistantListenerCount,
+      t3ThreadBound,
+      onUnbindT3Thread: handleUnbindT3Thread,
       autoSendTasks,
       onToggleAutoSend: handleToggleAutoSendTasks,
       onDispatchTasks: handleDispatchTasks,
@@ -1697,6 +1727,8 @@ export default function App() {
       composerTarget,
       hasCurrentSelection,
       assistantListenerCount,
+      t3ThreadBound,
+      handleUnbindT3Thread,
       autoSendTasks,
       handleToggleAutoSendTasks,
       handleDispatchTasks,

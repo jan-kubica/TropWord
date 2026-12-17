@@ -18,14 +18,18 @@ export interface McpOptions {
   noOpen: boolean;
   printUrl: boolean;
   waitForTasks: boolean;
+  bindT3?: boolean;
+  unbindT3?: boolean;
+  t3ThreadId?: string;
+  t3CliPath?: string;
   docId?: string;
   afterSeq?: number;
   unknown: string[];
 }
 
-const VALUE_FLAGS = new Set(['--workspace', '--port', '--author', '--doc', '--after-seq']);
+const VALUE_FLAGS = new Set(['--workspace', '--port', '--author', '--doc', '--after-seq', '--t3-thread', '--t3-cli']);
 
-/** Parses `--workspace`, `--port`, `--author`, `--no-open`, `--print-url`, `--wait-for-tasks`, `--doc`, `--after-seq`. */
+/** Parses `--workspace`, `--port`, `--author`, `--no-open`, `--print-url`, `--wait-for-tasks`, `--bind-t3`, `--unbind-t3`, `--t3-thread`, `--t3-cli`, `--doc`, `--after-seq`. */
 export function parseMcpArgs(argv: string[], cwd = process.cwd()): McpOptions {
   const options: McpOptions = { noOpen: false, printUrl: false, waitForTasks: false, unknown: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -39,6 +43,8 @@ export function parseMcpArgs(argv: string[], cwd = process.cwd()): McpOptions {
     if (flag === '--no-open') options.noOpen = true;
     else if (flag === '--print-url') options.printUrl = true;
     else if (flag === '--wait-for-tasks') options.waitForTasks = true;
+    else if (flag === '--bind-t3') options.bindT3 = true;
+    else if (flag === '--unbind-t3') options.unbindT3 = true;
     else if (VALUE_FLAGS.has(flag)) {
       if (value === undefined) {
         value = argv[i + 1];
@@ -57,6 +63,12 @@ export function parseMcpArgs(argv: string[], cwd = process.cwd()): McpOptions {
       } else if (flag === '--doc') {
         if (!value.trim()) throw new Error('Brak wartości dla --doc.');
         options.docId = value.trim();
+      } else if (flag === '--t3-thread') {
+        if (!value.trim()) throw new Error('Brak wartości dla --t3-thread.');
+        options.t3ThreadId = value.trim();
+      } else if (flag === '--t3-cli') {
+        if (!value.trim()) throw new Error('Brak wartości dla --t3-cli.');
+        options.t3CliPath = path.resolve(cwd, value.replace(/^~(?=$|[\\/])/, os.homedir()));
       } else if (flag === '--after-seq') {
         const seq = Number(value);
         if (!/^\d+$/.test(value) || !Number.isSafeInteger(seq)) {
@@ -313,4 +325,58 @@ export async function waitForDispatchedTasks(
     }
   }
   return null;
+}
+
+/** Binds a local T3 Code thread on the running Hub so "Wyślij do Asystenta" wakes an idle thread via `t3 thread send`. */
+export async function bindT3ThreadOnHub(
+  hub: HubDescriptor,
+  input: { threadId: string; cliPath?: string; baseDir?: string },
+): Promise<{ threadId: string; boundAt: string; listenerCount: number }> {
+  const response = await fetch(`${hubBaseUrl(hub)}/api/instructions/t3-target`, {
+    method: 'POST',
+    headers: {
+      'X-LexDocx-Token': hub.token,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      threadId: input.threadId,
+      ...(input.cliPath ? { cliPath: input.cliPath } : {}),
+      ...(input.baseDir ? { baseDir: input.baseDir } : {}),
+    }),
+  });
+  const body = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    target?: { threadId: string; boundAt: string };
+    listenerCount?: number;
+    error?: string;
+  };
+  if (!response.ok || !body.target) {
+    throw new Error(body.error || `Hub odrzucił podpięcie wątku T3 Code (HTTP ${response.status}).`);
+  }
+  return {
+    threadId: body.target.threadId,
+    boundAt: body.target.boundAt,
+    listenerCount: typeof body.listenerCount === 'number' ? body.listenerCount : 1,
+  };
+}
+
+/** Unbinds any T3 Code thread target currently stored on the running Hub. */
+export async function unbindT3ThreadOnHub(hub: HubDescriptor): Promise<{ removed: boolean; listenerCount: number }> {
+  const response = await fetch(`${hubBaseUrl(hub)}/api/instructions/t3-target`, {
+    method: 'DELETE',
+    headers: { 'X-LexDocx-Token': hub.token },
+  });
+  const body = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    removed?: boolean;
+    listenerCount?: number;
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(body.error || `Hub odrzucił odpięcie wątku T3 Code (HTTP ${response.status}).`);
+  }
+  return {
+    removed: body.removed === true,
+    listenerCount: typeof body.listenerCount === 'number' ? body.listenerCount : 0,
+  };
 }

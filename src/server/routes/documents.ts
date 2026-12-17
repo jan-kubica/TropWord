@@ -315,13 +315,51 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
     }
   });
 
-  // Zadania dla Asystenta: live push dispatch ("Wyślij do Asystenta") & long-poll watcher (`tropword --wait-for-tasks`).
+  // Zadania dla Asystenta: live push dispatch ("Wyślij do Asystenta"), idle-safe T3 Code bind, and long-poll watcher.
   app.get('/api/instructions/listeners', requireAuth, (req, res) => {
     const docId = typeof req.query.docId === 'string' && req.query.docId.trim() ? req.query.docId.trim() : undefined;
     res.json({
       ok: true,
-      listenerCount: hub.getTaskListenerCount(docId),
-      lastDispatchSeq: hub.getLastTaskDispatchSeq(),
+      ...hub.getTaskListenerStatus(docId),
+    });
+  });
+
+  app.get('/api/instructions/t3-target', requireAuth, (_req, res) => {
+    const target = hub.getT3ThreadTarget();
+    res.json({
+      ok: true,
+      bound: target !== null,
+      target: target ? { threadId: target.threadId, boundAt: target.boundAt } : null,
+    });
+  });
+
+  app.post('/api/instructions/t3-target', requireAuth, (req, res) => {
+    try {
+      const target = hub.bindT3Thread({
+        threadId: req.body?.threadId,
+        cliPath: req.body?.cliPath,
+        baseDir: req.body?.baseDir,
+      });
+      res.json({
+        ok: true,
+        target: { threadId: target.threadId, boundAt: target.boundAt },
+        ...hub.getTaskListenerStatus(),
+      });
+    } catch (err) {
+      if (err instanceof LawyerTaskValidationError) {
+        res.status(400).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Nie udało się podpiąć wątku T3 Code.' });
+    }
+  });
+
+  app.delete('/api/instructions/t3-target', requireAuth, (_req, res) => {
+    const removed = hub.unbindT3Thread();
+    res.json({
+      ok: true,
+      removed,
+      ...hub.getTaskListenerStatus(),
     });
   });
 

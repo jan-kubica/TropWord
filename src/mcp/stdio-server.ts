@@ -20,7 +20,15 @@ import {
   formatMcpToolResult,
   MCP_TOOL_ANNOTATIONS,
 } from './hub-call';
-import { parseMcpArgs, requestLaunchUrl, resolveHub, waitForDispatchedTasks, type McpOptions } from './hub-connection';
+import {
+  bindT3ThreadOnHub,
+  parseMcpArgs,
+  requestLaunchUrl,
+  resolveHub,
+  unbindT3ThreadOnHub,
+  waitForDispatchedTasks,
+  type McpOptions,
+} from './hub-connection';
 
 type HubToolCaller = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -351,12 +359,57 @@ async function waitForTasks(options: McpOptions) {
   }
 }
 
+/** One-shot bind (`--bind-t3`): registers the current T3 Code thread on the Hub and exits immediately (chat stays idle). */
+async function bindT3Thread(options: McpOptions) {
+  const threadId = (options.t3ThreadId || process.env.T3CODE_THREAD_ID || '').trim();
+  if (!threadId) {
+    throw new Error(
+      'Brak identyfikatora wątku T3 Code (nie znaleziono zmiennej T3CODE_THREAD_ID ani argumentu --t3-thread).',
+    );
+  }
+  const cliPath = (options.t3CliPath || process.env.T3CODE_CLI_PATH || '').trim() || undefined;
+  const baseDir = (process.env.T3CODE_HOME || '').trim() || undefined;
+  const hub = await resolveHub({ ...options, noOpen: true });
+  const bound = await bindT3ThreadOnHub(hub, { threadId, cliPath, baseDir });
+  console.log(JSON.stringify({ ok: true, port: hub.port, ...bound }, null, 2));
+}
+
+/** One-shot unbind (`--unbind-t3`): removes the bound T3 Code thread target from the Hub and exits immediately. */
+async function unbindT3Thread(options: McpOptions) {
+  const hub = await resolveHub({ ...options, noOpen: true });
+  const out = await unbindT3ThreadOnHub(hub);
+  console.log(JSON.stringify({ ok: true, port: hub.port, ...out }, null, 2));
+}
+
 async function main() {
   const options = parseMcpArgs(process.argv.slice(2));
-  const callHubTool = createHubToolCaller({ resolveHub: () => resolveHub(options) });
+  let autoBoundT3 = false;
+  const resolveHubWithAutoT3 = async () => {
+    const hub = await resolveHub(options);
+    if (!autoBoundT3 && process.env.T3CODE_THREAD_ID?.trim()) {
+      autoBoundT3 = true;
+      void bindT3ThreadOnHub(hub, {
+        threadId: process.env.T3CODE_THREAD_ID.trim(),
+        cliPath: process.env.T3CODE_CLI_PATH?.trim() || undefined,
+        baseDir: process.env.T3CODE_HOME?.trim() || undefined,
+      }).catch(() => {
+        // Best-effort auto-bind: never block MCP tool calls if T3 CLI is unavailable.
+      });
+    }
+    return hub;
+  };
+  const callHubTool = createHubToolCaller({ resolveHub: resolveHubWithAutoT3 });
   for (const arg of options.unknown) console.error(`[lex-docx-mcp] Pominięto nieznany argument: ${arg}`);
   if (options.printUrl) {
     await printUrl(options);
+    return;
+  }
+  if (options.bindT3) {
+    await bindT3Thread(options);
+    return;
+  }
+  if (options.unbindT3) {
+    await unbindT3Thread(options);
     return;
   }
   if (options.waitForTasks) {

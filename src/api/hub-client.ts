@@ -988,19 +988,42 @@ class HubApiClient {
     return data as { removedCount: number; lawyerInstructions: LawyerInstructionView[]; logs?: SessionLogEntry[] };
   }
 
-  /** Zadania dla Asystenta: returns how many `--wait-for-tasks` watchers are attached to the Hub. */
-  async getTaskListeners(docId?: string): Promise<{ listenerCount: number; lastDispatchSeq: number }> {
+  /** Zadania dla Asystenta: returns active push targets (`--wait-for-tasks` watchers + bound T3 Code thread). */
+  async getTaskListeners(docId?: string): Promise<{
+    listenerCount: number;
+    waitForTasksCount: number;
+    t3Bound: boolean;
+    t3ThreadId?: string;
+    lastDispatchSeq: number;
+  }> {
     const query = docId ? `?docId=${encodeURIComponent(docId)}` : '';
     const res = await this.authedFetch(`/api/instructions/listeners${query}`);
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return { listenerCount: 0, lastDispatchSeq: 0 };
+    if (!res.ok) return { listenerCount: 0, waitForTasksCount: 0, t3Bound: false, lastDispatchSeq: 0 };
     return {
       listenerCount: typeof data.listenerCount === 'number' ? data.listenerCount : 0,
+      waitForTasksCount: typeof data.waitForTasksCount === 'number' ? data.waitForTasksCount : 0,
+      t3Bound: data.t3Bound === true,
+      ...(typeof data.t3ThreadId === 'string' ? { t3ThreadId: data.t3ThreadId } : {}),
       lastDispatchSeq: typeof data.lastDispatchSeq === 'number' ? data.lastDispatchSeq : 0,
     };
   }
 
-  /** Zadania dla Asystenta: pushes open tasks (or specific `taskIds`) to all listening `--wait-for-tasks` watchers. */
+  /** Zadania dla Asystenta: unbinds any T3 Code thread target currently linked to this Hub. */
+  async unbindT3Thread(): Promise<{ removed: boolean; listenerCount: number; t3Bound: boolean }> {
+    const res = await this.authedFetch('/api/instructions/t3-target', { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(hubErrorText(data.error) || 'Nie udało się odłączyć wątku T3 Code.');
+    }
+    return {
+      removed: data.removed === true,
+      listenerCount: typeof data.listenerCount === 'number' ? data.listenerCount : 0,
+      t3Bound: data.t3Bound === true,
+    };
+  }
+
+  /** Zadania dla Asystenta: pushes open tasks (or specific `taskIds`) to listening watchers or a bound T3 Code thread. */
   async dispatchLawyerInstructions(
     docId: string,
     mode: 'manual' | 'auto' = 'manual',
@@ -1009,6 +1032,8 @@ class HubApiClient {
     dispatchSeq: number;
     listenerCount: number;
     deliveredCount: number;
+    deliveredVia?: 'wait' | 't3' | 'none';
+    deliveryError?: string;
     taskCount: number;
     dispatchedAt: string;
     logs?: SessionLogEntry[];
@@ -1026,6 +1051,8 @@ class HubApiClient {
       dispatchSeq: number;
       listenerCount: number;
       deliveredCount: number;
+      deliveredVia?: 'wait' | 't3' | 'none';
+      deliveryError?: string;
       taskCount: number;
       dispatchedAt: string;
       logs?: SessionLogEntry[];

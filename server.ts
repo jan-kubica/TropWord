@@ -100,6 +100,7 @@ export async function createServer({
     onRememberAuthor: (remembered) => {
       writeSavedAuthor(remembered, stateDir);
     },
+    ...(persistBrowserSessions && port > 0 ? { t3TargetFile: path.join(stateDir, `t3-target-${port}.json`) } : {}),
   });
   const DEFAULT_AUTHOR = hub.isAuthorConfigured() ? hub.defaultAuthor : '';
   /**
