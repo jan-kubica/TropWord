@@ -89,6 +89,20 @@ test('Hub dispatch wakes parked waiter with open tasks only, supports afterSeq r
   assert.equal(replayed.dispatchSeq, 1);
   assert.equal(replayed.tasks[0]?.id, tOpen.task.id);
 
+  // Targeted single-task dispatch ("Wyślij (⌘⇧↵)" in composer): sends ONLY the requested taskId while leaving earlier open tasks queued.
+  const tSingle = await hub.createLawyerInstruction(opened.docId, {
+    instruction: 'Pilna poprawka wysłana osobno.',
+    anchor: { stableIds: [p3.stableId!], quote: p3.visibleText.slice(0, 18) },
+  });
+  const singleWait = hub.waitForTaskDispatch({ watcherId: 'w_test_3', afterSeq: 1, timeoutMs: 10_000 });
+  const singleSent = await hub.dispatchLawyerInstructions(opened.docId, 'manual', [tSingle.task.id]);
+  assert.equal(singleSent.taskCount, 1);
+  assert.equal(singleSent.deliveredCount, 1);
+  const singleEvent = await singleWait;
+  assert.ok(singleEvent);
+  assert.equal(singleEvent.tasks.length, 1);
+  assert.equal(singleEvent.tasks[0]?.id, tSingle.task.id);
+
   // Privacy guard: session log never leaks task text or li_ id.
   for (const entry of hub.getSessionLogs(opened.docId)) {
     const raw = JSON.stringify(entry);

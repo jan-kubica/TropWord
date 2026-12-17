@@ -45,7 +45,11 @@ export interface LawyerTasksSectionProps {
   onToggleAutoSend?: (enabled: boolean) => void;
   onDispatchTasks?: () => Promise<boolean>;
   onCancelComposer: () => void;
-  onCreateTask: (instruction: string, target: TaskComposerTarget) => Promise<boolean>;
+  onCreateTask: (
+    instruction: string,
+    target: TaskComposerTarget,
+    options?: { sendNow?: boolean },
+  ) => Promise<boolean>;
   onUpdateTask: (id: string, patch: { instruction?: string; done?: boolean; expectedUpdatedAt?: string }) => Promise<boolean>;
   onRepinTask: (task: LawyerInstructionView) => Promise<boolean>;
   onDeleteTask: (task: LawyerInstructionView) => Promise<void>;
@@ -142,13 +146,13 @@ export function LawyerTasksSection({
     }
   };
 
-  const submitComposer = async () => {
+  const submitComposer = async (sendNow = false) => {
     if (!composerTarget || submitting) return;
     const trimmed = draft.trim();
     if (!trimmed) return;
     setSubmitting(true);
     try {
-      const ok = await onCreateTask(trimmed, composerTarget);
+      const ok = await onCreateTask(trimmed, composerTarget, sendNow ? { sendNow: true } : undefined);
       if (ok) setDraft('');
     } finally {
       setSubmitting(false);
@@ -515,7 +519,7 @@ export function LawyerTasksSection({
                   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                     e.preventDefault();
                     e.stopPropagation();
-                    void submitComposer();
+                    void submitComposer(e.shiftKey && hasListener);
                   } else if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
@@ -535,9 +539,13 @@ export function LawyerTasksSection({
                 <span className="text-[10px] text-muted">
                   {draft.length > 1600
                     ? `${draft.length}/${LAWYER_TASK_LIMITS.instruction} znaków`
-                    : 'Enter = nowa linia · ⌘↵ = dodaj'}
+                    : hasListener && !autoSendTasks
+                      ? 'Enter = nowa linia · ⌘↵ = dodaj · ⌘⇧↵ = wyślij'
+                      : hasListener && autoSendTasks
+                        ? 'Enter = nowa linia · ⌘↵ = wyślij'
+                        : 'Enter = nowa linia · ⌘↵ = dodaj'}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
                   <button
                     type="button"
                     data-testid="task-composer-cancel"
@@ -553,11 +561,32 @@ export function LawyerTasksSection({
                     type="button"
                     data-testid="task-composer-submit"
                     disabled={submitting || !draft.trim()}
-                    onClick={() => void submitComposer()}
-                    className="px-2.5 py-1 text-[11px] font-medium action-primary transition-colors"
+                    onClick={() => void submitComposer(false)}
+                    className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      hasListener && !autoSendTasks ? 'action-secondary' : 'action-primary'
+                    }`}
                   >
-                    {submitting ? 'Dodawanie…' : 'Dodaj (⌘↵)'}
+                    {submitting
+                      ? autoSendTasks && hasListener
+                        ? 'Wysyłanie…'
+                        : 'Dodawanie…'
+                      : autoSendTasks && hasListener
+                        ? 'Wyślij (⌘↵)'
+                        : 'Dodaj (⌘↵)'}
                   </button>
+                  {hasListener && !autoSendTasks && (
+                    <button
+                      type="button"
+                      data-testid="task-composer-submit-and-send"
+                      disabled={submitting || !draft.trim()}
+                      onClick={() => void submitComposer(true)}
+                      title="Dodaj zadanie i wyślij je od razu do nasłuchującego Asystenta (⌘⇧↵)"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium action-primary transition-colors"
+                    >
+                      <Send className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>{submitting ? 'Wysyłanie…' : 'Wyślij (⌘⇧↵)'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 

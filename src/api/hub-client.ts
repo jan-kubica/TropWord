@@ -1000,10 +1000,11 @@ class HubApiClient {
     };
   }
 
-  /** Zadania dla Asystenta: pushes open tasks to all listening `--wait-for-tasks` watchers. */
+  /** Zadania dla Asystenta: pushes open tasks (or specific `taskIds`) to all listening `--wait-for-tasks` watchers. */
   async dispatchLawyerInstructions(
     docId: string,
     mode: 'manual' | 'auto' = 'manual',
+    taskIds?: readonly string[],
   ): Promise<{
     dispatchSeq: number;
     listenerCount: number;
@@ -1015,7 +1016,7 @@ class HubApiClient {
     const res = await this.authedFetch(`/api/documents/${encodeURIComponent(docId)}/instructions/dispatch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({ mode, ...(taskIds && taskIds.length > 0 ? { taskIds } : {}) }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {

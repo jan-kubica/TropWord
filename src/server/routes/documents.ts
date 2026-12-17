@@ -364,7 +364,10 @@ export function registerDocumentRoutes({ app, hub, requireAuth, withStateStamp }
   app.post('/api/documents/:docId/instructions/dispatch', requireAuth, async (req, res) => {
     try {
       const mode = req.body?.mode === 'auto' ? 'auto' : 'manual';
-      const out = await hub.dispatchLawyerInstructions(req.params.docId, mode);
+      const taskIds = Array.isArray(req.body?.taskIds)
+        ? (req.body.taskIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : undefined;
+      const out = await hub.dispatchLawyerInstructions(req.params.docId, mode, taskIds);
       res.json({ ok: true, ...out, logs: hub.getSessionLogs(req.params.docId) });
     } catch (err) {
       if (err instanceof DocumentNotFoundError) {

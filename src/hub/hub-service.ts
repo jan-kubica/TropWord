@@ -3075,6 +3075,7 @@ export class LexDocxHubService {
   async dispatchLawyerInstructions(
     docId: string,
     mode: 'manual' | 'auto' = 'manual',
+    taskIds?: readonly string[],
   ): Promise<{
     dispatchSeq: number;
     listenerCount: number;
@@ -3087,7 +3088,12 @@ export class LexDocxHubService {
         const session = this.sessions.get(docId);
         if (!session) throw new DocumentNotFoundError(docId);
         const snapshot = await this.snapshotOf(session, 'none');
-        const openTasks = (snapshot.lawyerInstructions ?? []).filter((task) => task.status === 'open');
+        const filterSet = Array.isArray(taskIds) && taskIds.length > 0
+          ? new Set(taskIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+          : null;
+        const openTasks = (snapshot.lawyerInstructions ?? []).filter(
+          (task) => task.status === 'open' && (!filterSet || filterSet.has(task.id)),
+        );
         if (openTasks.length === 0) {
           throw new LawyerTaskValidationError('Brak otwartych zadań dla Asystenta do wysłania.');
         }

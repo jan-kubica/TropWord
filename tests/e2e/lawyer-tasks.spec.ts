@@ -141,6 +141,33 @@ test('Zadania dla Asystenta: Option B pill, dictation-first composer, MCP inspec
     expect(waited.event?.tasks[0]?.seq).toBe(1);
     expect(waited.event?.tasks[0]?.instruction).toContain('Zmień termin płatności na 21 dni.');
 
+    // 1c. Composer direct "Wyślij (⌘⇧↵)" button: creates a new task AND dispatches ONLY that single task right away.
+    const waitSingleFetch = api<{ ok?: boolean; event?: { tasks: Array<{ seq: number; instruction: string }> } }>(
+      hub,
+      'GET',
+      '/api/instructions/wait?watcherId=e2e_watch_2&afterSeq=1&timeoutMs=15000',
+    );
+    await expect(page.getByTestId('lawyer-tasks-listener-status')).toHaveAttribute('data-listening', 'true', {
+      timeout: 5_000,
+    });
+    await dragSelectInBodyParagraph(page, 'dwóch');
+    await expect(pill).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId('selection-pill-assign').click();
+    const composer2 = page.getByTestId('task-composer-textarea');
+    await expect(composer2).toBeVisible();
+    await composer2.fill('Szybka poprawka wysłana od razu z formularza.');
+    const sendNowBtn = page.getByTestId('task-composer-submit-and-send');
+    await expect(sendNowBtn).toBeVisible();
+    await sendNowBtn.click();
+
+    const waitedSingle = await waitSingleFetch;
+    expect(waitedSingle.ok).toBe(true);
+    expect(waitedSingle.event?.tasks.length).toBe(1);
+    expect(waitedSingle.event?.tasks[0]?.seq).toBe(2);
+    expect(waitedSingle.event?.tasks[0]?.instruction).toBe('Szybka poprawka wysłana od razu z formularza.');
+    // Delete task #2 so subsequent assertions on task #1 stay clean.
+    await page.locator('[data-testid="task-card"]').filter({ hasText: '#2' }).getByTestId('task-delete-btn').click();
+
     // 2. MCP inspect_document sees both lawyerSelection + lawyerInstructions -> propose_batch links task -> open -> proposed -> accept -> done!
     const insp = await mcp<{
       anchors: Array<{ anchorId: string; stableId?: string; visibleText: string }>;

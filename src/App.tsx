@@ -1417,41 +1417,51 @@ export default function App() {
     if (nextLogs) setLogs(nextLogs);
   }, []);
 
-  const handleCreateTask = useStableHandler(async (instruction: string, target: TaskComposerTarget): Promise<boolean> => {
-    if (!model) return false;
-    try {
-      const out = await hubClient.createLawyerInstruction(model.docId, {
-        instruction,
-        anchor: {
-          stableIds: target.stableIds,
-          quote: target.quote,
-          ...(target.prefix ? { prefix: target.prefix } : {}),
-          ...(target.suffix ? { suffix: target.suffix } : {}),
-        },
-      });
-      applyInstructionsList(model.docId, out.lawyerInstructions, out.logs);
-      setComposerTarget(null);
-      if (autoSendTasks && assistantListenerCount > 0) {
-        try {
-          const sent = await hubClient.dispatchLawyerInstructions(model.docId, 'auto');
-          if (sent.logs) setLogs(sent.logs);
-          notify(
-            sent.deliveredCount > 0
-              ? `Dodano i wysłano zadanie #${out.task.seq} do Asystenta.`
-              : `Dodano zadanie dla Asystenta #${out.task.seq}.`,
-          );
-          return true;
-        } catch {
-          // Fall back to standard created toast if dispatch failed.
+  const handleCreateTask = useStableHandler(
+    async (
+      instruction: string,
+      target: TaskComposerTarget,
+      options?: { sendNow?: boolean },
+    ): Promise<boolean> => {
+      if (!model) return false;
+      try {
+        const out = await hubClient.createLawyerInstruction(model.docId, {
+          instruction,
+          anchor: {
+            stableIds: target.stableIds,
+            quote: target.quote,
+            ...(target.prefix ? { prefix: target.prefix } : {}),
+            ...(target.suffix ? { suffix: target.suffix } : {}),
+          },
+        });
+        applyInstructionsList(model.docId, out.lawyerInstructions, out.logs);
+        setComposerTarget(null);
+        if ((options?.sendNow || autoSendTasks) && assistantListenerCount > 0) {
+          try {
+            const sent = await hubClient.dispatchLawyerInstructions(
+              model.docId,
+              options?.sendNow ? 'manual' : 'auto',
+              [out.task.id],
+            );
+            if (sent.logs) setLogs(sent.logs);
+            notify(
+              sent.deliveredCount > 0
+                ? `Wysłano zadanie #${out.task.seq} do Asystenta.`
+                : `Dodano zadanie dla Asystenta #${out.task.seq}.`,
+            );
+            return true;
+          } catch {
+            // Fall back to standard created toast if dispatch failed.
+          }
         }
+        notify(`Dodano zadanie dla Asystenta #${out.task.seq}.`);
+        return true;
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Nie udało się dodać zadania dla Asystenta.', 'error');
+        return false;
       }
-      notify(`Dodano zadanie dla Asystenta #${out.task.seq}.`);
-      return true;
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Nie udało się dodać zadania dla Asystenta.', 'error');
-      return false;
-    }
-  });
+    },
+  );
 
   const handleUpdateTask = useStableHandler(
     async (id: string, patch: { instruction?: string; done?: boolean; expectedUpdatedAt?: string }): Promise<boolean> => {
