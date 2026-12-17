@@ -101,7 +101,7 @@ Zanim wyeksportujesz `X.klient.docx`, `X.final.docx` albo `X.final.pdf` (szczeg�
 ## Eksport do PDF: ostrzeżenia i odmowy
 
 - Przed zapisem PDF program sprawdza, czy w PDF jest cały tekst dokumentu (akapity, nagłówki, stopki, przypisy), czy wszystkie znaki mieszczą się w czcionkach PDF, czy nagłówek/stopka nie nachodzą na treść oraz czy dokument nie używa czcionek spoza 8 wbudowanych rodzin PDF (z uwzględnieniem `w:altName` z `word/fontTable.xml`, stylów i motywu dokumentu).
-- **Odmowa** („w wygenerowanym pliku brakuje … akapitu”): PDF nie powstał, bo zgubiłby tekst. Tego nie da się obejść potwierdzeniem.
+- **Odmowa** („w wygenerowanym pliku brakuje … akapitu”): PDF nie powstał, bo zgubiłby tekst. Tego nie da się obejść potwierdzeniem — zapisz wtedy `X.final.docx` (który zachowuje układ, sekcje i style Worda) i wygeneruj PDF z Worda.
 - **Ostrzeżenie o czcionkach spoza zestawu PDF**: już po wybraniu trybu „Wersja czysta” w oknie eksportu (oraz przy kliknięciu „Zapisz PDF”) program podaje listę użytych czcionek wraz z rodziną zastępczą (np. `„KancelariaCustomSans” → Carlito (wg altName: Calibri)`) i ostrzega, że inne szerokości znaków mogą zmienić podział stron i układ podpisów. Eksport PDF zostaje dozwolony po kliknięciu „Zapisz mimo to” — przed wysłaniem pliku do klienta sprawdź wzrokowo podział stron i stronę podpisów. Tę samą listę (`missingFonts`) widzi też asystent AI w `inspect_document`.
 - **Inne ostrzeżenia** (np. nagłówek lub stopka nachodzi na treść, czcionka nie ma znaku): również możesz potwierdzić „Zapisz mimo to”.
 
@@ -133,9 +133,9 @@ Zanim wyeksportujesz `X.klient.docx`, `X.final.docx` albo `X.final.pdf` (szczeg�
 - **Ochrona przed nadpisaniem `X.klient.docx` i `X.final.docx`**:
   - ponowny eksport pliku, który zapisała ta sama sesja programu i którego nikt nie zmienił na dysku, odbywa się bez dodatkowych pytań;
   - jeśli `X.klient.docx` albo `X.final.docx` zmienił się poza programem od ostatniego eksportu (albo istniał wcześniej w katalogu), program odmawia nadpisania (kod `output_exists`) i zostawia plik na dysku nietknięty, dopóki nie potwierdzisz nadpisania (zaznaczenie pola **„Nadpisz istniejący plik …”** w oknie eksportu / `overwrite: true`). Dowiązania symboliczne są zawsze odrzucane.
-- Szczegóły: `docs/review/sonda-wordcraft.md`, `docs/review/runda-r-wc1.md`, `docs/review/runda-r-wc2.md`, `docs/review/runda-r-wc3.md`, `docs/review/runda-r-wc5.md`, `docs/review/runda-r-wc6.md`.
 
 ## Czego jeszcze nie ma (aktualizuj, gdy się pojawi)
 
+- **Paginacja PDF 1:1 z MS Word for Windows w bardzo złożonych dokumentach.** Wbudowany eksport `X.final.pdf` działa dobrze dla typowych polskich umów i pism i ma twardy bezpiecznik kompletności tekstu (woli odmówić zapisu PDF niż po cichu uciąć akapit). Przy bardzo złożonych lub wielostronicowych plikach (ramki tekstowe, wykresy, brakujące czcionki Windowsowe, wielojęzyczne raporty) podział stron w PDF może się różnić od MS Word for Windows albo eksport PDF zostanie odmówiony — wtedy zapisz `X.final.docx` (gdzie układ, sekcje, marginesy i style Worda zostają zachowane) i wygeneruj PDF w Wordzie. Zbadanie opcjonalnego zewnętrznego silnika układu/PDF (np. F-Office) jest kolejnym krokiem na mapie drogowej po becie.
 - **Szybka edycja Asystenta w bardzo dużych umowach.** Przy umowach z ok. 3 000 akapitów edycja Asystenta pojawia się na kartce po ok. 4 s, a zapis z okna trwa ok. 2–3 s. Przyczyna: okno po każdej edycji wczytuje cały dokument ponownie, a ok. 0,9 s zużywa biblioteka edytora (`@stll/folio`). To znany problem do rozwiązania (częściowe przeładowanie akapitu); przy typowych umowach nie występuje.
 - Edycja i rozstrzyganie zmian bezpośrednio wewnątrz pliku `X.redline.docx` (obecnie `X.redline.docx` otwiera się w oknie w trybie **podglądu tylko do odczytu**, bez tworzenia kopii roboczej; do dalszej edycji używaj pliku roboczego umowy lub pobierz `.redline.docx`).
