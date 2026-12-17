@@ -616,3 +616,112 @@ test('signal redesign: annex headings with dot/standalone/do Umowy, def_var mino
   assert.ok(r1.findings.every((f) => Boolean(f.ruleId && f.fingerprint)));
   assert.deepEqual(r1.findings.map((f) => f.fingerprint), r2.findings.map((f) => f.fingerprint));
 });
+
+function auditTestPara(id: string, text: string) {
+  return {
+    kind: 'paragraph' as const,
+    anchorId: id,
+    style: 'Normal' as const,
+    segments: [{ id: `s_${id}`, type: 'text' as const, text }],
+  };
+}
+
+function auditTestTable(tableId: string, grid: string[][]) {
+  return {
+    kind: 'table' as const,
+    tableId,
+    rows: grid.map((cells, rowIndex) => ({
+      rowIndex,
+      cells: cells.map((text, colIndex) => ({
+        anchorId: `${tableId}_r${rowIndex}_c${colIndex}`,
+        rowIndex,
+        colIndex,
+        paragraphs: [auditTestPara(`${tableId}_r${rowIndex}c${colIndex}_p`, text)],
+      })),
+    })),
+  };
+}
+
+test('placeholder audit skips signature tables and two-column "(1) … (2) …" rows but keeps genuine blank fields', () => {
+  const model = buildSampleItContractModel();
+  model.blocks = [
+    auditTestPara('p_001', 'W dniu _____________ Strony zawarły umowę o współpracy.'),
+    auditTestPara('p_002', 'Warszawa, _____________ 2023 r.'),
+    auditTestPara('p_003', 'a. __________'),
+    auditTestPara('p_004', 'b.___________'),
+    auditTestPara('p_005', 'c, __________'),
+    // Signature table: pure lines in row 0, party labels in row 1 (row-major order: line, line, label, label).
+    auditTestTable('tbl_1', [
+      ['____________________________________', '____________________________________'],
+      ['Spółka', 'Producent'],
+    ]),
+    // Two-column signature row followed by labels one paragraph later.
+    auditTestPara('p_006', '(1) ..............................................   (2) ..............................................'),
+    auditTestPara('p_007', 'Dystrybutor            Licencjobiorca'),
+    // A table pure line that is NOT followed by a party label stays a genuine blank.
+    auditTestTable('tbl_2', [['__________', '__________'], ['Uwagi dodatkowe', 'Opis']]),
+    // A two-column line without any label afterwards stays a genuine blank.
+    auditTestPara('p_008', '(1) ........................ (2) ........................'),
+    auditTestPara('p_009', 'Treść dalszych postanowień.'),
+  ];
+  const report = runLegalAudit(model, ['pre_send']);
+  const flagged = report.findings.filter((f) => f.ruleId === 'placeholder').map((f) => f.anchorId);
+  assert.deepEqual(flagged, ['p_001', 'p_002', 'p_003', 'p_004', 'p_005', 'tbl_2_r0c0_p', 'tbl_2_r0c1_p', 'p_008']);
+});
+
+test('definitions: hyphenated defined terms (Know-how, E-mail) are counted as used and never split into a bogus half-word', () => {
+  const model = buildSampleItContractModel();
+  model.blocks = [
+    auditTestPara('p_001', '1. „Know-how” oznacza wiedzę techniczną Stron.'),
+    auditTestPara('p_002', '2. „E-mail” oznacza adres poczty elektronicznej.'),
+    auditTestPara('p_003', 'Strony zachowają poufność Know-how oraz informacji handlowych. Know-how nie może być ujawniane osobom trzecim.'),
+    auditTestPara('p_004', 'Zawiadomienia przesyła się na E-mail Strony wskazany w nagłówku.'),
+  ];
+  const defs = runLegalAudit(model, ['definitions']).findings;
+  assert.deepEqual(
+    defs.map((f) => f.title),
+    [],
+    `Expected no definition findings for Know-how / E-mail, got: ${defs.map((f) => f.title).join(' | ')}`
+  );
+
+  // An undefined hyphenated term is reported as a whole, never as a truncated half-word.
+  model.blocks = [
+    auditTestPara('p_001', 'Dane przetwarza Sub-procesor wskazany w załączniku.'),
+    auditTestPara('p_002', 'Odpowiedzialność za działania ponosi Sub-procesor w pełnym zakresie.'),
+  ];
+  const undef = runLegalAudit(model, ['definitions']).findings.filter((f) => f.ruleId === 'def_undefined');
+  assert.equal(undef.length, 1);
+  assert.match(undef[0].title, /„Sub-procesor” \(2×\)/);
+});
+
+test('definitions: Polish case endings -owi / -enie / -eniem / -eń collapse to the stem of the defined term', () => {
+  const model = buildSampleItContractModel();
+  model.blocks = [
+    auditTestPara('p_001', '1. „Producent” oznacza podmiot wytwarzający towar.'),
+    auditTestPara('p_002', '2. „Zamówienie” oznacza zlecenie na towar.'),
+    auditTestPara('p_003', '3. „Bank” oznacza instytucję finansową.'),
+    auditTestPara('p_004', 'Strony uzgadniają, że Producentowi przysługuje wynagrodzenie, a Bankowi zlecono przelew.'),
+    auditTestPara('p_005', 'Realizacja Zamówieniem objętych dostaw następuje w terminie.'),
+    auditTestPara('p_006', 'Zmiany nie dotyczą wcześniejszych Zamówień ani Zamówienia z aneksu.'),
+  ];
+  const defs = runLegalAudit(model, ['definitions']).findings;
+  assert.deepEqual(
+    defs.map((f) => f.title),
+    [],
+    `Expected Producentowi / Bankowi / Zamówieniem / Zamówień to count as usages, got: ${defs.map((f) => f.title).join(' | ')}`
+  );
+});
+
+test('legal audit new regexes stay linear on very long letter and hyphen runs', () => {
+  const model = buildSampleItContractModel();
+  model.blocks = [
+    auditTestPara('p_001', `kara umowna odszkodowan${'a'.repeat(50_000)}`),
+    auditTestPara('p_002', `Strony ${'a-'.repeat(25_000)}a ustalają odszkodowanie ${'b'.repeat(50_000)}`),
+    auditTestPara('p_003', `Dane ${'Know-how '.repeat(5_000)}`),
+    auditTestPara('p_004', `${'_'.repeat(50_000)}`),
+  ];
+  const started = performance.now();
+  runLegalAudit(model);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1000, `audit of pathological input took ${elapsed.toFixed(0)} ms`);
+});

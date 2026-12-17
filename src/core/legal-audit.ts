@@ -147,6 +147,8 @@ interface FlatParagraphEntry {
   text: string;
   ownRanges: Array<[number, number]>;
   paragraph: ParagraphBlock;
+  /** Set only for paragraphs inside a table cell (row-major order, same as `flattenParagraphs`). */
+  table?: { tableId: string; row: number; col: number };
 }
 
 const SPACING_INLINE_ELEMENT_RE = /^w:(?:tab|br|cr|footnoteReference|endnoteReference)$/;
@@ -249,6 +251,7 @@ function flattenParagraphs(blocks: DocumentBlock[], ownAuthors: ReadonlySet<stri
               text,
               ownRanges,
               paragraph: para,
+              table: { tableId: block.tableId, row: row.rowIndex, col: cell.colIndex },
             });
           }
         }
@@ -547,6 +550,9 @@ const VARIANT_GROUPS: Array<{ canonical: string; group: string[]; label: string;
 function normalizePolishStem(word: string): string {
   const clean = word.trim().toLowerCase();
   if (clean.length <= 4) return clean;
+  // Verbal nouns in "-enie" ("Zamówienie" / "Zamówieniem" / "Zamówieniu" / "Zamówienia" / "Zamówień") collapse to one stem.
+  const enie = clean.replace(/(?:eni(?:e|a|u|em|ach|ami|om)|eń)$/u, 'en');
+  if (enie !== clean) return enie;
   // Participial roles ("Zamawiający", "Zamawiającego", "Zamawiającą") collapse to one stem...
   const participle = clean.replace(/jąc(?:ego|emu|ych|ymi|ym|ą|y|a|e)$/u, 'ją');
   if (participle !== clean) return participle;
@@ -558,7 +564,8 @@ function normalizePolishStem(word: string): string {
   if (cja !== clean) return cja;
   // ...while nouns ("Wykonawca", "Wykonawcą", "Wykonawcy") must keep the stem-final "c".
   return clean.replace(
-    /(ego|emu|ych|ymi|ich|imi|ach|ami|ów|om|em|ej|ym|im|ie|iu|ia|ią|ę|ą|y|i|a|u|e)$/u,
+    // "-owi" (masculine dative: "Producentowi" / "Klientowi") is listed first and is longer than the single-letter endings.
+    /(owi|ego|emu|ych|ymi|ich|imi|ach|ami|ów|om|em|ej|ym|im|ie|iu|ia|ią|ę|ą|y|i|a|u|e)$/u,
     ''
   );
 }
@@ -799,11 +806,22 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
 
   for (const entry of entries) {
     if (defsByFirstStem.size > 0) {
-      for (const wordMatch of entry.text.matchAll(/\p{L}{4,}/gu)) {
-        const stem = normalizePolishStem(wordMatch[0]);
-        const defs = defsByFirstStem.get(stem);
-        if (defs) {
-          for (const def of defs) def.count += 1;
+      // Hyphenated words ("Know-how", "Sub-procesor") are counted both as one compound and per part; the
+      // pattern has no overlapping quantifiers (letters / hyphen are disjoint), so it stays linear.
+      for (const wordMatch of entry.text.matchAll(/\p{L}+(?:-\p{L}+)*/gu)) {
+        const word = wordMatch[0];
+        if (!word.includes('-')) {
+          if (word.length < 4) continue;
+          const defs = defsByFirstStem.get(normalizePolishStem(word));
+          if (defs) for (const def of defs) def.count += 1;
+          continue;
+        }
+        const compoundDefs = defsByFirstStem.get(normalizePolishStem(word));
+        if (compoundDefs) for (const def of compoundDefs) def.count += 1;
+        for (const part of word.split('-')) {
+          if (part.length < 4) continue;
+          const partDefs = defsByFirstStem.get(normalizePolishStem(part));
+          if (partDefs) for (const def of partDefs) def.count += 1;
         }
       }
     }
@@ -880,8 +898,20 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
         }
       }
 
+      // Each word may carry hyphenated segments ("Know-how", "Sub-procesor"); a capitalised half of such a
+      // compound is never matched on its own (no `-` directly after a letter in the lookbehind, no `-\p{L}` after).
       const phraseRx =
-        /(?<=[\s(,–—-])([A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,}(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,})?)(?=[\s.,;:)!?–—-]|$)/gu;
+        /(?<=[\s(,–—]|(?<![\p{L}\d])-)([A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,}(?:-\p{L}{1,40}){0,4}(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][\p{Ll}]{2,}(?:-\p{L}{1,40}){0,4})?)(?![\p{L}\d])(?!-\p{L})(?=[\s.,;:)!?–—-]|$)/gu;
+      // A hyphenated candidate counts as known when any of its parts is an ignored/defined term.
+      const hyphenPartKnown = (w: string): boolean =>
+        w.includes('-') &&
+        w.split('-').some(
+          (seg) =>
+            seg.length >= 3 &&
+            (IGNORED_CAPITALIZED_TERMS.has(seg) ||
+              IGNORED_CAPITALIZED_TERMS.has(seg[0]!.toUpperCase() + seg.slice(1)) ||
+              definedFirstStems.has(normalizePolishStem(seg)))
+        );
       let m: RegExpExecArray | null;
       while ((m = phraseRx.exec(masked)) !== null) {
         if (m.index <= 2) continue;
@@ -906,10 +936,12 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
           if (definedMultiWordPairs.has(`${w0Stem} ${w1Stem}`)) continue;
           const w0Known =
             IGNORED_CAPITALIZED_TERMS.has(words[0]) ||
-            definedFirstStems.has(w0Stem);
+            definedFirstStems.has(w0Stem) ||
+            hyphenPartKnown(words[0]);
           const w1Known =
             IGNORED_CAPITALIZED_TERMS.has(words[1]) ||
-            definedFirstStems.has(w1Stem);
+            definedFirstStems.has(w1Stem) ||
+            hyphenPartKnown(words[1]);
           if (w0Known && w1Known) continue;
           if (w0Known && !w1Known) candidate = words[1];
           else if (!w0Known && w1Known) candidate = words[0];
@@ -922,7 +954,8 @@ function auditDefinitions(entries: FlatParagraphEntry[]): LegalAuditFinding[] {
         const candStems = finalWords.map(normalizePolishStem);
         const isDefined =
           definedFirstStems.has(candStems[0] ?? '') ||
-          definedTermsLower.has(candidate.toLowerCase());
+          definedTermsLower.has(candidate.toLowerCase()) ||
+          hyphenPartKnown(finalWords[0] ?? '');
 
         if (!isDefined) {
           const key = candStems.join(' ');
@@ -1400,9 +1433,11 @@ const PLACEHOLDER_BRACKET_INNER_RE =
   /^(?:data|datę|dnia|rok|miesiąc|termin|okres|imię|imie|nazwisko|imię\s+i\s+nazwisko|imie\s+i\s+nazwisko|osoba|pełnomocnik|pelnomocnik|reprezentant|stanowisko|funkcja|tytuł|tytul|nazwa|firma|spółka|spolka|podmiot|strona|zamawiający|zamawiajacy|wykonawca|najemca|wynajmujący|wynajmujacy|zleceniodawca|zleceniobiorca|kupujący|kupujacy|sprzedający|sprzedajacy|klient|kontrahent|dłużnik|dluznik|wierzyciel|powód|powod|pozwany|adres|siedziba|miejscowość|miejscowosc|ulica|kod\s+pocztowy|miasto|krs|nip|regon|pesel|nr|numer|sygn\.?|sygnatura|rachunek|nr\s+konta|numer\s+rachunku|iban|bank|e-?mail|telefon|tel\.?|kwota|kwotę|kwote|wynagrodzenie|cena|czynsz|stawka|procent|liczba|ilość|ilosc|słownie|slownie|waluta|opis|przedmiot|zakres|załącznik|zalacznik|uwagi|uzasadnienie|podpis|pieczęć|pieczec|miejsce|wpisać|wpisac|uzupełnić|uzupelnic|wstawić|wstawic|podać|podac|wybrać|wybrac|wypełnić|wypelnic|do\s+uzupełnienia|do\s+wpisania|opcjonalnie|niepotrzebne\s+skreślić|właściwe\s+zaznaczyć|todo|tbd|xxx?|placeholder|uzupełnij|uzupelnij|dd[./-]mm[./-](?:rrrr|yyyy)|(?:rrrr|yyyy)-mm-dd)(?:[\s:/.,–—-].{0,40})?$/iu;
 
 const ROMAN_CONTEXT_BEFORE_RE =
-  /(?:rozdziału?|działu?|tytułu?|księg[ai]|tomu?|części?|sekcj[ai])\s+$/iu;
+  /(?:rozdziału?|działu?|tytułu?|księg[ai]|tomu?|części?|sekcj[ai]|wydział(?:u|em)?|izb[ayęąie])\s+$/iu;
 
-const ROMAN_CONTEXT_AFTER_RE = /^\s*(?:w\.|wieku|stulecia|-leci\p{L}*)/iu;
+// Roman numerals before Polish court / organ nouns: "XX Wydział Gospodarczy KRS", "XXX Wydział", "XX Izba".
+const ROMAN_CONTEXT_AFTER_RE =
+  /^\s*(?:w\.|wieku|stulecia|-leci\p{L}*|(?:wydział\p{L}{0,4}|izb[ayęąie]|sąd\p{L}{0,4})(?![\p{L}\d]))/iu;
 
 const PLAIN_URL_RE =
   /\b(?:https?:\/\/[^\s<>„”"()[\]]+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/[^\s<>„”"()[\]]*)?)/gi;
@@ -1423,16 +1458,41 @@ function makeExcerpt(text: string, offset: number, length: number): string {
 const MAX_PLACEHOLDER_HITS_PER_PARAGRAPH = 200;
 
 const PURE_SIGNATURE_LINE_RE = /^[_\u2026.\s-]{5,}$/;
+// Two-column signature row: "(1) ........ (2) ........" (class excludes parentheses, so the groups never overlap).
+const TWO_COLUMN_SIGNATURE_LINE_RE = /^\s*(?:\(\d\)[_\u2026.\s-]{5,}){2,4}$/;
 const SIGNATURE_LABEL_RE =
-  /^(?:za\s+|w\s+imieniu\s+|podpis|pieczęć|data\s+i\s+podpis|zamawiając|wykonawc|zleceniodawc|zleceniobiorc|usługodawc|usługobiorc|najemc|wynajmując|kupując|sprzedając|dostawc|klient|strona|spółka)/iu;
+  /^(?:za\s+|w\s+imieniu\s+|podpis|pieczęć|data\s+i\s+podpis|zamawiając|wykonawc|zleceniodawc|zleceniobiorc|usługodawc|usługobiorc|najemc|wynajmując|kupując|sprzedając|sprzedawc|dostawc|odbiorc|klient|strona|spółk|producent|kontrahent|inwestor|dystrybutor|licencjodawc|licencjobiorc|komitent|agent)/iu;
+const MAX_SIGNATURE_LABEL_LENGTH = 120;
+const MAX_SIGNATURE_TABLE_LOOKAHEAD = 12;
 
+function isSignatureLineText(trimmed: string): boolean {
+  return PURE_SIGNATURE_LINE_RE.test(trimmed) || TWO_COLUMN_SIGNATURE_LINE_RE.test(trimmed);
+}
+
+function isSignatureLabelText(trimmed: string): boolean {
+  if (trimmed.length > MAX_SIGNATURE_LABEL_LENGTH) return false;
+  return SIGNATURE_LABEL_RE.test(trimmed.replace(/^\(\d\)\s{0,3}/, ''));
+}
+
+/**
+ * A signature line is a pure underscore/dot/dash line (or a two-column "(1) ... (2) ..." row) followed by a
+ * party / signature label. Outside tables the label must be within the next two non-empty paragraphs; inside a
+ * table, `flattenParagraphs` yields cells in row-major order, so the labels sit in the following cells / row of
+ * the SAME table and neighbouring signature lines are skipped. Genuine blanks ("W dniu ____ Strony zawarły…")
+ * are never pure lines and are therefore never skipped.
+ */
 function isSignatureBlockLine(entries: FlatParagraphEntry[], index: number): boolean {
-  const trimmed = entries[index].text.trim();
-  if (!PURE_SIGNATURE_LINE_RE.test(trimmed)) return false;
-  for (let next = index + 1; next < entries.length && next <= index + 2; next += 1) {
-    const nextTrimmed = entries[next].text.trim();
+  const self = entries[index];
+  if (!isSignatureLineText(self.text.trim())) return false;
+  const table = self.table;
+  const limit = table ? MAX_SIGNATURE_TABLE_LOOKAHEAD : 2;
+  for (let next = index + 1; next < entries.length && next <= index + limit; next += 1) {
+    const candidate = entries[next];
+    if (table && candidate.table?.tableId !== table.tableId) return false;
+    const nextTrimmed = candidate.text.trim();
     if (!nextTrimmed) continue;
-    return SIGNATURE_LABEL_RE.test(nextTrimmed);
+    if (isSignatureLineText(nextTrimmed)) continue;
+    return isSignatureLabelText(nextTrimmed);
   }
   return false;
 }
@@ -1611,8 +1671,26 @@ const PARTY_ROLES: PartyRoleDef[] = [
 const ODSTAPIENIE_RE = /\bodstąp(?:ieni[aeu]|ieniem|ieniach|ieniom|ień|ić|ił[ao]?|ią|i)\b/iu;
 const KARA_UMOWNA_RE = /\bkar(?:a|y|ę|ą|ze|om|ami|ach)?\s+umown\p{L}*\b/iu;
 const ODSZKODOWANIE_RE = /\bodszkodowan(?:ie|ia|iu|iem|iami|iom|iach|ń)\b/iu;
-const SUPPLEMENTARY_DAMAGES_RE =
-  /\bodszkodowan\p{L}*\s+(?:uzupełniając\p{L}*|przewyższając\p{L}*|przenosząc\p{L}*|przekraczając\p{L}*)|(?:uzupełniając\p{L}*|przewyższając\p{L}*|przenosząc\p{L}*|ponad\s+(?:wysokość|kwotę|zastrzeżon\p{L}*)\s+kar\p{L}*)[^.?!;]{0,60}\bodszkodowan\p{L}*|\bodszkodowan\p{L}*[^.?!;]{0,40}\b(?:ponad\s+(?:wysokość|kwotę|zastrzeżon\p{L}*)\s+kar\p{L}*|przewyższając\p{L}*|przenosząc\p{L}*|uzupełniając\p{L}*)/iu;
+// Supplementary damages beyond a contractual penalty (art. 484 § 1 k.c.). Every gap is bounded and every `\p{L}`
+// tail is capped, so matching stays linear even on very long letter runs.
+const DAMAGES_WORD = String.raw`odszkodowan\p{L}{0,8}`;
+const SUPPLEMENT_QUALIFIER = String.raw`(?:uzupełniając\p{L}{0,8}|przewyższ\p{L}{0,10}|przenosząc\p{L}{0,8}|przekraczając\p{L}{0,8}|ponad\s{1,3}(?:wysokość|kwotę|zastrzeżon\p{L}{0,8})\s{1,3}kar\p{L}{0,8})`;
+const SUPPLEMENTARY_DAMAGES_RE = new RegExp(
+  [
+    // "odszkodowanie uzupełniające"
+    String.raw`\b${DAMAGES_WORD}\s{1,3}${SUPPLEMENT_QUALIFIER}`,
+    // "uzupełniające / przewyższające ... odszkodowanie"
+    String.raw`\b${SUPPLEMENT_QUALIFIER}[^.?!;]{0,60}\b${DAMAGES_WORD}`,
+    // "odszkodowania ... przewyższała wysokość kary" (art. 484 § 1 k.c. wording)
+    String.raw`\b${DAMAGES_WORD}[^.?!;]{0,120}\b${SUPPLEMENT_QUALIFIER}`,
+    // "kara nie ogranicza / nie wyłącza możliwości dochodzenia odszkodowania"
+    String.raw`\bnie\s{1,3}(?:ogranicza|wyłącza|wyklucza|narusza)\p{L}{0,4}[^.?!;]{0,100}\b${DAMAGES_WORD}`,
+    // "odszkodowania ... na zasadach ogólnych" and "na zasadach ogólnych ... odszkodowania"
+    String.raw`\b${DAMAGES_WORD}[^.?!;]{0,120}\bna\s{1,3}zasadach\s{1,3}ogólnych`,
+    String.raw`\bna\s{1,3}zasadach\s{1,3}ogólnych[^.?!;]{0,120}\b${DAMAGES_WORD}`,
+  ].join('|'),
+  'iu'
+);
 const MONETARY_PENALTY_RE =
   /\bkar\p{L}*\s+umown\p{L}*[^.?!;]{0,80}\b(?:opóźnieni\p{L}*|zwło(?:k|c)\p{L}*)\s+w\s+(?:zapłacie|płatności|uregulowaniu|przekazaniu\s+(?:środków|kwoty|wynagrodzenia))|\b(?:opóźnieni\p{L}*|zwło(?:k|c)\p{L}*)\s+w\s+(?:zapłacie|płatności|uregulowaniu)[^.?!;]{0,80}\bkar\p{L}*\s+umown\p{L}*\b/iu;
 

@@ -313,3 +313,49 @@ test('R-AUD-PL edge cases: HYPERLINK fields, cross-paragraph odstąpienie/wypowi
   assert.equal(report.summary.preSend, report.findings.length);
 });
 
+
+test('R-AUD-PL: Roman-numeral court divisions (XX Wydział) are not placeholders, real XX blanks still are', () => {
+  const model = buildSampleItContractModel();
+  const para = (id: string, text: string) => ({
+    kind: 'paragraph' as const,
+    anchorId: id,
+    style: 'Normal' as const,
+    segments: [{ id: `s_${id}`, type: 'text' as const, text }],
+  });
+  model.blocks = [
+    para('p_001', 'Spółka wpisana do rejestru prowadzonego przez Sąd Rejonowy dla Łodzi-Śródmieścia w Łodzi, XX Wydział Gospodarczy Krajowego Rejestru Sądowego.'),
+    para('p_002', 'Rozpoznanie sprawy należy do XXX Wydziału Cywilnego oraz do XX Izby Kontroli.'),
+    para('p_003', 'Wynagrodzenie wynosi kwota XX zł.'),
+    para('p_004', 'Umowę zawarto dnia XX.XX.2026 w siedzibie Spółki.'),
+    para('p_005', 'Faktura nr XX zostanie wystawiona w terminie.'),
+  ];
+  const flagged = runLegalAudit(model, ['pre_send'])
+    .findings.filter((f) => f.ruleId === 'placeholder')
+    .map((f) => f.anchorId);
+  assert.deepEqual(flagged, ['p_003', 'p_004', 'p_005']);
+});
+
+test('R-AUD-PL: standard art. 484 § 1 k.c. reservation of general-rules damages is not a confusable pair, confused clauses still are', () => {
+  const model = buildSampleItContractModel();
+  const para = (id: string, text: string) => ({
+    kind: 'paragraph' as const,
+    anchorId: id,
+    style: 'Normal' as const,
+    segments: [{ id: `s_${id}`, type: 'text' as const, text }],
+  });
+  model.blocks = [
+    para(
+      'p_001',
+      'Zapłata jakichkolwiek kar umownych przewidzianych niniejszą Umową nie ogranicza możliwości dochodzenia odszkodowania przez Zleceniodawcę na zasadach ogólnych w przypadku gdyby szkoda wywołana działaniem lub zaniechaniem Zleceniobiorcy przewyższała wysokość zapłaconej kary umownej.'
+    ),
+    para('p_002', 'Kara umowna nie wyłącza prawa do odszkodowania.'),
+    para('p_003', 'Zamawiający może żądać odszkodowania na zasadach ogólnych, niezależnie od zapłaty kary umownej.'),
+    // Genuinely confused clauses
+    para('p_004', 'Wykonawca zapłaci karę umowną w wysokości 1000 zł. Odszkodowanie to płatne jest w terminie 7 dni od wezwania.'),
+    para('p_005', 'Za zwłokę naliczana jest kara umowna, a odszkodowanie płatne jest przelewem w terminie 7 dni.'),
+  ];
+  const flagged = runLegalAudit(model, ['pre_send'])
+    .findings.filter((f) => f.ruleId === 'confusable_pair' && /kara umowna/.test(f.title))
+    .map((f) => f.anchorId);
+  assert.deepEqual(flagged, ['p_004', 'p_005']);
+});
