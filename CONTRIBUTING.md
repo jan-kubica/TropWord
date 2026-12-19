@@ -43,14 +43,14 @@ npm run dev -- --workspace "/sciezka/do/katalogu-testowego" --demo
 
 ## 3. Najważniejsze zasady projektu
 
-Szczegółowa specyfikacja znajduje się w [docs/SPECYFIKACJA.md](docs/SPECYFIKACJA.md). Każdy wkład (Pull Request) musi przestrzegać poniższych zasad:
+Bieżący kontrakt opisują [AGENTS.md](AGENTS.md) i [README.md](README.md). [docs/SPECYFIKACJA.md](docs/SPECYFIKACJA.md) to specyfikacja bazowa / historyczna z 2026-12-03 (pierwotne 8 narzędzi MCP, stan przed PDF). Każdy wkład (Pull Request) musi przestrzegać poniższych zasad:
 
 1. **Wyłącznie dane syntetyczne albo publiczne.**
    Nigdy nie umieszczaj prawdziwych umów, danych klientów, imion i nazwisk osób prywatnych, adresów e-mail, numerów telefonów, danych identyfikacyjnych ani ścieżek do własnego katalogu domowego w kodzie, testach, fiksturach, zgłoszeniach (Issues) ani opisach PR.
 2. **100% offline i zero telemetrii.**
    Aplikacja nie może wykonywać żadnych połączeń wychodzących do internetu, ładować zasobów z zewnętrznych CDN-ów (w tym fontów) ani wymagać kluczy API. Hub nasłuchuje wyłącznie na interfejsie lokalnym (`loopback`).
 3. **Ochrona oryginału i cudzych zmian.**
-   - Plik oryginalny `X.docx` jest wyłącznie do odczytu; wszelki zapis odbywa się atomowo do plików pochodnych (`X.asystent.docx`, `X.asystent.session.json`, `X.klient.docx`, `X.final.docx`, `X.redline.docx`).
+   - Plik oryginalny `X.docx` jest wyłącznie do odczytu; wszelki zapis odbywa się atomowo do plików pochodnych (`X.asystent.docx`, `X.asystent.session.json`, `X.klient.docx`, `X.final.docx`, `X.final.pdf`, `X.redline.docx`).
    - Zmiany śledzone i komentarze innych autorów (drugiej strony) muszą pozostać nienaruszone, dopóki użytkownik sam nie podejmie co do nich decyzji.
    - Eksport dla klienta podlega skanowi wycieków tożsamości asystenta i metadanych.
 4. **Kontrakt 9 narzędzi MCP i nazw plików.**
@@ -91,7 +91,7 @@ W odpowiednim pliku `OPIS.md` wpisz źródło, licencję (lub podstawę prawną)
   1. **Synthetic or public data only** — never commit or paste real contracts, client data, personal details, or local home-directory paths.
   2. **Offline-only** — no outbound network requests, no external CDNs/fonts, no API keys; the Hub binds strictly to loopback.
   3. **Read-only originals & foreign-change guard** — never modify `X.docx` in place, preserve third-party tracked changes/comments, and maintain the export leak scan.
-  4. **Additive-only contracts** — preserve the 9 MCP tools (`open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch`, `run_legal_audit`, `apply_typography`, `save_working_copy`) and sidecar naming conventions documented in `docs/SPECYFIKACJA.md`.
+  4. **Additive-only contracts** — preserve the 9 MCP tools (`open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch`, `run_legal_audit`, `apply_typography`, `save_working_copy`) and sidecar naming conventions documented in `AGENTS.md` and `README.md`. `docs/SPECYFIKACJA.md` is the baseline/historical specification from 2026-12-03 (original 8-tool, pre-PDF contract).
   5. **Regression tests & notices** — include tests with every fix/feature, document provenance + license + SHA-256 for any new fixture in `OPIS.md`, and update `THIRD-PARTY-NOTICES.md` when adding dependencies.
 - **Security issues:** report privately per [SECURITY.md](SECURITY.md).
 - **License:** [Apache-2.0](LICENSE) (see [NOTICE](NOTICE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). Contributions are accepted under the same license.

@@ -1,6 +1,6 @@
 # Fikstury R-TC (syntetyczne, generowane deterministycznie)
 
-Katalog dokumentuje pochodzenie i zawartość syntetycznych fikstur `.docx` dla rundy **R-TC** (przypadki **TC-01** do **TC-14** z tabeli w [`docs/review/wywiad-wordcraft.md`](../../../docs/review/wywiad-wordcraft.md)).
+Katalog dokumentuje pochodzenie i zawartość syntetycznych fikstur `.docx` dla rundy **R-TC** (przypadki **TC-01** do **TC-14** z tabeli w archiwalnym wywiadzie WordCraft, poza publicznym repozytorium).
 
 ## Pochodzenie i zasady
 

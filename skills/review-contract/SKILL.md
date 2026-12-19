@@ -8,7 +8,7 @@ description: Przegląd projektu umowy .docx pod kątem ryzyk prawnych i biznesow
 ## Procedura pracy (wyłącznie narzędzia MCP — niezależne od klienta)
 
 1. Otwórz wskazany dokument w trybie recenzji (`open_document` z `mode: "review"`).
-2. Pobierz strukturę dokumentu wraz z tabelami (`inspect_document` z `includeTables: true`). Zapisz `docRevision` oraz stałe identyfikatory akapitów `stableId` (`pid_…`).
+2. Pobierz strukturę dokumentu wraz z tabelami (`inspect_document` z `includeTables: true`). Zapisz `docRevision` oraz stałe identyfikatory akapitów `stableId` (`pid_…`). Gdy odpowiedź zawiera `lawyerInstructions` albo `lawyerSelection`, odczytaj je i przy wywołaniach `propose_*` / `propose_batch` podaj `instructionIds` — wtedy powiązane zadanie automatycznie przechodzi ze stanu **Otwarte** na **Zaproponowane**.
 3. Przeanalizuj kluczowe obszary ryzyka:
    - Definicje i spójność oznaczeń Stron (np. Zamawiający vs Zleceniodawca).
    - Harmonogram i wynagrodzenie w tabelach (`stableId` lub `tbl_X.r_Y.c_Z.p_W`).

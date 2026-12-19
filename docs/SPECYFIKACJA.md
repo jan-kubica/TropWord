@@ -1,5 +1,7 @@
 # LexDocx — specyfikacja przenośna (niezależna od silnika)
 
+> **Specyfikacja bazowa / historyczna z 2026-12-03.** Ten dokument opisuje pierwotny kontrakt **8 narzędzi MCP** i stan sprzed eksportu PDF. Nie jest bieżącą pełną specyfikacją TropWord. Aktualny kontrakt ma **9 narzędzi** (addytywne `propose_batch`), stałe identyfikatory akapitów `stableId` (`pid_…`), opcjonalne `instructionIds`, plik `X.final.pdf`, prywatną kolejkę **Zadania dla Asystenta** oraz flagę `--bind-t3`. Bieżący opis programu i kontraktu: [README.md](../README.md), [docs/instrukcja-obslugi.md](instrukcja-obslugi.md), [docs/procedura-pracy.md](procedura-pracy.md) oraz [AGENTS.md](../AGENTS.md).
+
 Wersja 1.0, 2026-12-03. Stan odniesienia: repozytorium LexDocx, gałąź `main` @ `cca2e15`. Runda Y (naprawa A1) leży poza `main`, w worktree `t3-46d47242…` (commity `e53e358` „Reproduce”, `71f991d` poprawka), i nie jest jeszcze scalona.
 
 **Do czego służy ten dokument.** (a) Miara do oceny gotowych podstaw open source (SuperDoc, eigenpal docx-editor, safe-docx, WordCraft i inne). (b) Brief dla modelu, który buduje edytor od nowa na wybranej podstawie (sekcja 7 jest gotowa do wklejenia). Opisuje, CO system ma robić i JAK to sprawdzić. Nie opisuje obecnej implementacji, poza miejscami oznaczonymi „stan obecny”.

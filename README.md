@@ -137,10 +137,29 @@ npm ci
 npm run build
 npm start -- --workspace "/path/to/cases" --author "Lawyer Name"
 ```
+The Hub listens only on `127.0.0.1`, prints a one-time URL `http://127.0.0.1:<port>/#token=…`, and opens it in the browser (`--no-open` disables that). The URL works once and expires after 10 minutes; the page exchanges it for an `HttpOnly` session cookie. A fresh URL is printed by `tropword --print-url` (or the backward-compatible alias `lex-docx-mcp --print-url`). Empty case folders receive the three synthetic sample contracts only with explicit `--demo` (or `LEX_DEMO=1`).
+
+### MCP Server (`stdio`) and CLI Flags
 Run the MCP `stdio` server from any directory (multiple clients such as Claude Desktop, Codex, Claude Code, T3 Code, and Cursor share one Hub via `~/.lex-docx-mcp/hub-<port>.json`, mode `0600`; built on MCP TypeScript SDK 2.x `serveStdio`, serving both `2026-07-28` and `2025-xx` clients with deterministic tool order and additive `outputSchema`/`structuredContent`):
 ```bash
 node /path/to/TropWord/bin/lex-docx-mcp.mjs --workspace "/path/to/cases" --port 43123 --no-open --author "Lawyer Name"
 ```
+
+| Flag | Meaning |
+|---|---|
+| `--workspace <dir>` | case folder; a Hub on the given port with a different folder is refused |
+| `--port <n>` | Hub port (otherwise any free port; an existing Hub is matched by folder) |
+| `--author <name>` | lawyer name for a newly started Hub |
+| `--no-open` | do not open the browser |
+| `--print-url` | print a fresh one-time browser URL for the running Hub and exit |
+| `--demo` | seed an **empty** workspace with three synthetic sample contracts (`LEX_DEMO=1`) |
+| `--bind-t3` / `--unbind-t3` | one-shot bind (or unbind) of the current T3 Code thread (`T3CODE_THREAD_ID` / `--t3-thread`, `T3CODE_CLI_PATH` / `--t3-cli`) so **Send to Assistant** starts a new turn via local `t3 thread send` without blocking the chat |
+| `--wait-for-tasks` | optional background listener (0 CPU / 0 tokens while waiting) for clients without `t3 thread send`; exits with the task JSON on stdout (optional `--doc <docId>`, `--after-seq <n>`) |
+
+The 9 MCP tools, in stable order: `open_document`, `inspect_document`, `propose_edit`, `propose_insert_paragraph`, `propose_comment`, `propose_batch` (atomic batch of up to 50 independent steps in one write), `run_legal_audit`, `apply_typography`, `save_working_copy`. `propose_*` tools accept stable paragraph ids `stableId` (`pid_…`) as well as positional anchors `p_NNN` / `tbl_…`. Optional `instructionIds` binds a proposal to tasks from the private **Assistant Tasks** queue (returned by `inspect_document` together with the live `lawyerSelection`).
+
+### Assistant Tasks and Idle-Safe Wakeup
+Select a passage on the A4 canvas, then use the floating **Assign to Assistant** pill, right-click, `⌘⇧.`, or `⌘K`. Tasks stay private in `X.asystent.session.json` and Hub RAM. In **T3 Code**, `tropword --bind-t3` (or `--unbind-t3`) attaches the idle thread; **Send to Assistant** then starts a new turn through local `t3 thread send` with no Stop button and no blocking turn. Other clients can use the optional `--wait-for-tasks` fallback.
 
 ### Credits & Open-Source Components
 - **`@stll/folio-react` / `@stll/folio-core`** (Apache-2.0) and its upstream origin in **[Eigenpal docx-editor](https://github.com/eigenpal/docx-editor)** (MIT), plus `docxodus` (MIT) and bundled SIL OFL-1.1 fonts — see **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)** for full notices.
@@ -155,4 +174,4 @@ node /path/to/TropWord/bin/lex-docx-mcp.mjs --workspace "/path/to/cases" --port 
 - [docs/instrukcja-obslugi.md](docs/instrukcja-obslugi.md) — full lawyer user manual (Polish)
 - [docs/procedura-pracy.md](docs/procedura-pracy.md) — working procedure for contracts and letters (Polish)
 - [docs/legal-design.md](docs/legal-design.md) — TropWord Legal Design v0 templates & typography standard (Polish)
-- [docs/SPECYFIKACJA.md](docs/SPECYFIKACJA.md) — full technical specification (Polish)
+- [docs/SPECYFIKACJA.md](docs/SPECYFIKACJA.md) — baseline/historical technical specification from 2026-12-03 (original 8-tool, pre-PDF contract; Polish). Current contract: this README and [AGENTS.md](AGENTS.md).

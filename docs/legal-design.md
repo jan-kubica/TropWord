@@ -2,7 +2,7 @@
 
 > **Dokument żywy.** Definiuje standard **Legal Design v0** dla nowych pism i umów tworzonych w **TropWord** (przycisk **Nowy dokument** oraz praca z asystentem AI w trybie **Własny projekt**).
 >
-> Ostatnia aktualizacja: 2026-12-11 (v0: dwa poziomy `classic-clean` i `light legal design`, 3 profile czcionek w 100% zgodne z Wordem i eksportem PDF, 4 szablony startowe OOXML).
+> Ostatnia aktualizacja: 2026-12-19 (doprecyzowano rozmiar kroju ramki „Wyjaśnienie”: `9,5 pt` dla Calibri/Cambria i `10 pt` dla Times New Roman; wcześniej, 2026-12-11: v0: dwa poziomy `classic-clean` i `light legal design`, 3 profile czcionek w 100% zgodne z Wordem i eksportem PDF, 4 szablony startowe OOXML).
 >
 > **Źródła i inspiracja:** [WorldCC Contract Design Pattern Library](https://contract-design.worldcc.foundation) (Stefania Passera, Helena Haapio; open-source) oraz [commercial-legal-pl](https://github.com/apiotrowski-afk/commercial-legal-pl/blob/main/references/legal-design.md) (Apache 2.0).
 
@@ -37,7 +37,7 @@ Uruchamiamy, gdy spełniony jest **co najmniej jeden** warunek:
 Dodatkowe klocki w `light legal design` (w 100% natywny OOXML, bez SmartArt):
 1. **Tabela „Kluczowe warunki” (Summarizing)** na początku umowy — 2 kolumny (`Parametr` | `Ustalenie`), jasnoszare linie `#CCCCCC`, charakter czysto informacyjny (wiążąca jest treść paragrafów).
 2. **Tabela harmonogramu / ról** zamiast obiektów SmartArt (zwykła tabela OOXML działa identycznie w MS Wordzie, WordCraft, TropWord i eksporcie PDF).
-3. **Ramka „Wyjaśnienie” (Explainer box)** — opcjonalnie przy technicznie złożonych klauzulach (tabela 1×1 z lewym akcentem `#808080`, lekko zmniejszonym krojem `10 pt` kursywą i nagłówkiem *Wyjaśnienie (charakter informacyjny)*).
+3. **Ramka „Wyjaśnienie” (Explainer box)** — opcjonalnie przy technicznie złożonych klauzulach (tabela 1×1 z lewym akcentem `#808080`, lekko zmniejszonym krojem kursywą — `9,5 pt` przy Calibri i Cambrii, `10 pt` przy Times New Roman — i nagłówkiem *Wyjaśnienie (charakter informacyjny)*).
 
 ---
 

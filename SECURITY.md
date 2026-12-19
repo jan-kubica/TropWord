@@ -24,7 +24,7 @@
    - Hub odmawia startu, jeśli katalog interfejsu (`dist/`, a w trybie `--dev` również katalog pakietu/`public/`) nakłada się (po `realpath`) z katalogiem spraw lub katalogiem stanu Huba.
 4. **Piaskownica plików i integralność dokumentów:**
    - Dostęp do plików w `--workspace` jest sprawdzany przez `realpath` (`resolveSandboxPath`); ścieżki i dowiązania symboliczne wychodzące poza katalog roboczy są odrzucane.
-   - Plik oryginalny `X.docx` jest traktowany wyłącznie do odczytu; zapisy trafiają atomowo do plików pochodnych (`X.asystent.docx`, `X.asystent.session.json`, `X.klient.docx`, `X.final.docx`, `X.redline.docx`).
+   - Plik oryginalny `X.docx` jest traktowany wyłącznie do odczytu; zapisy trafiają atomowo do plików pochodnych (`X.asystent.docx`, `X.asystent.session.json`, `X.klient.docx`, `X.final.docx`, `X.final.pdf`, `X.redline.docx`).
    - Przed eksportem dla klienta uruchamiany jest skan wycieków tożsamości asystenta, metadanych oraz tekstu ukrytego (`w:vanish`), a strażnik cudzego XML blokuje nieautoryzowaną modyfikację zmian i komentarzy drugiej strony.
 
 ### Czego model bezpieczeństwa NIE chroni (poza zakresem)

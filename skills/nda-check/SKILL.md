@@ -7,7 +7,7 @@ description: Szybki audyt umowy o zachowaniu poufności (NDA) według checklisty
 
 ## Checklista i kroki MCP
 
-1. Wywołaj `open_document` (tryb `"review"`) oraz `inspect_document` (`includeTables: true`). Preferuj stałe identyfikatory akapitów `stableId` (`pid_…`).
+1. Wywołaj `open_document` (tryb `"review"`) oraz `inspect_document` (`includeTables: true`). Preferuj stałe identyfikatory akapitów `stableId` (`pid_…`). Gdy odpowiedź zawiera `lawyerInstructions` albo `lawyerSelection`, odczytaj je i przy wywołaniach `propose_*` / `propose_batch` podaj `instructionIds` — wtedy powiązane zadanie automatycznie przechodzi ze stanu **Otwarte** na **Zaproponowane**.
 2. Zweryfikuj 6 obowiązkowych punktów NDA (przy 3 lub więcej niezależnych poprawkach/komentarzach połącz je w jedno wywołanie **`propose_batch`**, najwyżej jedna operacja na akapit):
    - **Zakres Informacji Poufnych**: czy zawiera wyłączenia standardowe (informacje publiczne, niezależnie opracowane, ujawnienie na żądanie sądu/organu).
    - **Okres obowiązywania**: unikaj zobowiązań bezterminowych (ryzyko wypowiedzenia z art. 365(1) k.c.) — proponuj 3–5 lat przez `propose_edit`.
