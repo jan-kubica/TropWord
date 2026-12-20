@@ -6,25 +6,27 @@ Zależności runtime dodane w rundzie R0 (podmiana silnika .docx na folio). Peł
 
 | Pakiet | Wersja | Licencja |
 | --- | --- | --- |
-| @stll/folio-core | 0.89.0 | Apache-2.0 |
-| @stll/folio-react | 0.42.8 | Apache-2.0 |
-| @stll/docx-core | 0.52.0 | Apache-2.0 |
+| @stll/folio-core | 0.99.0 | Apache-2.0 |
+| @stll/folio-react | 0.49.0 | Apache-2.0 |
+| @stll/docx-core | 0.59.0 | Apache-2.0 |
 | @stll/template-conditions | 0.7.0 | Apache-2.0 |
 | @stll/conditions | 0.4.1 | Apache-2.0 |
 | @stll/utf8-boundaries | 0.2.0 | Apache-2.0 |
-| @stll/folio-fonts | 0.1.0 | kod Apache-2.0; czcionki OFL-1.1 (niżej) |
+| @stll/folio-fonts | 0.3.1 | kod Apache-2.0; czcionki Apache-2.0 i OFL-1.1 (niżej) |
 
 Tekst licencji Apache-2.0: `node_modules/@stll/folio-core/LICENSE` oraz w Dodatku A poniżej (kopia słowo w słowo). Pliki `LICENSE` pakietów `folio-core`, `folio-react`, `docx-core`, `utf8-boundaries` i `folio-fonts` są identyczne (to standardowy tekst Apache-2.0 bez wpisanej linii praw autorskich). Paczki `@stll/conditions` i `@stll/template-conditions` nie zawierają pliku `LICENSE` ani `NOTICE`; ich licencja `Apache-2.0` wynika wyłącznie z pola `license` w `package.json` (nie ustalono lokalnie linii praw autorskich tych dwóch paczek).
 
 ## Notatka o pochodzeniu kodu (NOTICE paczek folio-core, folio-react, docx-core, utf8-boundaries)
 
-Ta sama treść `NOTICE.md` jest w czterech paczkach: `@stll/folio-core`, `@stll/folio-react`, `@stll/docx-core` i `@stll/utf8-boundaries` (pliki sprawdzone porównaniem; `utf8-boundaries@0.2.0` ma identyczny `NOTICE.md`).
+Początek noty jest wspólny dla czterech pakietów. Pakiet `@stll/folio-react` zawiera dodatkową notę o ikonach edytora. Poniżej pełna treść jego `NOTICE.md`:
+
+# Third-Party Notice
 
 This package contains code originally from [Eigenpal docx-editor](https://github.com/eigenpal/docx-editor).
 The upstream Eigenpal code was originally licensed under the MIT License;
 the original license text is reproduced below.
 
-### Original MIT License
+## Original MIT License
 
 MIT License
 
@@ -48,35 +50,122 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## Czcionki (@stll/folio-fonts, SIL Open Font License 1.1)
+## Editor icons
 
-Paczka redystrybuuje czcionki bez zmian. Pełny tekst OFL-1.1 każdej rodziny: `node_modules/@stll/folio-fonts/licenses/<katalog>.txt`; noty autorskie: `node_modules/@stll/folio-fonts/THIRD_PARTY_NOTICES.md`.
+SVG geometry from lucide-react 1.88.0.
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## Czcionki (@stll/folio-fonts)
+
+Paczka redystrybuuje czcionki bez zmian. Teksty licencji znajdują się w `node_modules/@stll/folio-fonts/licenses/<katalog>.txt`. Poniższe zestawienie i noty pochodzą z `node_modules/@stll/folio-fonts/THIRD_PARTY_NOTICES.md`.
 
 | Family | Directory | Source | Licence | Stands in for |
 | --- | --- | --- | --- | --- |
+| Amiri | `fonts/amiri` | https://github.com/aliftype/amiri | OFL-1.1 | Arabic script in every family without an Arabic face of its own |
 | Arimo | `fonts/arimo` | https://github.com/googlefonts/arimo | OFL-1.1 | Arial, and the generic sans-serif |
-| Caladea | `fonts/caladea` | https://github.com/huertatipografica/Caladea | OFL-1.1 | Cambria |
+| Caladea | `fonts/caladea` | https://commondatastorage.googleapis.com/chromeos-localmirror/distfiles/crosextrafonts-20130214.tar.gz | Apache-2.0 | Cambria |
 | Carlito | `fonts/carlito` | https://github.com/googlefonts/carlito | OFL-1.1 | Calibri |
 | Cousine | `fonts/cousine` | https://github.com/googlefonts/cousine | OFL-1.1 | Courier New, and the generic monospace |
 | Lato | `fonts/lato` | https://www.latofonts.com | OFL-1.1 | Aptos and Aptos Display |
-| Noto Sans Arabic | `fonts/noto-sans-arabic` | https://github.com/notofonts/arabic | OFL-1.1 | Dubai, and Arabic script in every other family |
+| Montserrat | `fonts/montserrat` | https://github.com/JulietaUla/Montserrat | OFL-1.1 | Montserrat and Verdana |
+| Noto Sans Arabic | `fonts/noto-sans-arabic` | https://github.com/notofonts/arabic | OFL-1.1 | Dubai |
 | Source Sans 3 | `fonts/source-sans-3` | https://github.com/adobe-fonts/source-sans | OFL-1.1 | Segoe UI |
 | Tinos | `fonts/tinos` | https://github.com/googlefonts/tinos | OFL-1.1 | Times New Roman, and the generic serif |
+| Noto Sans Symbols 2 | `fonts/noto-sans-symbols-2` | https://github.com/notofonts/symbols | OFL-1.1 | no authored family; every family falls back to it for the symbols its own subsets lack |
+| Noto Sans Math | `fonts/noto-sans-math` | https://github.com/notofonts/math | OFL-1.1 | no authored family; every family falls back to it for the symbols its own subsets lack |
 
-### Noty praw autorskich 8 rodzin (z `node_modules/@stll/folio-fonts/THIRD_PARTY_NOTICES.md`, sekcja Attribution; jedna nota na rodzinę)
+## Attribution
 
-Każda rodzina ma też zapis w `licenses/<katalog>.txt`; dla rodzin z wieloma plikami `.ttf` ta sama nota jest powtórzona w paczce przy każdym pliku (poniżej podano notę raz, a w przypadku Lato wszystkie warianty mają identyczną treść). Pełny tekst OFL-1.1 jest w Dodatku B.
+### Amiri
 
-- **Arimo** (z `@fontsource/arimo` 5.3.0): Copyright 2020 The Arimo Project Authors (https://github.com/googlefonts/arimo)
-- **Caladea** (z `@fontsource/caladea` 5.3.0): Copyright 2012 The Caladea Project Authors (https://github.com/huertatipografica/Caladea)
-- **Carlito** (z `@fontsource/carlito` 5.3.0): Copyright 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito)
-- **Cousine** (z `@fontsource/cousine` 5.3.0): Copyright 2026 The Cousine Project Authors (https://github.com/googlefonts/cousine)
-- **Lato** (z `@fontsource/lato` 5.3.0): Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1.
-- **Noto Sans Arabic** (z `@fontsource/noto-sans-arabic` 5.3.0): Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
-- **Source Sans 3** (z `@fontsource/source-sans-3` 5.3.1): Google Inc.
-- **Tinos** (z `@fontsource/tinos` 5.3.0): Copyright 2026 The Tinos Project Authors (https://github.com/googlefonts/tinos)
+From `@fontsource/amiri` 5.3.1. Copyright 2010-2022 The Amiri Project Authors (https://github.com/aliftype/amiri). Amiri-Italic.ttf: Copyright 2010-2022 The Amiri Project Authors (https://github.com/aliftype/amiri). Amiri-Bold.ttf: Copyright 2010-2022 The Amiri Project Authors (https://github.com/aliftype/amiri). Amiri-BoldItalic.ttf: Copyright 2010-2022 The Amiri Project Authors (https://github.com/aliftype/amiri).
 
-Uwaga: nota Source Sans 3 w paczce brzmi tylko „Google Inc.”; pełnej linii praw autorskich Adobe nie ma w plikach dostępnych lokalnie, więc jej tu nie dopisano.
+### Arimo
+
+From `@fontsource/arimo` 5.3.1. Copyright 2020 The Arimo Project Authors (https://github.com/googlefonts/arimo) Arimo-Italic[wght].ttf: Copyright 2020 The Arimo Project Authors (https://github.com/googlefonts/arimo)
+
+### Caladea
+
+From `crosextrafonts-20130214` 1.002. Copyright (c) 2012 Huerta Tipografia. Caladea 1.002 (crosextrafonts-20130214), Apache-2.0.
+
+### Carlito
+
+From `@fontsource/carlito` 5.3.1. Copyright 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito) Carlito-Italic.ttf: Copyright 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito) Carlito-Bold.ttf: Copyright 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito) Carlito-BoldItalic.ttf: Copyright 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito)
+
+### Cousine
+
+From `@fontsource/cousine` 5.3.1. Copyright 2026 The Cousine Project Authors (https://github.com/googlefonts/cousine) Cousine-Italic.ttf: Copyright 2026 The Cousine Project Authors (https://github.com/googlefonts/cousine) Cousine-Bold.ttf: Copyright 2026 The Cousine Project Authors (https://github.com/googlefonts/cousine) Cousine-BoldItalic.ttf: Copyright 2026 The Cousine Project Authors (https://github.com/googlefonts/cousine)
+
+### Lato
+
+From `@fontsource/lato` 5.3.1. Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1. Lato-HairlineItalic.ttf: Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1. Lato-Light.ttf: Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1. Lato-LightItalic.ttf: Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1. Lato-Regular.ttf: Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1. Lato-Italic.ttf: Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1. Lato-Bold.ttf: Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1. Lato-BoldItalic.ttf: Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1. Lato-Black.ttf: Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1. Lato-BlackItalic.ttf: Copyright (c) 2010-2011 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato". Licensed under the SIL Open Font License, Version 1.1.
+
+### Montserrat
+
+From `@fontsource/montserrat` 5.3.1. Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat) Montserrat-Italic[wght].ttf: Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)
+
+### Noto Sans Arabic
+
+From `@fontsource/noto-sans-arabic` 5.3.1. Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
+
+### Source Sans 3
+
+From `@fontsource/source-sans-3` 5.3.2. Google Inc.
+
+### Tinos
+
+From `@fontsource/tinos` 5.3.1. Copyright 2026 The Tinos Project Authors (https://github.com/googlefonts/tinos) Tinos-Italic.ttf: Copyright 2026 The Tinos Project Authors (https://github.com/googlefonts/tinos) Tinos-Bold.ttf: Copyright 2026 The Tinos Project Authors (https://github.com/googlefonts/tinos) Tinos-BoldItalic.ttf: Copyright 2026 The Tinos Project Authors (https://github.com/googlefonts/tinos)
+
+### Noto Sans Symbols 2
+
+From `@fontsource/noto-sans-symbols-2` 5.3.1. Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)
+
+### Noto Sans Math
+
+From `@fontsource/noto-sans-math` 5.3.1. Copyright 2022 Google LLC. All Rights Reserved.
 
 ## Docxodus (MIT)
 
@@ -149,7 +238,7 @@ Wersje, licencje i noty praw autorskich odczytane z `node_modules/<pakiet>/packa
 | yjs | 13.6.33 | MIT | Copyright (c) 2023 Kevin Jahns; Chair of Computer Science 5 (Databases & Information Systems), RWTH Aachen University, Germany |
 | y-protocols | 1.0.7 | MIT | Copyright (c) 2019 Kevin Jahns |
 | use-intl | 4.15.1 | MIT | Copyright (c) 2024 Jan Amann |
-| prosemirror-commands 1.7.2, -dropcursor 1.8.4, -gapcursor 1.4.1, -history 1.5.2, -keymap 1.2.3, -model 1.25.13, -state 1.4.4, -transform 1.12.7, -view 1.44.0 | jak obok | MIT | Copyright (C) 2015-2017 by Marijn Haverbeke and others |
+| prosemirror-commands 1.7.2, -dropcursor 1.8.4, -gapcursor 1.4.1, -history 1.5.3, -keymap 1.2.3, -model 1.25.13, -state 1.4.4, -transform 1.12.7, -view 1.44.0 | jak obok | MIT | Copyright (C) 2015-2017 by Marijn Haverbeke and others |
 | prosemirror-tables | 1.8.5 | MIT | Copyright (C) 2015-2016 by Marijn Haverbeke and others |
 | vite (budowanie, tryb `--dev`) | 8.4.0 | MIT | Copyright (c) 2019-present, VoidZero Inc. and Vite contributors |
 | @tailwindcss/vite (budowanie) | 4.3.5 | MIT | Copyright (c) Tailwind Labs, Inc. |
@@ -274,8 +363,7 @@ Teksty MIT (Open-Xml-PowerTools) i Apache-2.0 (Apache POI) są w Dodatkach C i A
 
 ## Pozostałe nowe zależności przechodnie
 
-- MIT: @base-ui/react, @floating-ui/*, @formatjs/*, better-result, lib0, marked, prosemirror-* (Marijn Haverbeke i współautorzy), react-compiler-runtime, reselect, temporal-polyfill, use-intl, utif2, valibot, y-protocols, yjs i inne wskazane w `package-lock.json`.
-- ISC: hyphen, lucide-react 1.73.0 (zagnieżdżone w folio-react).
+- MIT: @base-ui/react, @floating-ui/*, @formatjs/*, better-result, lib0, marked, prosemirror-* (Marijn Haverbeke i współautorzy), reselect, temporal-polyfill, use-intl, utif2, valibot, y-protocols, yjs i inne wskazane w `package-lock.json`.
 - BSD-3-Clause: intl-messageformat.
 - MPL-2.0 OR Apache-2.0 (wybrana Apache-2.0): dompurify.
 
@@ -498,7 +586,7 @@ Teksty poniżej skopiowano słowo w słowo z plików obecnych w `node_modules/` 
 
 ## Dodatek B. SIL Open Font License, Version 1.1
 
-Źródło: `public/fonts/OFL.txt` w tym repozytorium (nagłówek z notami praw autorskich Rubik i IBM Plex Mono oraz pełny tekst licencji). Ten sam tekst licencji (po nagłówku) jest w `node_modules/@fontsource/source-serif-4/LICENSE` i w `node_modules/@stll/folio-fonts/licenses/*.txt` (tam każdy plik ma własną notę praw autorskich danej rodziny, patrz sekcja „Czcionki (@stll/folio-fonts)”).
+Źródło: `public/fonts/OFL.txt` w tym repozytorium (nagłówek z notami praw autorskich Rubik i IBM Plex Mono oraz pełny tekst licencji). Ten sam tekst licencji (po nagłówku) jest w `node_modules/@fontsource/source-serif-4/LICENSE` i w plikach OFL w `node_modules/@stll/folio-fonts/licenses/` (tam każdy plik ma własną notę praw autorskich danej rodziny, patrz sekcja „Czcionki (@stll/folio-fonts)”).
 
 ```text
 Rubik: Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)

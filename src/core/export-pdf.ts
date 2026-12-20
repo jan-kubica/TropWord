@@ -2893,7 +2893,7 @@ export async function verifyPdfExport(
   // Guard 2: Unencodable / unsupported glyphs (with Polish construct descriptions and unencodable-only paragraph names)
   const glyph = buildGlyphWarning(diagnostics, unencodableOnlyQuotes);
 
-  // Guard 4 (R-PDF-F): Fonts outside the 8 bundled @stll/folio-fonts families (resolved through w:altName)
+  // Guard 4 (R-PDF-F): Fonts outside the bundled @stll/folio-fonts families (resolved through w:altName)
   const missingFonts = await detectMissingPdfFonts(cleanDocxBytes);
   const fontWarning = buildFontWarning(missingFonts);
 
