@@ -3330,8 +3330,7 @@ export class FolioEngineSession implements EngineSession {
         return refuse('nie zastosowano: po zmianie typografii wstawka Asystenta nadal ma tekst do zmiany (sprawdzono reguły typografii jeszcze raz na tekście po zapisie); przywrócono stan sprzed typografii.');
       }
       // A wave is the longest prefix of the pending insertions (in document order) with distinct paragraphs: edits and
-      // proposal records stay independent, and the order is exactly the sequential order, so folio hands out the same
-      // new w:ids as the one-by-one path (review: skipping a second insertion of a paragraph reordered them).
+      // proposal records stay independent. Skipping a second insertion of a paragraph would reorder the waves.
       const seenAnchors = new Set<string>();
       const wave: TypographyUpdate[] = [];
       for (const item of pending) {
@@ -3574,6 +3573,15 @@ export class FolioEngineSession implements EngineSession {
       parts: [],
       paragraphs: FolioEngineSession.touched(prepared.map((item) => item.place.block.id)),
       preserves: 'R',
+      // Folio applies a range batch from the end of the document. Assign only this
+      // wave's new revision IDs in reading order, as sequential rewrites would.
+      transform: (beforeXml, afterXml) => {
+        const previous = revisionTagIds(beforeXml);
+        const fresh = [...revisionTagIds(afterXml)].filter((id) => !previous.has(id));
+        if (fresh.every((id, i) => i === 0 || id > fresh[i - 1])) return afterXml;
+        const ordered = [...fresh].sort((a, b) => a - b);
+        return renumberRevisions(afterXml, new Map(fresh.map((id, i) => [id, ordered[i]])));
+      },
       post: (beforeXml, afterXml) => {
         const mismatch = batchRewriteMismatch(beforeXml, afterXml, replacements, ASSISTANT);
         return mismatch ? `typography-batch:${mismatch}` : null;
